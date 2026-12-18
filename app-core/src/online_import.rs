@@ -219,6 +219,43 @@ mod online_search_tests {
     }
 
     #[test]
+    fn bilibili_download_uses_bounded_ranges_only() {
+        let mut bili = Command::new("yt-dlp");
+        apply_media_download_options(&mut bili, OnlineVideoPlatform::Bilibili);
+        let args: Vec<_> = bili.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        assert!(args.windows(2).any(|pair| pair[0] == "--http-chunk-size" && pair[1] == "10M"));
+        assert!(args.windows(2).any(|pair| pair[0] == "--retries" && pair[1] == "2"));
+        assert!(!args.iter().any(|arg| arg == "--add-headers"));
+        let mut yt = Command::new("yt-dlp");
+        apply_media_download_options(&mut yt, OnlineVideoPlatform::YouTube);
+        assert_eq!(yt.get_args().count(), 0);
+    }
+
+    #[test]
+    fn bilibili_terminal_http_errors_are_distinct_from_login_and_other_failures() {
+        let bili = OnlineVideoPlatform::Bilibili;
+        let denied = "WARNING: Format(s) 高码率 require 大会员. Use --cookies
+ERROR: unable to download video data: HTTP Error 567: Unknown Status";
+        assert_eq!(classify_media_download_error(bili, denied).code(), "bilibili_http_567");
+        assert_eq!(
+            classify_media_download_error(bili, "ERROR: unable to download video data: HTTP Error 403: Forbidden").code(),
+            "bilibili_http_403"
+        );
+        assert_eq!(
+            classify_media_download_error(bili, "ERROR: 请先登录后观看").code(),
+            "login_required"
+        );
+        assert_eq!(
+            classify_media_download_error(bili, "ERROR: Unable to download webpage: HTTP Error 403").code(),
+            "network_or_timeout"
+        );
+        assert_eq!(
+            classify_media_download_error(OnlineVideoPlatform::YouTube, "ERROR: HTTP Error 567").code(),
+            "network_or_timeout"
+        );
+    }
+
+    #[test]
     fn search_results_are_canonical_and_filtered() -> Result<(), OnlineImportError> {
         let entries = r#"{"entries":[
           {"id":"abcdefghijk","title":"Song","duration":180,"uploader":"Artist"},
@@ -365,6 +402,7 @@ pub enum OnlineImportError {
     FileSizeExceeded { max_mb: u64 },
     FormatUnavailable(String),
     NetworkOrTimeout(String),
+    BilibiliMediaHttpRejected { status: u16 },
     DownloadFailed(String),
     AlreadyImporting(String),
     Io(String),
@@ -398,6 +436,9 @@ impl OnlineImportError {
             Self::FileSizeExceeded { .. } => "file_size_exceeded",
             Self::FormatUnavailable(_) => "format_unavailable",
             Self::NetworkOrTimeout(_) => "network_or_timeout",
+            Self::BilibiliMediaHttpRejected { status: 567 } => "bilibili_http_567",
+            Self::BilibiliMediaHttpRejected { status: 403 } => "bilibili_http_403",
+            Self::BilibiliMediaHttpRejected { .. } => "download_failed",
             Self::DownloadFailed(_) => "download_failed",
             Self::AlreadyImporting(_) => "already_importing",
             Self::Io(_) => "io",
@@ -443,6 +484,9 @@ impl fmt::Display for OnlineImportError {
                 write!(f, "Requested media format is unavailable: {msg}")
             }
             Self::NetworkOrTimeout(msg) => write!(f, "Network or timeout error: {msg}"),
+            Self::BilibiliMediaHttpRejected { status } => write!(
+                f, "Bilibili media request rejected (HTTP {status})"
+            ),
             Self::DownloadFailed(msg) => write!(f, "Download failed: {msg}"),
             Self::AlreadyImporting(key) => write!(f, "Video is already being imported: {key}"),
             Self::Io(msg) => write!(f, "I/O error: {msg}"),
@@ -1433,6 +1477,44 @@ fn summarize_stderr(stderr: &str) -> String {
     }
 }
 
+/// Use native, bounded HTTP byte-range requests for Bilibili media only.
+fn apply_media_download_options(cmd: &mut Command, platform: OnlineVideoPlatform) {
+    if platform == OnlineVideoPlatform::Bilibili {
+        // Keep API and metadata requests unchanged. In particular, don't add
+        // an open-ended Range header globally: some media servers reject it.
+        cmd.args([
+            "--http-chunk-size", "10M",
+            "--retries", "2",
+            "--retry-sleep", "http:linear=1:3:1",
+            "--fragment-retries", "2",
+            "--abort-on-unavailable-fragments",
+        ]);
+    }
+}
+
+/// Identify terminal Bilibili media HTTP failures without mistaking a
+/// warning about unavailable premium formats for the actual error.
+fn classify_media_download_error(platform: OnlineVideoPlatform, stderr: &str) -> OnlineImportError {
+    if platform == OnlineVideoPlatform::Bilibili {
+        let terminal = stderr.lines().rev().map(str::trim)
+            .find(|line| line.to_ascii_lowercase().starts_with("error:"))
+            .unwrap_or_else(|| stderr.lines().last().unwrap_or_default())
+            .to_ascii_lowercase();
+        if terminal.contains("http error 567") {
+            return OnlineImportError::BilibiliMediaHttpRejected { status: 567 };
+        }
+        if terminal.contains("http error 403")
+            && (terminal.contains("unable to download video data")
+                || terminal.contains("unable to download audio data")
+                || terminal.contains("[download]")
+                || terminal.starts_with("error: http error 403"))
+        {
+            return OnlineImportError::BilibiliMediaHttpRejected { status: 403 };
+        }
+    }
+    classify_yt_dlp_stderr(stderr)
+}
+
 /// Classifies `yt-dlp` stderr output into a structured [`OnlineImportError`].
 pub fn classify_yt_dlp_stderr(stderr: &str) -> OnlineImportError {
     let lower = stderr.to_ascii_lowercase();
@@ -1937,6 +2019,7 @@ impl YtDlpRunner for RealYtDlpRunner {
         cmd.arg("--no-playlist").arg("--no-exec").arg("--no-config").arg("--age-limit").arg("0");
         crate::online_auth::apply_yt_dlp_auth_args(&mut cmd, &auth_args);
         let js_status = apply_yt_dlp_js_runtime_args(&mut cmd, parsed.platform);
+        apply_media_download_options(&mut cmd, parsed.platform);
         cmd.arg("--socket-timeout")
             .arg(YT_DLP_SOCKET_TIMEOUT_SECS)
             .arg("--ffmpeg-location")
@@ -1955,7 +2038,7 @@ impl YtDlpRunner for RealYtDlpRunner {
         let output = run_command_with_timeout(&mut cmd, timeout)?;
         let stderr = String::from_utf8_lossy(&output.stderr);
         if !output.status.success() {
-            return Err(match classify_yt_dlp_stderr(&stderr) {
+            return Err(match classify_media_download_error(parsed.platform, &stderr) {
                 OnlineImportError::FileSizeExceeded { .. } => OnlineImportError::FileSizeExceeded {
                     max_mb: max_filesize_mb,
                 },

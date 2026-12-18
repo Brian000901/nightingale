@@ -165,3 +165,15 @@ timeouts. A failed caption fetch falls through to the next source. Bilibili
 and local songs retain the LRCLIB/speech-recognition path. Existing analyses
 are not overwritten. Explicit force-transcription still bypasses supplied
 lyrics and online lyric lookups.
+
+
+## Bilibili media downloads
+
+Bilibili media transfers use yt-dlp's native chunked HTTP downloader with a
+10 MiB chunk size and two HTTP/fragment retries. This provides bounded standard
+byte ranges without modifying extraction/API headers. The host retains the
+original duration, filesize, resolution and overall download-time limits.
+Terminal media HTTP 403 and 567 failures are displayed separately from login,
+membership and generic network failures; the response does not establish that
+an IP address has been blocked. No proxy, alternate account or access-policy
+override is selected automatically.

@@ -246,6 +246,8 @@ export type OnlineImportErrorCode =
   | 'file_size_exceeded'
   | 'format_unavailable'
   | 'network_or_timeout'
+  | 'bilibili_http_567'
+  | 'bilibili_http_403'
   | 'tool_missing'
   | 'already_importing'
   | 'invalid_url'
@@ -418,6 +420,26 @@ const ERROR_METADATA = new Map<OnlineImportErrorCode, ErrorMetadata>([
     },
   ],
   [
+    'bilibili_http_567',
+    {
+      category: 'system',
+      requiresAuth: false,
+      isExpired: false,
+      titleKey: 'onlineImport.errors.bilibiliHttp567Title',
+      actionableHintKey: 'onlineImport.errors.bilibiliHttp567Hint',
+    },
+  ],
+  [
+    'bilibili_http_403',
+    {
+      category: 'system',
+      requiresAuth: false,
+      isExpired: false,
+      titleKey: 'onlineImport.errors.bilibiliHttp403Title',
+      actionableHintKey: 'onlineImport.errors.bilibiliHttp403Hint',
+    },
+  ],
+  [
     'network_or_timeout',
     {
       category: 'system',
@@ -559,3 +581,4 @@ export function parseOnlineImportError(
     actionableHintKey: meta.actionableHintKey,
   };
 }
+

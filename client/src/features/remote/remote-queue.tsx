@@ -3,6 +3,7 @@ import { PlusIcon, SearchIcon, Trash2Icon, XIcon } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 
+import { parseOnlineImportError } from '@/bridge/online-auth';
 import {
   loadPlaybackProgress,
   requestPlaybackControl,
@@ -205,6 +206,14 @@ function PlaybackControl({ entryCount }: { entryCount: number }) {
 }
 
 type OnlineRequest = { id: string; url: string; title: string | null; status: 'queued' | 'downloading' | 'waiting_analysis' | 'analyzing' | 'failed'; canRemove: boolean; errorCode?: string | null };
+function onlineRequestStatus(request: OnlineRequest): string {
+  if (request.status === 'failed' && request.errorCode) {
+    const error = parseOnlineImportError(`[${request.errorCode}]`, null);
+    if (error.code !== 'unknown') return t(error.titleKey);
+  }
+  return t(`remote.onlineQueue.${request.status}`);
+}
+
 function OnlineRequests() {
   const client = useQueryClient();
   const { data: requests = [] } = useQuery({
@@ -225,7 +234,7 @@ function OnlineRequests() {
         <div key={request.id} className="flex min-w-0 items-center gap-2 border-t py-2">
           <div className="min-w-0 flex-1">
             <p className="truncate text-sm">{request.title ?? request.url}</p>
-            <p className="text-xs text-muted-foreground">{request.errorCode === 'duration_exceeded' ? t('onlineImport.errors.durationExceededTitle') : t(`remote.onlineQueue.${request.status}`)}</p>
+            <p className="text-xs text-muted-foreground">{onlineRequestStatus(request)}</p>
           </div>
           {request.canRemove && <Button variant="ghost" size="icon" disabled={remove.isLoading} aria-label={t('common.actions.remove')} onClick={() => remove.mutate(request.id)}><Trash2Icon /></Button>}
         </div>
