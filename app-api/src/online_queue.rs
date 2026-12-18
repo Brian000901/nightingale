@@ -15,6 +15,13 @@ struct Request {
     status: &'static str,
     hash: Option<String>,
     error_code: Option<String>,
+    instrumental: bool,
+    percent: Option<f64>,
+    downloaded_bytes: Option<u64>,
+    total_bytes: Option<u64>,
+    speed: Option<String>,
+    eta: Option<String>,
+    message: Option<String>,
 }
 
 const DOWNLOAD_SLOTS: u32 = 5;
@@ -49,12 +56,24 @@ fn owned(request: &Request, owner: Option<&str>) -> bool {
 pub(super) fn load(state: &CommandState, owner: Option<&str>) -> CmdResult {
     let requests = state.online_queue.requests.lock().map_err(|_| ApiError::internal("online queue unavailable"))?;
     Ok(json!(requests.iter().map(|r| json!({
-        "id": r.id, "url": r.url, "title": r.title, "status": r.status, "canRemove": owned(r, owner), "errorCode": r.error_code,
+        "id": r.id,
+        "url": r.url,
+        "title": r.title,
+        "status": r.status,
+        "canRemove": owned(r, owner),
+        "errorCode": r.error_code,
+        "instrumental": r.instrumental,
+        "percent": r.percent,
+        "downloadedBytes": r.downloaded_bytes,
+        "totalBytes": r.total_bytes,
+        "speed": r.speed,
+        "eta": r.eta,
+        "message": r.message,
     })).collect::<Vec<_>>()))
 }
 pub(super) fn submit(state: CommandState, payload: Value, owner: Option<&str>) -> CmdResult {
     #[derive(Deserialize)]
-    struct Args { url: String }
+    struct Args { url: String, #[serde(default)] instrumental: bool }
     let args: Args = deserialize(payload)?;
     let parsed = app_core::parse_online_url(&args.url).map_err(|_| ApiError::bad_request("Only supported YouTube and Bilibili video URLs are allowed"))?;
     let id = app_core::RemoteControl::default().token;
@@ -65,12 +84,27 @@ pub(super) fn submit(state: CommandState, payload: Value, owner: Option<&str>) -
         if requests.len() >= MAX_PENDING {
             return Err(ApiError::bad_request("Too many pending song requests"));
         }
-        requests.push(Request { id: id.clone(), owner: owner.clone(), url: parsed.canonical_url.clone(), title: None, status: "queued", hash: None, error_code: None });
+        requests.push(Request {
+            id: id.clone(),
+            owner: owner.clone(),
+            url: parsed.canonical_url.clone(),
+            title: None,
+            status: "queued",
+            hash: None,
+            error_code: None,
+            instrumental: args.instrumental,
+            percent: None,
+            downloaded_bytes: None,
+            total_bytes: None,
+            speed: None,
+            eta: None,
+            message: None,
+        });
     }
     let queue = state.clone();
     let url = parsed.canonical_url;
     tokio::spawn(async move {
-        if let Err(code) = run(&queue, &id, &url, owner.as_deref()).await {
+        if let Err(code) = run(&queue, &id, &url, owner.as_deref(), args.instrumental).await {
             if let Ok(mut requests) = queue.online_queue.requests.lock()
                 && let Some(request) = requests.iter_mut().find(|request| request.id == id)
             {
@@ -81,23 +115,56 @@ pub(super) fn submit(state: CommandState, payload: Value, owner: Option<&str>) -
     });
     Ok(json!({"accepted": true}))
 }
-fn update(state: &CommandState, id: &str, status: &'static str, title: Option<String>) -> bool {
+fn update(
+    state: &CommandState,
+    id: &str,
+    status: &'static str,
+    title: Option<String>,
+    percent: Option<f64>,
+    message: Option<String>,
+) -> bool {
     let Ok(mut requests) = state.online_queue.requests.lock() else { return false; };
     let Some(request) = requests.iter_mut().find(|r| r.id == id) else { return false; };
     request.status = status;
+    request.percent = percent;
+    request.message = message;
+    if status != "downloading" {
+        request.downloaded_bytes = None;
+        request.total_bytes = None;
+        request.speed = None;
+        request.eta = None;
+    }
     if title.is_some() { request.title = title; }
     true
 }
-async fn run(state: &CommandState, id: &str, url: &str, owner: Option<&str>) -> Result<(), String> {
+
+fn update_download_progress(
+    state: &CommandState,
+    id: &str,
+    progress: &app_core::OnlineImportProgress,
+) {
+    let Ok(mut requests) = state.online_queue.requests.lock() else { return; };
+    let Some(request) = requests.iter_mut().find(|r| r.id == id) else { return; };
+    request.percent = progress.percent;
+    request.downloaded_bytes = progress.downloaded_bytes;
+    request.total_bytes = progress.total_bytes;
+    request.speed.clone_from(&progress.speed);
+    request.eta.clone_from(&progress.eta);
+}
+async fn run(state: &CommandState, id: &str, url: &str, owner: Option<&str>, instrumental: bool) -> Result<(), String> {
     let failure = || "request_failed".to_string();
     let song = {
         let permit = state.online_queue.imports.clone().acquire_owned().await.map_err(|_| failure())?;
-        if !update(state, id, "downloading", None) { return Ok(()); }
+        if !update(state, id, "downloading", None, None, None) { return Ok(()); }
         let url = url.to_owned();
+        let state_for_progress = state.clone();
+        let id_for_progress = id.to_owned();
         let result = tokio::task::spawn_blocking(move || {
             // Return the permit with the result so cleanup cannot run before
             // the request's newly downloaded song hash has been registered.
-            let result = app_core::import_online_song_for_queue(&url, |_| {});
+            let result = app_core::import_online_song_for_queue(&url, |progress| {
+                update_download_progress(&state_for_progress, &id_for_progress, &progress);
+            });
             (result, permit)
         }).await.map_err(|_| failure())?;
         let (result, _permit) = result;
@@ -107,11 +174,28 @@ async fn run(state: &CommandState, id: &str, url: &str, owner: Option<&str>) -> 
         request.hash = Some(song.file_hash.clone());
         request.title = Some(song.title.clone());
         request.status = "waiting_analysis";
+        request.percent = None;
+        request.downloaded_bytes = None;
+        request.total_bytes = None;
+        request.speed = None;
+        request.eta = None;
+        request.message = None;
         EventEmitter(state.runtime.clone()).emit("online-queue-library-changed", &());
         song
     };
     let hash = song.file_hash;
     let source = song.source_id;
+    if instrumental {
+        // The request owns this mode, not the song hash. A simultaneous
+        // normal karaoke request can still analyze/use the same download.
+        let _lifecycle = state.online_queue.lifecycle.lock().map_err(|_| failure())?;
+        let mut requests = state.online_queue.requests.lock().map_err(|_| failure())?;
+        let Some(index) = requests.iter().position(|r| r.id == id) else { return Ok(()); };
+        let entries = state.playback_queue.add_with_mode(&hash, source.as_deref(), 1.0, 0, false, owner, true).map_err(|_| failure())?;
+        requests.remove(index);
+        EventEmitter(state.runtime.clone()).emit("playback-queue-changed", &entries);
+        return Ok(());
+    }
     if !song.is_analyzed {
         let _guard = state.online_queue.lifecycle.lock().map_err(|_| failure())?;
         if !state.online_queue.requests.lock().map_err(|_| failure())?.iter().any(|request| request.id == id) {
@@ -123,9 +207,23 @@ async fn run(state: &CommandState, id: &str, url: &str, owner: Option<&str>) -> 
     }
     let deadline = tokio::time::Instant::now() + Duration::from_secs(7200);
     loop {
-        let analysis_status = AnalysisQueue::load().entries.get(&hash).cloned();
-        let status = if matches!(analysis_status, Some(QueuedStatus::Analyzing(_))) { "analyzing" } else { "waiting_analysis" };
-        if !update(state, id, status, None) { return Ok(()); }
+        let queue = AnalysisQueue::load();
+        let analysis_status = queue.entries.get(&hash).cloned();
+        let analysis_detail = queue.details.get(&hash).cloned();
+        let (status, percent, message) = match &analysis_status {
+            Some(QueuedStatus::Analyzing(pct)) => {
+                let effective_pct = analysis_detail
+                    .as_ref()
+                    .and_then(|d| d.download_percent)
+                    .unwrap_or_else(|| (*pct).min(100) as f64);
+                let msg = analysis_detail
+                    .map(|d| d.message)
+                    .filter(|m| !m.is_empty());
+                ("analyzing", Some(effective_pct), msg)
+            }
+            _ => ("waiting_analysis", None, None),
+        };
+        if !update(state, id, status, None, percent, message) { return Ok(()); }
         if let Some(song) = SongsStore::load_by_hash(&hash, source.as_deref()) {
             if song.is_analyzed {
                 let _lifecycle = state.online_queue.lifecycle.lock().map_err(|_| failure())?;
@@ -139,7 +237,7 @@ async fn run(state: &CommandState, id: &str, url: &str, owner: Option<&str>) -> 
             }
         }
         if matches!(analysis_status, Some(QueuedStatus::Failed(_))) || tokio::time::Instant::now() >= deadline { return Err("analysis_failed".into()); }
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
     }
 }
 pub(super) fn remove(state: &CommandState, payload: Value, owner: Option<&str>) -> CmdResult {

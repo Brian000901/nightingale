@@ -82,7 +82,7 @@ def _run(audio, chunks, device, language_override, *, language_only=False):
     import torch
     from transformers import AutoModelForMultimodalLM, AutoProcessor
     from gpu import gpu_model
-    from whisper_compat import progress
+    from whisper_compat import ensure_hf_model_downloaded, progress
 
     hint = language_code(language_override)
     if language_override and not hint and str(language_override).lower() not in ("unknown", "und", "auto"):
@@ -90,10 +90,11 @@ def _run(audio, chunks, device, language_override, *, language_only=False):
     dtype = (torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16) if device == "cuda" else torch.float32
     if device == "mps":
         dtype = torch.float16
-    progress(59, "Loading Qwen3-ASR-1.7B (first use downloads model)...")
+    progress(59, "Loading Qwen3-ASR-1.7B...")
+    model_source = ensure_hf_model_downloaded(MODEL_ID, "Qwen3-ASR-1.7B", base_pct=59)
     with gpu_model("qwen3_asr") as held:
-        processor = AutoProcessor.from_pretrained(MODEL_ID)
-        model = AutoModelForMultimodalLM.from_pretrained(MODEL_ID, dtype=dtype)
+        processor = AutoProcessor.from_pretrained(model_source)
+        model = AutoModelForMultimodalLM.from_pretrained(model_source, dtype=dtype)
         held.append(model)
         model.to(device).eval()
         votes = Counter()

@@ -31,7 +31,7 @@ import torch
 
 from audio import ALIGNMENT_SAMPLE_RATE
 from gpu import gpu_model
-from whisper_compat import detect_device
+from whisper_compat import detect_device, ensure_hf_model_downloaded
 QWEN_MODEL_ID = "Qwen/Qwen3-ForcedAligner-0.6B-hf"
 
 # Languages the forced aligner supports (transformers FORCED_ALIGNER_LANGUAGES).
@@ -126,8 +126,11 @@ def qwen_align(raw_segments, audio, language: str, device: str) -> dict:
                 f"[nightingale:LOG] Loading Qwen forced aligner on {device} ({dtype})",
                 flush=True,
             )
-            processor = AutoProcessor.from_pretrained(QWEN_MODEL_ID)
-            model = AutoModelForTokenClassification.from_pretrained(QWEN_MODEL_ID, dtype=dtype)
+            model_source = ensure_hf_model_downloaded(
+                QWEN_MODEL_ID, "Qwen3-ForcedAligner-0.6B", base_pct=82,
+            )
+            processor = AutoProcessor.from_pretrained(model_source)
+            model = AutoModelForTokenClassification.from_pretrained(model_source, dtype=dtype)
             model = model.to(device)
             model.eval()
             held.append(model)

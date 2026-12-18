@@ -1050,6 +1050,8 @@
   "onlineSearch.enterQuery": "輸入歌名或歌手，再按搜尋。",
   "onlineSearch.searching": "正在搜尋線上影片…",
   "onlineSearch.failed": "搜尋失敗，請重試或直接貼上影片網址。",
+  "onlineSearch.instrumental": "純音樂",
+  "onlineSearch.instrumentalHint": "以純音樂加入佇列（略過歌詞與 AI 人聲分離）",
   "onlineSearch.queue": "加入佇列",
   "onlineSearch.import": "匯入曲庫",
   "onlineSearch.imported": "已匯入曲庫",

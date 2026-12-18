@@ -51,6 +51,7 @@ export function useAudioPlayer(
   initialVolumes: InitialVolumes,
   enabled: boolean,
   adapter: PlaybackAdapter = playbackAdapter,
+  instrumental = false,
 ): AudioPlayer {
   const { guide: initialGuideVolume, master: initialMasterVolume } = initialVolumes;
   const ctxRef = useRef<AudioContext | null>(null);
@@ -83,8 +84,8 @@ export function useAudioPlayer(
   const getVocalsBuffer = useCallback(() => vocalsBufRef.current, []);
 
   const getScoringBuffer = useCallback(
-    () => vocalsBufRef.current ?? instrumentalBufRef.current,
-    [],
+    () => instrumental ? null : (vocalsBufRef.current ?? instrumentalBufRef.current),
+    [instrumental],
   );
 
   const getAudioContext = useCallback(() => ctxRef.current, []);
@@ -218,7 +219,7 @@ export function useAudioPlayer(
     const isCancelled = () => cancelled || cancelledRef.current;
 
     adapter
-      .getAudioPaths(fileHash)
+      .getAudioPaths(fileHash, instrumental)
       .then(async (paths) => {
         if (isCancelled()) {
           return undefined;
@@ -319,7 +320,7 @@ export function useAudioPlayer(
       void ctx.close();
       ctxRef.current = null;
     };
-  }, [adapter, enabled, fileHash, initialGuideVolume, initialMasterVolume, stopSources]);
+  }, [adapter, enabled, fileHash, initialGuideVolume, initialMasterVolume, instrumental, stopSources]);
 
   const play = useCallback(() => {
     if (playingRef.current) {
@@ -442,3 +443,4 @@ export function useAudioPlayer(
     ],
   );
 }
+

@@ -53,6 +53,7 @@ import type { Song } from '@/types/Song';
 
 export type PlaybackInnerProps = {
   song: Song;
+  instrumental?: boolean;
   config: AppConfig | null;
   queuePlayback: boolean;
   sessionPlayback: boolean;
@@ -73,6 +74,7 @@ function displaySettings(config: AppConfig | null) {
 
 function PlaybackLayout({
   song,
+  instrumental,
   config,
   queuePlayback,
   sessionPlayback,
@@ -107,7 +109,7 @@ function PlaybackLayout({
   const hudPosition = lyricsVerticalPosition === 'top' ? 'bottom' : 'top';
   const sessionWindowControls = sessionPlayback && isTauri;
 
-  const result = usePlaybackResult(song, queuePlayback, players ?? []);
+  const result = usePlaybackResult(song, queuePlayback, players ?? [], instrumental);
   usePlaybackInput(config, !result.open);
 
   // One state object feeds the host modals and the phone remote, so both offer
@@ -161,8 +163,8 @@ function PlaybackLayout({
       sessionPlayback,
       positionMs: Math.round(position * 1000),
       durationMs: Math.round(duration * 1000),
-      skipIntro: position < transcript.firstSegmentStart - transcript.introSkipLeadSec,
-      skipOutro: !result.open && position > transcript.lastSegmentEnd + 1,
+      skipIntro: segments.length > 0 && position < transcript.firstSegmentStart - transcript.introSkipLeadSec,
+      skipOutro: segments.length > 0 && !result.open && position > transcript.lastSegmentEnd + 1,
       previousLineMs: line > 0 ? Math.round(segments[line - 1].start * 1000) : null,
       nextLineMs:
         line >= 0 && line < segments.length - 1
@@ -239,7 +241,7 @@ function PlaybackLayout({
         position={hudPosition}
         windowControls={sessionWindowControls}
       />
-      {!isPitchGuideTheme(theme) && (
+      {!instrumental && segments.length > 0 && !isPitchGuideTheme(theme) && (
         <PitchGraph series={mic.series} position={hudPosition} scale={pitchGraphScale} />
       )}
       <LyricsDisplay
@@ -257,6 +259,7 @@ function PlaybackLayout({
       <ResultDialog
         open={result.open}
         results={result.results}
+        noLyrics={segments.length === 0}
         song={song}
         scores={result.scores}
         nextPending={result.nextPending}
@@ -272,15 +275,17 @@ function PlaybackLayout({
 
 export function PlaybackInner({
   song,
+  instrumental,
   config,
   queuePlayback,
   sessionPlayback,
   players,
 }: PlaybackInnerProps) {
   return (
-    <PlaybackProviders song={song} config={config} players={players}>
+    <PlaybackProviders song={song} config={config} players={players} instrumental={instrumental}>
       <PlaybackLayout
         song={song}
+        instrumental={instrumental}
         config={config}
         queuePlayback={queuePlayback}
         sessionPlayback={sessionPlayback}

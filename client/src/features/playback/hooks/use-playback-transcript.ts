@@ -11,7 +11,7 @@ import { splitLongSegments } from '@/features/playback/utils/transcript-segments
 import { t } from '@/i18n';
 import type { Segment, Transcript } from '@/types/Transcript';
 
-export function usePlaybackTranscript(fileHash: string) {
+export function usePlaybackTranscript(fileHash: string, instrumental = false) {
   const [rawSegments, setRawSegments] = useState<Segment[]>([]);
   const [language, setLanguage] = useState('');
   const { script } = useChineseLyricsScript();
@@ -20,6 +20,10 @@ export function usePlaybackTranscript(fileHash: string) {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (instrumental) {
+      setIsReady(true);
+      return undefined;
+    }
     let cancelled = false;
 
     void loadTranscript(fileHash)
@@ -45,7 +49,7 @@ export function usePlaybackTranscript(fileHash: string) {
     return () => {
       cancelled = true;
     };
-  }, [fileHash]);
+  }, [fileHash, instrumental]);
 
   const segments = useMemo(() => splitLongSegments(convertChineseLyrics(rawSegments, language, script)), [rawSegments, language, script]);
   return { segments, transcriptSource, isReady, error };

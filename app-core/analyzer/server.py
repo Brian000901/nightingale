@@ -51,6 +51,7 @@ def process_song(cmd, device):
     language_override = cmd.get("language")
     skip_transcription = bool(cmd.get("skip_transcription", False))
     skip_separation = bool(cmd.get("skip_separation", False))
+    detect_instrumental = bool(cmd.get("detect_instrumental", True))
 
     set_align_backend(cmd.get("align_backend", "whisperx"))
     set_vocal_threshold_pct(cmd.get("vocal_detection_threshold_pct"))
@@ -67,6 +68,7 @@ def process_song(cmd, device):
             free_gpu_fn=hard_free_gpu,
             skip_transcription=skip_transcription,
             skip_separation=skip_separation,
+            detect_instrumental=detect_instrumental,
         )
     finally:
         end_of_song_cleanup()
@@ -160,7 +162,13 @@ def main():
         return
     _send(wfile, {"type": "hello_ack"})
 
-    set_progress_sink(lambda pct, msg: _send(wfile, {"type": "progress", "pct": int(pct), "msg": str(msg)}))
+    def _emit_progress(pct, msg, download_pct=None):
+        payload = {"type": "progress", "pct": int(pct), "msg": str(msg)}
+        if download_pct is not None:
+            payload["download_pct"] = round(float(download_pct), 1)
+        _send(wfile, payload)
+
+    set_progress_sink(_emit_progress)
 
     try:
         for line in rfile:

@@ -11,7 +11,7 @@ use std::io::{self, Read};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -283,13 +283,56 @@ ERROR: unable to download video data: HTTP Error 567: Unknown Status";
 }
 
 /// Progress update emitted during an online video import.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
 #[ts(export)]
 pub struct OnlineImportProgress {
     pub stage: String,
     pub message: String,
     pub url: String,
-    pub percent: Option<u8>,
+    pub percent: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number | null")]
+    pub downloaded_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number | null")]
+    pub total_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub speed: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub eta: Option<String>,
+}
+
+impl OnlineImportProgress {
+    pub fn stage(
+        stage: impl Into<String>,
+        message: impl Into<String>,
+        url: impl Into<String>,
+        percent: Option<f64>,
+    ) -> Self {
+        Self {
+            stage: stage.into(),
+            message: message.into(),
+            url: url.into(),
+            percent,
+            downloaded_bytes: None,
+            total_bytes: None,
+            speed: None,
+            eta: None,
+        }
+    }
+}
+
+/// Real-time download progress parsed from `yt-dlp` output.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DownloadProgressUpdate {
+    pub percent: Option<f64>,
+    pub downloaded_bytes: Option<u64>,
+    pub total_bytes: Option<u64>,
+    pub speed: Option<String>,
+    pub eta: Option<String>,
+    pub merging: bool,
 }
 
 /// Supported JavaScript runtime engines for `yt-dlp` YouTube EJS challenges.
@@ -1801,6 +1844,17 @@ pub trait YtDlpRunner: Send + Sync {
         self.download_media(parsed, dest_dir, max_filesize_mb, timeout)
             .map(|path| (path, Vec::new()))
     }
+
+    fn download_media_with_warnings_and_progress(
+        &self,
+        parsed: &ParsedOnlineUrl,
+        dest_dir: &Path,
+        max_filesize_mb: u64,
+        timeout: Duration,
+        _on_progress: &dyn Fn(DownloadProgressUpdate),
+    ) -> Result<(PathBuf, Vec<String>), OnlineImportError> {
+        self.download_media_with_warnings(parsed, dest_dir, max_filesize_mb, timeout)
+    }
 }
 
 /// Production [`YtDlpRunner`] that invokes `yt-dlp` directly with discrete arguments and no cookies.
@@ -1881,6 +1935,249 @@ pub(crate) fn run_command_with_timeout(
         stdout,
         stderr,
     })
+}
+
+const YT_DLP_PROGRESS_PREFIX: &str = "NIGHTINGALE_DL|";
+const YT_DLP_PROGRESS_TEMPLATE: &str = "download:NIGHTINGALE_DL|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s";
+
+fn read_pipe_streaming(mut pipe: impl Read, tx: mpsc::Sender<String>) -> Vec<u8> {
+    let mut full = Vec::new();
+    let mut current_line = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        match pipe.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                let slice = &chunk[..n];
+                full.extend_from_slice(slice);
+                for &byte in slice {
+                    if byte == b'\n' || byte == b'\r' {
+                        if !current_line.is_empty() {
+                            let line = String::from_utf8_lossy(&current_line).into_owned();
+                            let _ = tx.send(line);
+                            current_line.clear();
+                        }
+                    } else {
+                        current_line.push(byte);
+                    }
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    if !current_line.is_empty() {
+        let line = String::from_utf8_lossy(&current_line).into_owned();
+        let _ = tx.send(line);
+    }
+    full
+}
+
+fn run_command_with_timeout_and_lines(
+    cmd: &mut Command,
+    timeout: Duration,
+    mut on_line: impl FnMut(&str),
+) -> Result<Output, OnlineImportError> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| OnlineImportError::Io(format!("failed to spawn subprocess: {e}")))?;
+
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let (tx, rx) = mpsc::channel::<String>();
+    let tx_err = tx.clone();
+
+    let stdout_handle = thread::spawn(move || -> Vec<u8> {
+        if let Some(pipe) = stdout_pipe {
+            read_pipe_streaming(pipe, tx)
+        } else {
+            Vec::new()
+        }
+    });
+
+    let stderr_handle = thread::spawn(move || -> Vec<u8> {
+        if let Some(pipe) = stderr_pipe {
+            read_pipe_streaming(pipe, tx_err)
+        } else {
+            Vec::new()
+        }
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        while let Ok(line) = rx.try_recv() {
+            on_line(&line);
+        }
+
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_handle.join();
+                    let _ = stderr_handle.join();
+                    return Err(OnlineImportError::NetworkOrTimeout(format!(
+                        "yt-dlp timed out after {}s",
+                        timeout.as_secs()
+                    )));
+                }
+                if let Ok(line) = rx.recv_timeout(Duration::from_millis(50)) {
+                    on_line(&line);
+                }
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_handle.join();
+                let _ = stderr_handle.join();
+                return Err(OnlineImportError::Io(format!(
+                    "failed while waiting for subprocess: {e}"
+                )));
+            }
+        }
+    };
+
+    let stdout = stdout_handle.join().unwrap_or_default();
+    let stderr = stderr_handle.join().unwrap_or_default();
+    while let Ok(line) = rx.try_recv() {
+        on_line(&line);
+    }
+
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+fn clean_yt_dlp_field(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("na")
+        || trimmed.eq_ignore_ascii_case("none")
+        || trimmed.eq_ignore_ascii_case("unknown")
+        || trimmed.eq_ignore_ascii_case("unknown b/s")
+        || trimmed == "N/A"
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+fn parse_optional_u64(raw: &str) -> Option<u64> {
+    let cleaned = clean_yt_dlp_field(raw)?;
+    if let Ok(v) = cleaned.parse::<u64>() {
+        return Some(v);
+    }
+    cleaned
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .map(|v| v.round() as u64)
+}
+
+fn round_percent(value: f64) -> f64 {
+    (value.clamp(0.0, 100.0) * 10.0).round() / 10.0
+}
+
+/// Parses a single stdout/stderr line from `yt-dlp` into a [`DownloadProgressUpdate`].
+pub fn parse_yt_dlp_progress_line(line: &str) -> Option<DownloadProgressUpdate> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    if let Some(payload) = trimmed
+        .find(YT_DLP_PROGRESS_PREFIX)
+        .map(|idx| &trimmed[idx + YT_DLP_PROGRESS_PREFIX.len()..])
+    {
+        let mut parts = payload.splitn(6, '|');
+        let downloaded_raw = parts.next().unwrap_or_default();
+        let total_raw = parts.next().unwrap_or_default();
+        let total_est_raw = parts.next().unwrap_or_default();
+        let percent_raw = parts.next().unwrap_or_default();
+        let speed_raw = parts.next().unwrap_or_default();
+        let eta_raw = parts.next().unwrap_or_default();
+
+        let downloaded_bytes = parse_optional_u64(downloaded_raw);
+        let total_bytes =
+            parse_optional_u64(total_raw).or_else(|| parse_optional_u64(total_est_raw));
+
+        let percent = match (downloaded_bytes, total_bytes) {
+            (Some(done), Some(total)) if total > 0 => {
+                Some(round_percent((done as f64 / total as f64) * 100.0))
+            }
+            _ => clean_yt_dlp_field(percent_raw)
+                .and_then(|s| s.trim_end_matches('%').trim().parse::<f64>().ok())
+                .filter(|v| v.is_finite())
+                .map(round_percent),
+        };
+
+        let speed = clean_yt_dlp_field(speed_raw);
+        let eta = clean_yt_dlp_field(eta_raw);
+
+        if percent.is_some() || downloaded_bytes.is_some() {
+            return Some(DownloadProgressUpdate {
+                percent,
+                downloaded_bytes,
+                total_bytes,
+                speed,
+                eta,
+                merging: false,
+            });
+        }
+        return None;
+    }
+
+    // Fallback parser for standard `[download]  45.2% of ... at 1.23MiB/s ETA 00:05` lines.
+    if let Some(rest) = trimmed.strip_prefix("[download]") {
+        let rest = rest.trim();
+        if let Some(pct_idx) = rest.find('%') {
+            let pct_token = rest[..pct_idx].trim();
+            if let Ok(raw_pct) = pct_token.parse::<f64>()
+                && raw_pct.is_finite()
+            {
+                let speed = rest
+                    .find(" at ")
+                    .map(|idx| &rest[idx + 4..])
+                    .and_then(|s| s.split_whitespace().next())
+                    .and_then(clean_yt_dlp_field);
+                let eta = rest
+                    .find(" ETA ")
+                    .map(|idx| &rest[idx + 5..])
+                    .and_then(|s| s.split_whitespace().next())
+                    .and_then(clean_yt_dlp_field);
+                return Some(DownloadProgressUpdate {
+                    percent: Some(round_percent(raw_pct)),
+                    downloaded_bytes: None,
+                    total_bytes: None,
+                    speed,
+                    eta,
+                    merging: false,
+                });
+            }
+        }
+    }
+
+    if trimmed.starts_with("[Merger]")
+        || trimmed.starts_with("[ExtractAudio]")
+        || trimmed.starts_with("[Fixup")
+    {
+        return Some(DownloadProgressUpdate {
+            percent: Some(100.0),
+            downloaded_bytes: None,
+            total_bytes: None,
+            speed: None,
+            eta: None,
+            merging: true,
+        });
+    }
+
+    None
 }
 
 fn find_downloaded_media_file(dest_dir: &Path) -> Result<PathBuf, OnlineImportError> {
@@ -1996,6 +2293,23 @@ impl YtDlpRunner for RealYtDlpRunner {
         max_filesize_mb: u64,
         timeout: Duration,
     ) -> Result<(PathBuf, Vec<String>), OnlineImportError> {
+        self.download_media_with_warnings_and_progress(
+            parsed,
+            dest_dir,
+            max_filesize_mb,
+            timeout,
+            &|_| {},
+        )
+    }
+
+    fn download_media_with_warnings_and_progress(
+        &self,
+        parsed: &ParsedOnlineUrl,
+        dest_dir: &Path,
+        max_filesize_mb: u64,
+        timeout: Duration,
+        on_progress: &dyn Fn(DownloadProgressUpdate),
+    ) -> Result<(PathBuf, Vec<String>), OnlineImportError> {
         let yt_dlp = crate::tools::ensure_tool(crate::tools::ToolKind::YtDlp, true)
             .map(|r| r.path)
             .map_err(|err| {
@@ -2027,6 +2341,10 @@ impl YtDlpRunner for RealYtDlpRunner {
         apply_media_download_options(&mut cmd, parsed.platform);
         cmd.arg("--socket-timeout")
             .arg(YT_DLP_SOCKET_TIMEOUT_SECS)
+            .arg("--newline")
+            .arg("--progress")
+            .arg("--progress-template")
+            .arg(YT_DLP_PROGRESS_TEMPLATE)
             .arg("--ffmpeg-location")
             .arg(ffmpeg_location)
             .arg("-f")
@@ -2040,7 +2358,21 @@ impl YtDlpRunner for RealYtDlpRunner {
             .arg("--")
             .arg(&parsed.canonical_url);
 
-        let output = run_command_with_timeout(&mut cmd, timeout)?;
+        let mut last_emitted: Option<Instant> = None;
+        let output = run_command_with_timeout_and_lines(&mut cmd, timeout, |line| {
+            if let Some(update) = parse_yt_dlp_progress_line(line) {
+                let now = Instant::now();
+                let is_terminal = update.merging
+                    || update.percent.is_some_and(|p| p >= 100.0);
+                let should_emit = is_terminal
+                    || last_emitted
+                        .is_none_or(|prev| now.duration_since(prev) >= Duration::from_millis(100));
+                if should_emit {
+                    last_emitted = Some(now);
+                    on_progress(update);
+                }
+            }
+        })?;
         let stderr = String::from_utf8_lossy(&output.stderr);
         if !output.status.success() {
             return Err(match classify_media_download_error(parsed.platform, &stderr) {
@@ -2314,12 +2646,12 @@ pub fn execute_import_pipeline<R: YtDlpRunner>(
 ) -> Result<CompletedImport, OnlineImportError> {
     let _inflight = InflightImportGuard::acquire(parsed.dedupe_key())?;
 
-    on_progress(OnlineImportProgress {
-        stage: "probing".to_string(),
-        message: "Fetching video metadata...".to_string(),
-        url: parsed.canonical_url.clone(),
-        percent: Some(5),
-    });
+    on_progress(OnlineImportProgress::stage(
+        "probing",
+        "Fetching video metadata...",
+        &parsed.canonical_url,
+        None,
+    ));
 
     let mut warnings = Vec::new();
     let (metadata, probe_warnings) = runner
@@ -2337,18 +2669,40 @@ pub fn execute_import_pipeline<R: YtDlpRunner>(
     fs::create_dir_all(imports_dir)?;
     let temp_dir = TempDirGuard::new_in(imports_dir, "online_import")?;
 
-    on_progress(OnlineImportProgress {
-        stage: "downloading".to_string(),
-        message: format!("Downloading \"{}\"...", metadata.title),
-        url: parsed.canonical_url.clone(),
-        percent: Some(25),
-    });
+    let download_message = format!("Downloading \"{}\"...", metadata.title);
+    on_progress(OnlineImportProgress::stage(
+        "downloading",
+        &download_message,
+        &parsed.canonical_url,
+        Some(0.0),
+    ));
 
-    let (downloaded_path, download_warnings) = runner.download_media_with_warnings(
+    let (downloaded_path, download_warnings) = runner.download_media_with_warnings_and_progress(
         parsed,
         temp_dir.path(),
         limits.max_filesize_mb,
         Duration::from_secs(limits.download_timeout_secs),
+        &|update| {
+            if update.merging {
+                on_progress(OnlineImportProgress::stage(
+                    "finalizing",
+                    "Merging video and audio...",
+                    &parsed.canonical_url,
+                    Some(100.0),
+                ));
+            } else {
+                on_progress(OnlineImportProgress {
+                    stage: "downloading".to_string(),
+                    message: download_message.clone(),
+                    url: parsed.canonical_url.clone(),
+                    percent: update.percent,
+                    downloaded_bytes: update.downloaded_bytes,
+                    total_bytes: update.total_bytes,
+                    speed: update.speed,
+                    eta: update.eta,
+                });
+            }
+        },
     )?;
     for warning in download_warnings {
         push_unique_warning(&mut warnings, warning);
@@ -2362,12 +2716,12 @@ pub fn execute_import_pipeline<R: YtDlpRunner>(
         });
     }
 
-    on_progress(OnlineImportProgress {
-        stage: "finalizing".to_string(),
-        message: "Verifying and hashing downloaded media...".to_string(),
-        url: parsed.canonical_url.clone(),
-        percent: Some(80),
-    });
+    on_progress(OnlineImportProgress::stage(
+        "finalizing",
+        "Verifying and hashing downloaded media...",
+        &parsed.canonical_url,
+        Some(100.0),
+    ));
 
     let file_hash = hash_file_blake3_32(&downloaded_path)?;
 
@@ -2396,12 +2750,12 @@ pub fn execute_import_pipeline<R: YtDlpRunner>(
         .as_deref()
         .and_then(|thumb_url| download_safe_thumbnail(thumb_url, cache_dir));
 
-    on_progress(OnlineImportProgress {
-        stage: "completed".to_string(),
-        message: "Import complete".to_string(),
-        url: parsed.canonical_url.clone(),
-        percent: Some(100),
-    });
+    on_progress(OnlineImportProgress::stage(
+        "completed",
+        "Import complete",
+        &parsed.canonical_url,
+        Some(100.0),
+    ));
 
     tracing::info!(
         platform = %parsed.platform,
@@ -2874,6 +3228,40 @@ mod tests {
             page_count: None,
             is_live: false,
         }
+    }
+
+    #[test]
+    fn parse_yt_dlp_structured_and_fallback_progress_lines() {
+        let structured = parse_yt_dlp_progress_line(
+            "NIGHTINGALE_DL|5242880|10485760|NA| 50.0%| 2.50MiB/s|00:02",
+        )
+        .expect("should parse structured progress");
+        assert_eq!(structured.percent, Some(50.0));
+        assert_eq!(structured.downloaded_bytes, Some(5_242_880));
+        assert_eq!(structured.total_bytes, Some(10_485_760));
+        assert_eq!(structured.speed.as_deref(), Some("2.50MiB/s"));
+        assert_eq!(structured.eta.as_deref(), Some("00:02"));
+        assert!(!structured.merging);
+
+        let estimated = parse_yt_dlp_progress_line(
+            "NIGHTINGALE_DL|2500000|NA|10000000| 25.0%| 1.20MiB/s|00:06",
+        )
+        .expect("should fall back to total_bytes_estimate");
+        assert_eq!(estimated.percent, Some(25.0));
+        assert_eq!(estimated.total_bytes, Some(10_000_000));
+
+        let fallback = parse_yt_dlp_progress_line(
+            "[download]  45.2% of   12.34MiB at    1.23MiB/s ETA 00:05",
+        )
+        .expect("should parse standard yt-dlp download line");
+        assert_eq!(fallback.percent, Some(45.2));
+        assert_eq!(fallback.speed.as_deref(), Some("1.23MiB/s"));
+        assert_eq!(fallback.eta.as_deref(), Some("00:05"));
+
+        let merger = parse_yt_dlp_progress_line("[Merger] Merging formats into \"media.mp4\"")
+            .expect("should detect merger stage");
+        assert!(merger.merging);
+        assert_eq!(merger.percent, Some(100.0));
     }
 
     #[test]

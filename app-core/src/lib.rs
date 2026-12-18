@@ -72,7 +72,7 @@ pub use online_import::{
 pub use playback::{
     AudioPaths, PixabayVideoDownloaded, ShiftDone, ShiftResult, StemsReady,
     download_pixabay_videos, ensure_mp3_stems, ensure_mp3_stems_ready_payload,
-    ensure_playable_source_video, get_audio_paths, get_cached_pixabay_videos, load_transcript,
+    ensure_playable_source_video, get_audio_paths, get_instrumental_request_audio_paths, get_cached_pixabay_videos, load_transcript,
     prefetch_one_per_flavor, shift_key, shift_key_done_payload, shift_tempo,
     shift_tempo_done_payload,
 };
@@ -261,12 +261,12 @@ pub fn import_online_song_for_queue(raw_url: &str, on_progress: impl Fn(OnlineIm
 
 fn import_online_song_inner(raw_url: &str, auto_analyze: bool, temporary: bool, on_progress: impl Fn(OnlineImportProgress)) -> Result<OnlineImportResult, OnlineImportError> {
     let mut parsed = parse_online_url(raw_url)?;
-    on_progress(OnlineImportProgress {
-        stage: "validating".to_string(),
-        message: "Validating URL".to_string(),
-        url: parsed.canonical_url.clone(),
-        percent: Some(5),
-    });
+    on_progress(OnlineImportProgress::stage(
+        "validating",
+        "Validating URL",
+        &parsed.canonical_url,
+        None,
+    ));
 
     if parsed.is_short_link {
         parsed = online_import::resolve_b23_short_link(&parsed)?;
@@ -382,15 +382,15 @@ fn import_online_song_inner(raw_url: &str, auto_analyze: bool, temporary: bool, 
         });
     }
 
-    on_progress(OnlineImportProgress {
-        stage: "done".to_string(),
-        message: "Import complete".to_string(),
-        url: match &song.origin {
-            SongOrigin::OnlineVideo { source_url, .. } => source_url.clone(),
-            _ => String::new(),
+    on_progress(OnlineImportProgress::stage(
+        "done",
+        "Import complete",
+        match &song.origin {
+            SongOrigin::OnlineVideo { source_url, .. } => source_url.as_str(),
+            _ => "",
         },
-        percent: Some(100),
-    });
+        Some(100.0),
+    ));
 
     let mut warnings = Vec::new();
     for warning in completed.warnings {

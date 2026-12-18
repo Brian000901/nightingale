@@ -113,12 +113,16 @@ jobs:
         run: pnpm --dir client install --frozen-lockfile
       - name: Compile Windows desktop
         run: pnpm --dir client tauri build --no-bundle
+      - name: Include title normalization data license
+        run: Copy-Item app-core/data/OPENCC-LICENSE.txt target/release/OPENCC-LICENSE.txt
       # Keep the executable even if a later WiX/NSIS packaging step fails.
       - name: Upload standalone Windows executable
         uses: actions/upload-artifact@v4
         with:
           name: Nightingale-Windows-x64-standalone
-          path: target/release/Nightingale.exe
+          path: |
+            target/release/Nightingale.exe
+            target/release/OPENCC-LICENSE.txt
           if-no-files-found: error
           retention-days: 30
       - name: Bundle unsigned Windows installers
@@ -170,7 +174,8 @@ jobs:
         run: |
           mkdir -p dist
           cp target/release/server dist/nightingale
-          tar -C dist -czf nightingale-server-linux-x64.tar.gz nightingale
+          cp app-core/data/OPENCC-LICENSE.txt dist/OPENCC-LICENSE.txt
+          tar -C dist -czf nightingale-server-linux-x64.tar.gz nightingale OPENCC-LICENSE.txt
           sha256sum nightingale-server-linux-x64.tar.gz > nightingale-server-linux-x64.tar.gz.sha256
       - uses: actions/upload-artifact@v4
         with:

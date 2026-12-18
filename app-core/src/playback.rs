@@ -181,6 +181,33 @@ fn nge_audio_paths(song: &Song, file_hash: &str) -> Option<AudioPaths> {
     })
 }
 
+/// A per-queue instrumental request plays the original mix, never edits the
+/// song's analysis or its key/tempo cache. For packaged songs use their media.
+pub fn get_instrumental_request_audio_paths(file_hash: &str) -> Result<AudioPaths, NightingaleError> {
+    let mut song = library_db::load_song_by_hash(file_hash).ok().flatten()
+        .ok_or_else(|| NightingaleError::Other("Song not found".into()))?;
+    let cache = CacheDir::new();
+    if song_is_nge(&song) {
+        // Prefer packaged original audio, falling back to the authored
+        // instrumental stem if the bundle does not contain the original mix.
+        song.no_stems = true;
+        if let Some(paths) = nge_audio_paths(&song, file_hash) {
+            return Ok(paths);
+        }
+        song.no_stems = false;
+        if let Some(paths) = nge_audio_paths(&song, file_hash) {
+            return Ok(AudioPaths { instrumental: paths.instrumental, vocals: None });
+        }
+        return Err(NightingaleError::Other("No packaged audio".into()));
+    }
+    let instrumental = if let Some(bundle) = song.usdx.as_ref() {
+        bundle.audio.to_string_lossy().into_owned()
+    } else {
+        resolve_original_media(&song, &cache)
+    };
+    Ok(AudioPaths { instrumental, vocals: None })
+}
+
 pub fn get_audio_paths(file_hash: &str) -> AudioPaths {
     let cache = CacheDir::new();
     if let Some(song) = library_db::load_song_by_hash(file_hash).ok().flatten() {
@@ -1291,3 +1318,4 @@ pub fn prefetch_one_per_flavor(mut on_progress: impl FnMut(&str) + Send) {
         }
     }
 }
+

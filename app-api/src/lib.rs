@@ -551,18 +551,21 @@ async fn dispatch_inner(state: CommandState, name: &str, payload: Value, owner: 
                 key_offset: i32,
                 #[serde(default)]
                 add_to_front: bool,
+                #[serde(default)]
+                instrumental: bool,
             }
             let args: Args = deserialize(payload)?;
             let _lifecycle = state.online_queue.lifecycle.lock().map_err(|_| ApiError::internal("online queue unavailable"))?;
             let entries = state
                 .playback_queue
-                .add(
+                .add_with_mode(
                     &args.file_hash,
                     args.source_id.as_deref(),
                     args.tempo,
                     args.key_offset,
                     args.add_to_front,
                     owner,
+                    args.instrumental,
                 )
                 .map_err(ApiError::bad_request)?;
             events.emit("playback-queue-changed", &entries);
@@ -984,9 +987,18 @@ async fn dispatch_inner(state: CommandState, name: &str, payload: Value, owner: 
                 .map_err(|e| ApiError::internal(e.to_string()))
         }
         "get_audio_paths" => {
-            let args: FileHashArgs = deserialize(payload)?;
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Args { file_hash: String, #[serde(default)] instrumental: bool }
+            let args: Args = deserialize(payload)?;
+            let paths = if args.instrumental {
+                app_core::get_instrumental_request_audio_paths(&args.file_hash)
+                    .map_err(|e| ApiError::internal(e.to_string()))?
+            } else {
+                app_core::get_audio_paths(&args.file_hash)
+            };
             Ok(
-                serde_json::to_value(app_core::get_audio_paths(&args.file_hash))
+                serde_json::to_value(paths)
                     .map_err(serde_err)?,
             )
         }

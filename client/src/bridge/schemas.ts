@@ -280,6 +280,7 @@ export const webBootstrapSchema = z.object({
 export const playbackLocationStateSchema = z.object({
   song: songSchema,
   queuePlayback: z.boolean().optional(),
+  instrumental: z.boolean().optional(),
   playbackId: z.string().optional(),
   players: playbackPlayersSchema.optional(),
 });

@@ -22,6 +22,7 @@ pub(crate) struct YoutubeCaptions {
     video: ParsedOnlineUrl,
     manual: Option<String>,
     automatic: Option<String>,
+    pub(crate) vocal_credits: Vec<String>,
 }
 
 fn command(video: &ParsedOnlineUrl) -> Option<Command> {
@@ -101,6 +102,26 @@ fn select_tracks(metadata: &Value) -> (Option<String>, Option<String>) {
     (pick_language(&manual, original), pick_language(&automatic, original))
 }
 
+/// Only use explicitly labeled singer credits, not arbitrary description
+/// keywords, composer names, or links promoting other recordings.
+fn extract_vocal_credits(description: &str) -> Vec<String> {
+    let mut result = Vec::new();
+    for line in description.lines().take(100) {
+        let Some((label, value)) = line.trim().split_once([':', '：']) else { continue; };
+        let label = label.trim().to_ascii_lowercase();
+        if !matches!(label.as_str(), "vocal" | "vocals" | "singer" | "sung by" | "歌唱" | "歌手" | "演唱" | "主唱" | "ボーカル") {
+            continue;
+        }
+        let value = value.trim().split("https://").next().unwrap_or_default();
+        let value = value.split(" / ").next().unwrap_or_default().trim();
+        if !value.is_empty() && value.chars().count() <= 80 && !value.starts_with('@') && !result.iter().any(|s| s == value) {
+            result.push(value.to_owned());
+        }
+        if result.len() >= 4 { break; }
+    }
+    result
+}
+
 impl YoutubeCaptions {
     pub(crate) fn probe(song: &Song) -> Option<Self> {
         let SongOrigin::OnlineVideo { platform: OnlineVideoPlatform::YouTube, source_url, .. } = &song.origin else {
@@ -127,7 +148,8 @@ impl YoutubeCaptions {
             return None;
         }
         let (manual, automatic) = select_tracks(&metadata);
-        Some(Self { video, manual, automatic })
+        let vocal_credits = metadata.get("description").and_then(Value::as_str).map(extract_vocal_credits).unwrap_or_default();
+        Some(Self { video, manual, automatic, vocal_credits })
     }
 
     pub(crate) fn download(&self, cache: &CacheDir, automatic: bool) -> Option<Vec<String>> {

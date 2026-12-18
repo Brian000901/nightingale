@@ -41,6 +41,7 @@
     "publisher": "rzru",
     "license": "GPL-3.0",
     "licenseFile": "../../LICENSE",
+    "resources": { "../../app-core/data/OPENCC-LICENSE.txt": "licenses/OPENCC-LICENSE.txt" },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

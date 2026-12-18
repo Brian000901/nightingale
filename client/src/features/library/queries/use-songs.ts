@@ -127,7 +127,7 @@ export const useAnalysisQueue = () => {
   return useQuery({
     queryKey: ANALYSIS_QUEUE,
     queryFn: loadAnalysisQueue,
-    refetchInterval: 2500,
+    refetchInterval: (data) => (data && Object.keys(data.entries).length > 0 ? 1000 : 2500),
     onSuccess: (data: AnalysisQueue) => {
       const entries = Object.entries(data.entries)
         .toSorted(([a], [b]) => a.localeCompare(b))

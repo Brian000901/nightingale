@@ -26,7 +26,7 @@ export type PlaybackAdapter = {
   /** Build a fetchable URL for an absolute filesystem path returned by core. */
   toMediaUrl(absolutePath: string): string;
   /** Stem URLs for a song, already encoded for the active transport. */
-  getAudioPaths(fileHash: string): Promise<AudioPaths>;
+  getAudioPaths(fileHash: string, instrumental?: boolean): Promise<AudioPaths>;
 };
 
 // ─── Tauri implementation ─────────────────────────────────────────────────
@@ -60,9 +60,9 @@ export const tauriPlaybackAdapter: PlaybackAdapter = {
     await ensureEndpoint();
   },
   toMediaUrl: tauriToMediaUrl,
-  async getAudioPaths(fileHash) {
+  async getAudioPaths(fileHash, instrumental = false) {
     await ensureEndpoint();
-    const paths = await tauriRawGetAudioPaths(fileHash);
+    const paths = await tauriRawGetAudioPaths(fileHash, instrumental);
     return {
       instrumental: tauriToMediaUrl(paths.instrumental),
       vocals: paths.vocals === null ? null : tauriToMediaUrl(paths.vocals),
@@ -85,11 +85,11 @@ export const webPlaybackAdapter: PlaybackAdapter = {
     // Nothing to do; the server lives at the page origin.
   },
   toMediaUrl: webToMediaUrl,
-  async getAudioPaths(fileHash) {
+  async getAudioPaths(fileHash, instrumental = false) {
     // Resolve the server-side path so the URL encodes the active key/tempo
     // variant. A stable `/media/<hash>/<kind>` route would let the browser
     // cache the response and replay the original stems after a shift.
-    const paths = await tauriRawGetAudioPaths(fileHash);
+    const paths = await tauriRawGetAudioPaths(fileHash, instrumental);
     return {
       instrumental: webToMediaUrl(paths.instrumental),
       vocals: paths.vocals === null ? null : webToMediaUrl(paths.vocals),
@@ -135,3 +135,4 @@ export const ensurePlayableSourceVideo = tauriEnsurePlayableSourceVideo;
 export const fetchPixabayVideos = tauriFetchPixabayVideos;
 export const onStemsReady = tauriOnStemsReady;
 export const onPixabayVideoDownloaded = tauriOnPixabayVideoDownloaded;
+

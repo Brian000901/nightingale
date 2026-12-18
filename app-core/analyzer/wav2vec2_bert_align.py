@@ -22,9 +22,11 @@ def load_model(device: str) -> dict:
     Caller owns the returned model's GPU lifecycle (see ``gpu.gpu_model``).
     """
     from transformers import Wav2Vec2BertForCTC, Wav2Vec2BertProcessor
+    from whisper_compat import ensure_hf_model_downloaded
 
-    processor = Wav2Vec2BertProcessor.from_pretrained(MODEL_ID)
-    model = Wav2Vec2BertForCTC.from_pretrained(MODEL_ID).to(device)
+    model_source = ensure_hf_model_downloaded(MODEL_ID, "Wav2Vec2-BERT", base_pct=80)
+    processor = Wav2Vec2BertProcessor.from_pretrained(model_source)
+    model = Wav2Vec2BertForCTC.from_pretrained(model_source).to(device)
     model.eval()
     vocab = processor.tokenizer.get_vocab()
     return {

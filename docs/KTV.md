@@ -156,15 +156,31 @@ page at / retains the existing full host interface.
 ## Automatic lyric sources
 
 New analysis preserves already supplied lyrics. For YouTube video imports it
-then tries original-language manually authored CC, LRCLIB, original-language
+then tries original-language manually authored CC, NetEase Cloud Music, LRCLIB, original-language
 automatic CC, and finally the configured speech-recognition engine. Captions
 are retrieved as optional JSON3 text and aligned against separated vocals;
 translated tracks, empty captions, and standalone sound cues are excluded.
 Caption downloads use the host's existing yt-dlp authentication and bounded
 timeouts. A failed caption fetch falls through to the next source. Bilibili
-and local songs retain the LRCLIB/speech-recognition path. Existing analyses
+and local songs use the NetEase/LRCLIB/speech-recognition path. Existing analyses
 are not overwritten. Explicit force-transcription still bypasses supplied
 lyrics and online lyric lookups.
+
+Provider matches use cleaned video titles, featured-artist suffixes, explicit
+video-description vocal credits when available, a Traditional/Simplified
+character fold (OpenCC, Apache-2.0; see app-core/data/OPENCC-LICENSE.txt),
+artist overlap and recording duration. Ambiguous recordings and version
+mismatches fall through. NetEase public endpoints have bounded timeouts and
+may be unavailable; only original lyrics are used, never a translated track.
+All provider lines are aligned to the actual recording.
+
+For confident LRCLIB instrumental records with matching artist and duration,
+analysis skips stem separation and transcription. If no lyrics are found and
+the separated vocal stem is almost silent throughout compared with the mix,
+ASR is skipped conservatively. All clients can explicitly queue a song using
+the Instrumental button; this request plays the original mix without AI
+analysis, lyrics, or scoring and does not alter the shared library analysis.
+A simultaneous ordinary karaoke request for the same media remains independent.
 
 
 ## Bilibili media downloads

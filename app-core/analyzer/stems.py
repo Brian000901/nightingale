@@ -8,7 +8,7 @@ import torch
 
 from audio import run_ffmpeg
 from gpu import gpu_model
-from whisper_compat import progress
+from whisper_compat import _run_with_torch_hub_progress, progress, run_with_requests_progress
 
 KARAOKE_MODEL = "mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt"
 
@@ -59,7 +59,7 @@ def separate_stems(audio_path: str, work_dir: str, device: str) -> tuple[str, st
 
     with gpu_model("demucs") as held:
         progress(5, "Loading Demucs model...")
-        model = get_model("htdemucs")
+        model = _run_with_torch_hub_progress("Demucs htdemucs", 5, lambda: get_model("htdemucs"))
         held.append(model)
         model.to(actual_device)
 
@@ -123,7 +123,7 @@ def separate_stems_uvr(audio_path: str, work_dir: str, models_dir: str) -> tuple
             output_dir=work_dir,
         )
         held.append(separator)
-        separator.load_model(KARAOKE_MODEL)
+        run_with_requests_progress("karaoke separation model", 5, lambda: separator.load_model(KARAOKE_MODEL))
 
         progress(15, "Preparing audio for stem separation...")
         load_path = _ensure_wav(audio_path, work_dir)

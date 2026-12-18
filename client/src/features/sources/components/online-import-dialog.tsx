@@ -11,6 +11,7 @@ import {
   KeyRoundIcon,
   RefreshCwIcon,
 } from 'lucide-react';
+import prettyBytes from 'pretty-bytes';
 import { useEffect, useState, type FormEvent } from 'react';
 
 import {
@@ -219,21 +220,55 @@ function AuthStatusStrip({
   );
 }
 
+function formatPercentLabel(percent: number): string {
+  const clamped = Math.min(100, Math.max(0, percent));
+  return clamped >= 100 ? '100%' : `${clamped.toFixed(1)}%`;
+}
+
+function formatDownloadMetrics(progress: OnlineImportProgress | null): string {
+  if (progress === null) {
+    return '';
+  }
+  const parts: string[] = [];
+  const downloaded = progress.downloaded_bytes ?? null;
+  const total = progress.total_bytes ?? null;
+  if (downloaded !== null && total !== null && total > 0) {
+    parts.push(`${prettyBytes(downloaded)} / ${prettyBytes(total)}`);
+  } else if (downloaded !== null && downloaded > 0) {
+    parts.push(prettyBytes(downloaded));
+  }
+  if (progress.speed !== undefined && progress.speed !== '') {
+    parts.push(progress.speed);
+  }
+  if (progress.eta !== undefined && progress.eta !== '') {
+    parts.push(`ETA ${progress.eta}`);
+  }
+  return parts.join(' · ');
+}
+
 function ImportProgressPanel({ progress }: { progress: OnlineImportProgress | null }) {
   const percent = progress?.percent ?? null;
+  const metrics = formatDownloadMetrics(progress);
 
   return (
     <div className="flex flex-col gap-2 rounded-md border bg-muted/40 p-3">
       <div className="flex items-center justify-between gap-2 text-xs">
-        <span className="flex items-center gap-2 font-medium">
-          <Spinner className="size-3.5" />
-          {progress?.message ?? t('onlineImport.starting')}
+        <span className="flex min-w-0 items-center gap-2 font-medium">
+          <Spinner className="size-3.5 shrink-0" />
+          <span className="truncate">{progress?.message ?? t('onlineImport.starting')}</span>
         </span>
         {percent !== null && (
-          <span className="tabular-nums text-muted-foreground">{Math.round(percent)}%</span>
+          <span className="shrink-0 tabular-nums text-muted-foreground">
+            {formatPercentLabel(percent)}
+          </span>
         )}
       </div>
-      <Progress value={percent ?? 15} />
+      <Progress value={percent} className="h-2" />
+      {metrics !== '' && (
+        <div className="flex items-center justify-end text-[11px] tabular-nums text-muted-foreground">
+          {metrics}
+        </div>
+      )}
     </div>
   );
 }

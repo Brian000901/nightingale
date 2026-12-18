@@ -223,3 +223,35 @@ def normalize_rms(audio, target_rms: float = 0.1, max_gain: float = 10.0):
         audio = (audio * gain).astype(audio.dtype)
         print(f"[nightingale:LOG] Normalized vocals: rms {raw_rms:.5f} -> {target_rms} (gain {gain:.2f}x)", flush=True)
     return audio
+
+
+def confidently_instrumental(vocals, mix, sr=ALIGNMENT_SAMPLE_RATE):
+    """Only suppress ASR if the *unnormalized* stem is nearly silent throughout.
+
+    Compare aligned half-second windows with the full mix; a single meaningful
+    vocal window vetoes the decision. Silence, mismatched audio, or quiet mixes
+    are inconclusive. This is deliberately not a general singing detector.
+    """
+    n = min(len(vocals), len(mix))
+    if n < sr or abs(len(vocals) - len(mix)) > sr or sr <= 0:
+        return False
+    vocals = np.asarray(vocals[:n], dtype=np.float32)
+    mix = np.asarray(mix[:n], dtype=np.float32)
+    if not np.isfinite(vocals).all() or not np.isfinite(mix).all():
+        return False
+    mix_rms = float(np.sqrt(np.mean(mix ** 2)))
+    if mix_rms < 0.01:
+        return False
+    vocal_rms = float(np.sqrt(np.mean(vocals ** 2)))
+    if vocal_rms > min(0.001, 0.01 * mix_rms):
+        return False
+    # Do not skip quiet/sparse singing just because the whole-song mean is low.
+    window = max(1, sr // 2)
+    for start in range(0, n, window):
+        v = vocals[start:start + window]
+        m = mix[start:start + window]
+        v_rms = float(np.sqrt(np.mean(v ** 2)))
+        m_rms = float(np.sqrt(np.mean(m ** 2)))
+        if v_rms > 0.001 or v_rms > 0.025 * max(m_rms, 0.001):
+            return False
+    return True

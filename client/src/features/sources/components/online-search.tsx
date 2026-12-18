@@ -1,14 +1,17 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { LinkIcon, PlusIcon, SearchIcon } from 'lucide-react';
-import { useState } from 'react';
+import prettyBytes from 'pretty-bytes';
+import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 
-import { importOnlineSong } from '@/bridge/online-import';
+import { importOnlineSong, listenOnlineImportProgress } from '@/bridge/online-import';
 import { invoke } from '@/bridge/runtime';
 import { t } from '@/i18n';
 import { Button } from '@/shared/components/ui/button';
 import { Input } from '@/shared/components/ui/input';
+import { Progress } from '@/shared/components/ui/progress';
 import { MENU, SONGS, SONGS_META, ANALYSIS_QUEUE } from '@/shared/query-keys';
+import type { OnlineImportProgress } from '@/types/OnlineImportProgress';
 
 export type SearchSource = 'library' | 'youtube' | 'bilibili';
 export type SearchPlatform = Exclude<SearchSource, 'library'>;
@@ -50,6 +53,7 @@ export function OnlineSearchResults({ platform, query, url, queue }: {
 }) {
   const client = useQueryClient();
   const [accepted, setAccepted] = useState<string[]>([]);
+  const [importProgress, setImportProgress] = useState<OnlineImportProgress | null>(null);
   const results = useQuery({
     queryKey: ['online-search', platform, query],
     queryFn: () => invoke<Result[]>('search_online_videos', { platform, query }),
@@ -60,14 +64,18 @@ export function OnlineSearchResults({ platform, query, url, queue }: {
     refetchOnReconnect: false,
   });
   const submit = useMutation({
-    mutationFn: async (link: string) => {
-      if (queue) await invoke('submit_online_queue_request', { url: link });
+    mutationFn: async ({ link, instrumental = false }: { link: string; instrumental?: boolean }) => {
+      if (!queue && !instrumental) setImportProgress(null);
+      if (queue || instrumental) await invoke('submit_online_queue_request', { url: link, instrumental });
       else await importOnlineSong(link, true);
-      return link;
+      return { link, instrumental };
     },
-    onSuccess: (link) => {
-      if (!queue) setAccepted((previous) => [...previous, link]);
-      if (queue) {
+    onSuccess: ({ link, instrumental }) => {
+      if (!queue && !instrumental) {
+        setImportProgress(null);
+        setAccepted((previous) => [...previous, link]);
+      }
+      if (queue || instrumental) {
         void client.invalidateQueries({ queryKey: ONLINE_REQUESTS });
         toast.success(t('remote.onlineQueue.accepted'));
       } else {
@@ -77,14 +85,74 @@ export function OnlineSearchResults({ platform, query, url, queue }: {
         toast.success(t('onlineSearch.imported'));
       }
     },
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => {
+      setImportProgress(null);
+      toast.error(error.message);
+    },
   });
+  useEffect(() => {
+    if (queue || !submit.isLoading) {
+      return undefined;
+    }
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void listenOnlineImportProgress((event) => {
+      if (active) setImportProgress(event);
+    })
+      .then((fn) => {
+        if (active) unlisten = fn;
+        else fn();
+        return undefined;
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [queue, submit.isLoading]);
   const action = t(queue ? 'onlineSearch.queue' : 'onlineSearch.import');
+  const progressBanner = !queue && submit.isLoading ? (() => {
+    const percent = importProgress?.percent ?? null;
+    const parts: string[] = [];
+    const downloaded = importProgress?.downloaded_bytes ?? null;
+    const total = importProgress?.total_bytes ?? null;
+    if (downloaded !== null && total !== null && total > 0) {
+      parts.push(`${prettyBytes(downloaded)} / ${prettyBytes(total)}`);
+    } else if (downloaded !== null && downloaded > 0) {
+      parts.push(prettyBytes(downloaded));
+    }
+    if (importProgress?.speed) parts.push(importProgress.speed);
+    if (importProgress?.eta) parts.push(`ETA ${importProgress.eta}`);
+    return (
+      <div className="flex flex-col gap-1.5 rounded-md border bg-muted/40 p-2.5 text-xs">
+        <div className="flex items-center justify-between gap-2">
+          <span className="truncate font-medium">{importProgress?.message ?? t('onlineImport.starting')}</span>
+          {percent !== null && (
+            <span className="shrink-0 tabular-nums text-muted-foreground">
+              {percent >= 100 ? '100%' : `${Math.min(100, Math.max(0, percent)).toFixed(1)}%`}
+            </span>
+          )}
+        </div>
+        <Progress value={percent} className="h-1.5" />
+        {parts.length > 0 && (
+          <p className="text-right text-[11px] tabular-nums text-muted-foreground">{parts.join(' · ')}</p>
+        )}
+      </div>
+    );
+  })() : null;
   if (url) {
     const link = normalizeVideoLink(url);
-    return <Button className="w-full" disabled={submit.isLoading || accepted.includes(link)} onClick={() => submit.mutate(link)}>
-      <LinkIcon />{accepted.includes(link) ? t('onlineSearch.added') : submit.isLoading ? t('common.loading') : action}
-    </Button>;
+    return (
+      <div className="space-y-2">
+        <div className="flex gap-2">
+          <Button className="min-w-0 flex-1" disabled={submit.isLoading || accepted.includes(link)} onClick={() => submit.mutate({ link })}>
+            <LinkIcon />{accepted.includes(link) ? t('onlineSearch.added') : submit.isLoading ? t('common.loading') : action}
+          </Button>
+          <Button variant="outline" disabled={submit.isLoading} title={t('onlineSearch.instrumentalHint')} onClick={() => submit.mutate({ link, instrumental: true })}>{t('onlineSearch.instrumental')}</Button>
+        </div>
+        {progressBanner}
+      </div>
+    );
   }
   if (!query) return <p className="text-sm text-muted-foreground">{t('onlineSearch.enterQuery')}</p>;
   if (results.isFetching && !results.data) return <p role="status" className="py-2 text-sm">{t('onlineSearch.searching')}</p>;
@@ -95,7 +163,9 @@ export function OnlineSearchResults({ platform, query, url, queue }: {
   const items = results.data ?? [];
   if (!items.length) return <p className="text-sm text-muted-foreground">{t('remote.queue.noResults')}</p>;
   return (
-    <ul className="min-h-0 space-y-1 overflow-y-auto">
+    <div className="min-h-0 space-y-2">
+      {progressBanner}
+      <ul className="min-h-0 space-y-1 overflow-y-auto">
       {items.map((item) => {
         const duration = item.duration_secs === null ? '' : `${Math.floor(item.duration_secs / 60)}:${String(Math.floor(item.duration_secs % 60)).padStart(2, '0')}`;
         const done = accepted.includes(item.url);
@@ -104,12 +174,16 @@ export function OnlineSearchResults({ platform, query, url, queue }: {
             <p className="line-clamp-2 text-sm font-medium">{item.title}</p>
             <p className="truncate text-xs text-muted-foreground">{[item.artist, duration].filter(Boolean).join(' · ')}</p>
           </div>
-          <Button size="sm" variant="outline" disabled={submit.isLoading || done} onClick={() => submit.mutate(item.url)} aria-label={`${action}: ${item.title}`}>
-            {!done && <PlusIcon />}{done ? t('onlineSearch.added') : submit.isLoading && submit.variables === item.url ? t('common.loading') : action}
-          </Button>
+          <div className="flex shrink-0 flex-col gap-1 sm:flex-row">
+            <Button size="sm" variant="outline" disabled={submit.isLoading || done} onClick={() => submit.mutate({ link: item.url })} aria-label={`${action}: ${item.title}`}>
+              {!done && <PlusIcon />}{done ? t('onlineSearch.added') : submit.isLoading && submit.variables?.link === item.url ? t('common.loading') : action}
+            </Button>
+            <Button size="sm" variant="outline" disabled={submit.isLoading} title={t('onlineSearch.instrumentalHint')} aria-label={`${t('onlineSearch.instrumentalHint')}: ${item.title}`} onClick={() => submit.mutate({ link: item.url, instrumental: true })}>{t('onlineSearch.instrumental')}</Button>
+          </div>
         </li>;
       })}
-    </ul>
+      </ul>
+    </div>
   );
 }
 

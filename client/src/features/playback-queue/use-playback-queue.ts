@@ -55,19 +55,21 @@ export function usePlaybackQueueQuery(remote = false) {
 
 type AddPlaybackQueueEntryInput = PreparePlaybackInput & {
   position?: 'top' | 'bottom';
+  instrumental?: boolean;
 };
 
 export function useAddPlaybackQueueEntry() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: ({ song, tempo, keyOffset, position }: AddPlaybackQueueEntryInput) =>
+    mutationFn: ({ song, tempo, keyOffset, position, instrumental }: AddPlaybackQueueEntryInput) =>
       addPlaybackQueueEntry({
         fileHash: song.file_hash,
         sourceId: song.source_id,
         tempo,
         keyOffset,
         addToFront: position === 'top',
+        instrumental,
       }),
     onSuccess: (entries) => queryClient.setQueryData(PLAYBACK_QUEUE, entries),
     onError: (error: Error) =>
@@ -144,6 +146,7 @@ type StartInput = {
 type StartResult = {
   id: string;
   song: Song;
+  instrumental?: boolean;
   entries: PlaybackQueueEntry[];
   target: PlaybackTarget;
   players: PlaybackPlayer[];
@@ -156,24 +159,25 @@ export function useStartNextPlaybackQueueSong(entries: PlaybackQueueEntry[]) {
     mutationFn: async ({ entry, target, players }: StartInput): Promise<StartResult> => {
       const lease = await reservePlaybackSong(entry.song);
       try {
-        const song = await preparePlayback({
+        const song = entry.instrumental ? { ...entry.song, tempo: 1, key_offset: 0, override_key: null } : await preparePlayback({
           song: entry.song,
           tempo: entry.tempo,
           keyOffset: entry.keyOffset,
         });
         const nextEntries = await removePlaybackQueueEntry(entry.id);
-        return { id: lease, song, entries: nextEntries, target, players };
+        return { id: lease, song, instrumental: entry.instrumental, entries: nextEntries, target, players };
       } catch (error) {
         void releasePlaybackSong(lease).catch(() => {});
         throw error;
       }
     },
-    onSuccess: ({ id, song, entries: nextEntries, target, players }) => {
+    onSuccess: ({ id, song, instrumental, entries: nextEntries, target, players }) => {
       queryClient.setQueryData(PLAYBACK_QUEUE, nextEntries);
       void launch(
         {
           song,
           queuePlayback: true,
+          instrumental,
           playbackId: id,
           players: players.length > 0 ? players : undefined,
         },

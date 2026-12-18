@@ -15,7 +15,7 @@ use crate::config::AppConfig;
 use crate::error::NightingaleError;
 use crate::library_db;
 use crate::library_model::{LibraryMenuFilters, SongTarget};
-use crate::lyrics::{fetch_automatic_lyrics, write_lyrics_file};
+use crate::lyrics::{AutomaticLyrics, fetch_automatic_lyrics, write_lyrics_file};
 use crate::song::{Song, SongOrigin, TranscriptSource, compute_file_hash, read_transcript_meta};
 use crate::source::{remote_media_path, source_for_song};
 
@@ -29,15 +29,28 @@ pub enum QueuedStatus {
     Failed(String),
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+#[ts(export)]
+pub struct AnalysisProgressDetail {
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download_percent: Option<f64>,
+}
+
+static ANALYSIS_DETAILS: LazyLock<Mutex<HashMap<String, AnalysisProgressDetail>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, TS)]
 #[ts(export)]
 pub struct AnalysisQueue {
     pub entries: HashMap<String, QueuedStatus>,
+    #[serde(default)]
+    pub details: HashMap<String, AnalysisProgressDetail>,
 }
 
 impl AnalysisQueue {
     pub fn load() -> Self {
-        let entries = library_db::analysis_queue_load_rows()
+        let entries: HashMap<String, QueuedStatus> = library_db::analysis_queue_load_rows()
             .map(|rows| {
                 rows.into_iter()
                     .map(|(h, st, pct, msg)| {
@@ -52,7 +65,14 @@ impl AnalysisQueue {
                     .collect()
             })
             .unwrap_or_default();
-        Self { entries }
+        let details = {
+            let guard = lock_unpoisoned(&ANALYSIS_DETAILS);
+            entries
+                .keys()
+                .filter_map(|hash| guard.get(hash).map(|detail| (hash.clone(), detail.clone())))
+                .collect()
+        };
+        Self { entries, details }
     }
 
     pub fn save(&self) {
@@ -71,6 +91,7 @@ impl AnalysisQueue {
     }
 
     pub fn clear() {
+        lock_unpoisoned(&ANALYSIS_DETAILS).clear();
         let _ = library_db::analysis_queue_clear();
     }
 }
@@ -422,6 +443,9 @@ pub(crate) fn with_idle_song<T>(hash: &str, action: impl FnOnce() -> T) -> Optio
 // ─── Helpers ─────────────────────────────────────────────────────────
 
 fn update_queue_status(file_hash: &str, status: QueuedStatus) {
+    if !matches!(status, QueuedStatus::Analyzing(_)) {
+        lock_unpoisoned(&ANALYSIS_DETAILS).remove(file_hash);
+    }
     let (st, pct, msg) = match &status {
         QueuedStatus::Queued => ("queued", None, None::<String>),
         QueuedStatus::Analyzing(p) => ("analyzing", Some(*p as i64), None::<String>),
@@ -430,7 +454,21 @@ fn update_queue_status(file_hash: &str, status: QueuedStatus) {
     let _ = library_db::analysis_queue_upsert_row(file_hash, st, pct, msg.as_deref());
 }
 
+fn update_analysis_detail(file_hash: &str, message: String, download_percent: Option<f64>) {
+    if message.is_empty() && download_percent.is_none() {
+        return;
+    }
+    lock_unpoisoned(&ANALYSIS_DETAILS).insert(
+        file_hash.to_string(),
+        AnalysisProgressDetail {
+            message,
+            download_percent,
+        },
+    );
+}
+
 fn remove_from_queue(file_hash: &str) {
+    lock_unpoisoned(&ANALYSIS_DETAILS).remove(file_hash);
     let _ = library_db::analysis_queue_delete(file_hash);
 }
 
@@ -934,11 +972,28 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
     }
 
     let config = AppConfig::load();
-    let skip_automatic_lyrics = stems_only || lock_unpoisoned(&FORCE_TRANSCRIBE).remove(file_hash);
-    let lyrics_path = if skip_automatic_lyrics {
+    let force_transcribe = lock_unpoisoned(&FORCE_TRANSCRIBE).remove(file_hash);
+    let skip_automatic_lyrics = stems_only || force_transcribe;
+    let automatic = if skip_automatic_lyrics {
         None
     } else {
         fetch_automatic_lyrics(&song, cache)
+    };
+
+    let (lyrics_path, instrumental) = match automatic {
+        Some(AutomaticLyrics::Lyrics(path)) => (Some(path), false),
+        Some(AutomaticLyrics::Instrumental) => {
+            // Keep an empty transcript in the usual format. The key-only
+            // Python pass stamps the key/tempo without loading any stem/ASR model.
+            let result = std::fs::write(cache.transcript_path(file_hash),
+                serde_json::json!({"language": "unknown", "source": "generated", "segments": [], "no_stems": true}).to_string());
+            if let Err(error) = result {
+                update_queue_status(file_hash, QueuedStatus::Failed(error.to_string()));
+                return;
+            }
+            (None, true)
+        }
+        None => (None, false),
     };
 
     let mut cmd_json = serde_json::json!({
@@ -949,10 +1004,14 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
         "separator": config.separator(),
         "align_backend": config.align_backend(),
         "vocal_detection_threshold_pct": config.vocal_detection_threshold_pct(),
+        "detect_instrumental": !force_transcribe,
     });
 
-    if stems_only {
+    if stems_only || instrumental {
         cmd_json["skip_transcription"] = serde_json::json!(true);
+    }
+    if instrumental {
+        cmd_json["skip_separation"] = serde_json::json!(true);
     }
 
     if let Some(ref lp) = lyrics_path {
@@ -1288,6 +1347,8 @@ enum ServerEvent {
         pct: u32,
         #[serde(default)]
         msg: String,
+        #[serde(default)]
+        download_pct: Option<f64>,
     },
     Done,
     Error {
@@ -1349,12 +1410,17 @@ fn send_and_monitor(
         };
 
         match event {
-            ServerEvent::Progress { pct, msg } => {
+            ServerEvent::Progress {
+                pct,
+                msg,
+                download_pct,
+            } => {
                 if !msg.is_empty() {
                     info!("[analyzer] progress {pct}% {msg}");
                 }
                 if let Some(hash) = progress_hash {
                     update_queue_status(hash, QueuedStatus::Analyzing(pct as usize));
+                    update_analysis_detail(hash, msg, download_pct);
                 }
             }
             ServerEvent::Done => return Ok(SongResult::Done),

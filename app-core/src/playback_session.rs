@@ -33,6 +33,8 @@ pub struct PlaybackPlayer {
 pub struct PlaybackSession {
     pub song: Song,
     pub queue_playback: bool,
+    #[serde(default)]
+    pub instrumental: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub playback_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -93,3 +95,4 @@ impl PlaybackSessionStore {
         Ok(session)
     }
 }
+

@@ -17,21 +17,23 @@ import { PlaybackTransportProvider } from './playback-transport-context';
 
 type PlaybackProvidersProps = {
   song: Song;
+  instrumental?: boolean;
   config: AppConfig | null;
   players?: readonly PlaybackPlayer[];
   children: ReactNode;
 };
 
-export function PlaybackProviders({ song, config, players, children }: PlaybackProvidersProps) {
+export function PlaybackProviders({ song, config, players, instrumental, children }: PlaybackProvidersProps) {
   return (
     <PlaybackTransportProvider
       fileHash={song.file_hash}
+      instrumental={instrumental}
       initialGuideVolume={config?.guide_volume ?? 0.3}
       initialMasterVolume={config?.master_volume ?? 1}
     >
       <PlaybackThemeProvider song={song} config={config}>
         <PlaybackMicProvider config={config} players={players}>
-          <PlaybackTranscriptProvider fileHash={song.file_hash}>
+          <PlaybackTranscriptProvider fileHash={song.file_hash} instrumental={instrumental}>
             <PlaybackStartupProvider>{children}</PlaybackStartupProvider>
           </PlaybackTranscriptProvider>
         </PlaybackMicProvider>
@@ -74,3 +76,4 @@ export {
   type PlaybackTranscriptActions,
   type PlaybackTranscriptState,
 } from './playback-transcript-context';
+

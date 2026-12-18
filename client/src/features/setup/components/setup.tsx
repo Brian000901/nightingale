@@ -215,8 +215,11 @@ const LoadStep = ({ action, percent }: LoadStepProps) => (
     <AlertDialogHeader>
       <AlertDialogTitle>{t('setup.settingUpNightingale')}</AlertDialogTitle>
       <div className="flex flex-col gap-2 w-full">
-        <AlertDialogDescription className="w-full">{action}</AlertDialogDescription>
-        <Progress value={percent} />
+        <div className="flex items-center justify-between gap-2 w-full">
+          <AlertDialogDescription className="min-w-0 flex-1 truncate">{action}</AlertDialogDescription>
+          <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{Math.round(percent)}%</span>
+        </div>
+        <Progress value={percent} className="h-2" />
       </div>
     </AlertDialogHeader>
     {EXIT_SUPPORTED && (

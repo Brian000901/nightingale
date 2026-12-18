@@ -11,7 +11,25 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import qwen_asr
-from audio import ALIGNMENT_SAMPLE_RATE as SR
+from audio import ALIGNMENT_SAMPLE_RATE as SR, confidently_instrumental
+
+
+class InstrumentalTests(unittest.TestCase):
+    def test_silent_or_nearly_silent_stem_is_instrumental(self):
+        mix = np.full(10 * SR, 0.1, dtype=np.float32)
+        self.assertTrue(confidently_instrumental(np.zeros_like(mix), mix))
+        self.assertTrue(confidently_instrumental(np.full_like(mix, 0.00005), mix))
+
+    def test_quiet_mix_or_mismatched_inputs_are_inconclusive(self):
+        mix = np.zeros(10 * SR, dtype=np.float32)
+        self.assertFalse(confidently_instrumental(mix, mix))
+        self.assertFalse(confidently_instrumental(mix, np.full(12 * SR, 0.1, dtype=np.float32)))
+
+    def test_brief_vocal_section_vetoes_instrumental(self):
+        mix = np.full(120 * SR, 0.1, dtype=np.float32)
+        vocals = np.zeros_like(mix)
+        vocals[30 * SR:30 * SR + SR // 4] = 0.01
+        self.assertFalse(confidently_instrumental(vocals, mix))
 
 
 class QwenChunkTests(unittest.TestCase):

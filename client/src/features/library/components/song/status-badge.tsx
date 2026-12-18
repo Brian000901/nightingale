@@ -2,9 +2,11 @@ import { CheckIcon, ChevronDownIcon, CopyIcon, LoaderCircleIcon } from 'lucide-r
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 
+import { useAnalysisQueue } from '@/features/library/queries/use-songs';
 import { t } from '@/i18n';
 import { Badge } from '@/shared/components/ui/badge';
 import { Button } from '@/shared/components/ui/button';
+import { Progress } from '@/shared/components/ui/progress';
 import {
   Popover,
   PopoverContent,
@@ -65,18 +67,45 @@ function FailureLog({ message }: { message: string }) {
 }
 
 export function StatusBadge({ song, queueStatus }: { song: Song; queueStatus?: QueuedStatus }) {
+  const { data: queue } = useAnalysisQueue();
+  const detail = queue?.details?.[song.file_hash];
   const status = getSongStatusInfo(song.is_analyzed, queueStatus);
   const source =
     status.isReady === true && song.transcript_source !== null
       ? formatTranscriptSource(song.transcript_source)
       : null;
   const className = cn('border-foreground/15', status.className);
+  const analyzingPct =
+    typeof queueStatus === 'object' && 'Analyzing' in queueStatus ? queueStatus.Analyzing : null;
+  const downloadPct = detail?.download_percent ?? null;
+  const progressValue = downloadPct ?? analyzingPct;
+  const labelText =
+    status.isAnalyzing === true && downloadPct !== null
+      ? `${downloadPct >= 100 ? '100%' : `${Math.min(100, Math.max(0, downloadPct)).toFixed(1)}%`}`
+      : (source ?? status.label);
   const content = (
     <>
       {status.isAnalyzing === true ? <LoaderCircleIcon className="animate-spin" /> : null}
-      {source ?? status.label}
+      {labelText}
     </>
   );
+
+  if (status.isAnalyzing === true) {
+    const message = detail?.message ?? '';
+    return (
+      <div className="flex min-w-0 max-w-56 flex-col gap-1" title={message || status.label}>
+        <div className="flex items-center gap-1.5">
+          <Badge variant={status.variant} className={className}>
+            {content}
+          </Badge>
+        </div>
+        <Progress value={progressValue} className="h-1.5 w-full min-w-28" />
+        {message !== '' && (
+          <span className="truncate text-[11px] tabular-nums text-muted-foreground">{message}</span>
+        )}
+      </div>
+    );
+  }
 
   if (status.failureMessage === undefined) {
     return (

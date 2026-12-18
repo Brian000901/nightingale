@@ -16,6 +16,7 @@ import { t, type TranslationKey } from '@/i18n';
 import { Button } from '@/shared/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/shared/components/ui/dialog';
 import { Input } from '@/shared/components/ui/input';
+import { Progress } from '@/shared/components/ui/progress';
 import { ANALYSIS_QUEUE, MENU, PROFILES, SONGS, SONGS_META } from '@/shared/query-keys';
 import type { Song } from '@/types/Song';
 
@@ -110,7 +111,7 @@ function LibraryPanel() {
     refetchInterval: 3000,
     retry: false,
   });
-  const { data: queue } = useQuery({ queryKey: ANALYSIS_QUEUE, queryFn: loadAnalysisQueue, refetchInterval: 2000 });
+  const { data: queue } = useQuery({ queryKey: ANALYSIS_QUEUE, queryFn: loadAnalysisQueue, refetchInterval: 1000 });
   const { mutate: add, isLoading: adding } = useAddPlaybackQueueEntry();
   const refresh = () => {
     for (const queryKey of [SONGS, SONGS_META, ANALYSIS_QUEUE, MENU]) void client.invalidateQueries({ queryKey });
@@ -158,12 +159,20 @@ function LibraryPanel() {
     {data?.processed.map((song) => {
       const key = `${song.source_id ?? ''}:${song.file_hash}`;
       const status = queue?.entries[song.file_hash];
-      const busy = status === 'Queued' || (typeof status === 'object' && 'Analyzing' in status);
-      const statusText = status === 'Queued' ? t('library.libraryToolbar.queued') : typeof status === 'object' && 'Analyzing' in status ? t('library.songStatus.analyzing', { progress: Math.round(status.Analyzing) }) : typeof status === 'object' && 'Failed' in status ? t('library.libraryToolbar.failed') : t(song.is_analyzed ? 'library.libraryToolbar.analyzed' : 'library.libraryToolbar.notAnalyzed');
+      const detail = queue?.details?.[song.file_hash];
+      const analyzing = typeof status === 'object' && 'Analyzing' in status;
+      const busy = status === 'Queued' || analyzing;
+      const effectivePct = analyzing ? (detail?.download_percent ?? status.Analyzing) : null;
+      const statusText = status === 'Queued' ? t('library.libraryToolbar.queued') : analyzing ? (detail?.download_percent != null ? `${detail.download_percent >= 100 ? '100%' : `${detail.download_percent.toFixed(1)}%`}` : t('library.songStatus.analyzing', { progress: Math.round(status.Analyzing) })) : typeof status === 'object' && 'Failed' in status ? t('library.libraryToolbar.failed') : t(song.is_analyzed ? 'library.libraryToolbar.analyzed' : 'library.libraryToolbar.notAnalyzed');
       return <section key={key} className="rounded-md border p-2">
         <button className="flex w-full min-w-0 items-center gap-2 text-left" type="button" onClick={() => setSelected(selected === key ? undefined : key)} aria-expanded={selected === key}>
           <AlbumArt song={song} className="size-10 rounded-sm" />
-          <span className="min-w-0 flex-1"><span className="block truncate font-medium">{song.title}</span><span className="block truncate text-xs text-muted-foreground">{song.artist} · {statusText}</span></span>
+          <span className="min-w-0 flex-1">
+            <span className="block truncate font-medium">{song.title}</span>
+            <span className="block truncate text-xs text-muted-foreground">{song.artist} · {statusText}</span>
+            {analyzing && <Progress value={effectivePct} className="mt-1 h-1.5" />}
+            {analyzing && detail?.message && <span className="mt-0.5 block truncate text-[11px] tabular-nums text-muted-foreground">{detail.message}</span>}
+          </span>
           <span className="text-sm text-primary">{t('common.actions.label')}</span>
         </button>
         {selected === key && <div className="mt-2 flex flex-wrap gap-2">

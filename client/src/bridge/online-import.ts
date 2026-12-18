@@ -18,6 +18,10 @@ const onlineImportProgressSchema: z.ZodType<OnlineImportProgress> = z.object({
   message: z.string(),
   url: z.string(),
   percent: z.number().nullable(),
+  downloaded_bytes: z.number().nullable().optional(),
+  total_bytes: z.number().nullable().optional(),
+  speed: z.string().optional(),
+  eta: z.string().optional(),
 });
 
 export const importOnlineSong = async (

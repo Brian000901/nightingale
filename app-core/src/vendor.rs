@@ -235,10 +235,18 @@ pub fn run_vendor_setup(
     }
 
     emit(SetupStep::Ffmpeg, 24, "Downloading ffmpeg...".to_string());
-    step_download_ffmpeg()?;
+    step_download_ffmpeg_with_progress(|downloaded, total| {
+        let (pct, detail) =
+            format_vendor_download_progress("Downloading ffmpeg...", 24, 34, downloaded, total);
+        emit(SetupStep::Ffmpeg, pct, detail);
+    })?;
 
     emit(SetupStep::Uv, 34, "Downloading uv...".to_string());
-    step_download_uv()?;
+    step_download_uv_with_progress(|downloaded, total| {
+        let (pct, detail) =
+            format_vendor_download_progress("Downloading uv...", 34, 46, downloaded, total);
+        emit(SetupStep::Uv, pct, detail);
+    })?;
 
     emit(
         SetupStep::Python,
@@ -286,12 +294,76 @@ pub fn run_vendor_setup(
 
 // ─── Download helpers ───────────────────────────────────────────────
 
-fn download_to_file(url: &str, dest: &Path) -> Result<(), String> {
+fn format_vendor_bytes(bytes: u64) -> String {
+    const MIB: f64 = 1024.0 * 1024.0;
+    const KIB: f64 = 1024.0;
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / MIB)
+    } else if bytes >= 1024 {
+        format!("{:.0} KB", bytes as f64 / KIB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn format_vendor_download_progress(
+    label: &str,
+    start_pct: usize,
+    end_pct: usize,
+    downloaded: u64,
+    total: Option<u64>,
+) -> (usize, String) {
+    if let Some(total) = total.filter(|&t| t > 0) {
+        let ratio = (downloaded as f64 / total as f64).clamp(0.0, 1.0);
+        let step_pct =
+            start_pct + ((end_pct.saturating_sub(start_pct)) as f64 * ratio).round() as usize;
+        let dl_pct = ratio * 100.0;
+        let detail = format!(
+            "{label} {dl_pct:.1}% ({} / {})",
+            format_vendor_bytes(downloaded),
+            format_vendor_bytes(total)
+        );
+        (step_pct.min(end_pct), detail)
+    } else {
+        let detail = format!("{label} ({})", format_vendor_bytes(downloaded));
+        (start_pct, detail)
+    }
+}
+
+fn download_to_file_with_progress(
+    url: &str,
+    dest: &Path,
+    mut on_progress: impl FnMut(u64, Option<u64>),
+) -> Result<(), String> {
+    use std::io::{Read, Write};
+
     let resp = ureq::get(url).call().map_err(|e| e.to_string())?;
+    let total_bytes = resp
+        .headers()
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .filter(|&n| n > 0);
     let mut body = resp.into_body();
     let mut reader = body.as_reader();
     let mut file = std::fs::File::create(dest).map_err(|e| e.to_string())?;
-    std::io::copy(&mut reader, &mut file).map_err(|e| e.to_string())?;
+
+    let mut downloaded: u64 = 0;
+    let mut last_emit = std::time::Instant::now();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = reader.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+        downloaded = downloaded.saturating_add(n as u64);
+        if last_emit.elapsed() >= std::time::Duration::from_millis(120) {
+            on_progress(downloaded, total_bytes);
+            last_emit = std::time::Instant::now();
+        }
+    }
+    on_progress(downloaded, total_bytes);
     Ok(())
 }
 
@@ -398,6 +470,12 @@ fn ffmpeg_download_url() -> Result<&'static str, String> {
 }
 
 pub fn step_download_ffmpeg() -> Result<(), String> {
+    step_download_ffmpeg_with_progress(|_, _| {})
+}
+
+fn step_download_ffmpeg_with_progress(
+    on_progress: impl FnMut(u64, Option<u64>),
+) -> Result<(), String> {
     let dest = ffmpeg_path();
     if dest.is_file() {
         return Ok(());
@@ -416,7 +494,7 @@ pub fn step_download_ffmpeg() -> Result<(), String> {
     let archive = tmp_dir.join(format!("ffmpeg.{ext}"));
 
     let result: Result<(), String> = (|| {
-        download_to_file(url, &archive)?;
+        download_to_file_with_progress(url, &archive, on_progress)?;
 
         extract_archive(&archive, &tmp_dir)?;
 
@@ -463,6 +541,12 @@ fn uv_download_url() -> Result<&'static str, String> {
 }
 
 pub fn step_download_uv() -> Result<(), String> {
+    step_download_uv_with_progress(|_, _| {})
+}
+
+fn step_download_uv_with_progress(
+    on_progress: impl FnMut(u64, Option<u64>),
+) -> Result<(), String> {
     let dest = uv_path();
     if dest.is_file() {
         return Ok(());
@@ -481,7 +565,7 @@ pub fn step_download_uv() -> Result<(), String> {
     let archive = tmp_dir.join(format!("uv.{ext}"));
 
     let result: Result<(), String> = (|| {
-        download_to_file(url, &archive)?;
+        download_to_file_with_progress(url, &archive, on_progress)?;
         extract_archive(&archive, &tmp_dir)?;
 
         let binary_name = if cfg!(windows) { "uv.exe" } else { "uv" };

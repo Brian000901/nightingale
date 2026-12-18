@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { PlusIcon, SearchIcon, Trash2Icon, XIcon } from 'lucide-react';
+import prettyBytes from 'pretty-bytes';
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 
@@ -39,6 +40,7 @@ import { OnlineSearchResults, SearchSourcePicker, isVideoLink, ONLINE_REQUESTS, 
 import { t } from '@/i18n';
 import { Button } from '@/shared/components/ui/button';
 import { Input } from '@/shared/components/ui/input';
+import { Progress } from '@/shared/components/ui/progress';
 import { Separator } from '@/shared/components/ui/separator';
 import { PLAYBACK_STATUS, SONGS } from '@/shared/query-keys';
 import type { LibraryMenuFilters } from '@/types/LibraryMenuFilters';
@@ -50,8 +52,8 @@ const REMOTE_FILTERS: LibraryMenuFilters = {
   genre: null,
   playlist: null,
   query: null,
-  // Only analyzed songs can be queued, so don't offer the rest.
-  status: 'analyzed',
+  // Unanalyzed songs can still be queued explicitly as instrumental.
+  status: null,
   transcript_source: null,
   search: null,
   folder: null,
@@ -205,7 +207,21 @@ function PlaybackControl({ entryCount }: { entryCount: number }) {
   );
 }
 
-type OnlineRequest = { id: string; url: string; title: string | null; status: 'queued' | 'downloading' | 'waiting_analysis' | 'analyzing' | 'failed'; canRemove: boolean; errorCode?: string | null };
+type OnlineRequest = {
+  id: string;
+  url: string;
+  title: string | null;
+  status: 'queued' | 'downloading' | 'waiting_analysis' | 'analyzing' | 'failed';
+  canRemove: boolean;
+  instrumental?: boolean;
+  errorCode?: string | null;
+  percent?: number | null;
+  downloadedBytes?: number | null;
+  totalBytes?: number | null;
+  speed?: string | null;
+  eta?: string | null;
+  message?: string | null;
+};
 function onlineRequestStatus(request: OnlineRequest): string {
   if (request.status === 'failed' && request.errorCode) {
     const error = parseOnlineImportError(`[${request.errorCode}]`, null);
@@ -214,12 +230,35 @@ function onlineRequestStatus(request: OnlineRequest): string {
   return t(`remote.onlineQueue.${request.status}`);
 }
 
+function formatRequestPercent(percent: number): string {
+  const clamped = Math.min(100, Math.max(0, percent));
+  return clamped >= 100 ? '100%' : `${clamped.toFixed(1)}%`;
+}
+
+function formatRequestDetails(request: OnlineRequest): string {
+  const parts: string[] = [];
+  const downloaded = request.downloadedBytes ?? null;
+  const total = request.totalBytes ?? null;
+  if (downloaded !== null && total !== null && total > 0) {
+    parts.push(`${prettyBytes(downloaded)} / ${prettyBytes(total)}`);
+  } else if (downloaded !== null && downloaded > 0) {
+    parts.push(prettyBytes(downloaded));
+  }
+  if (request.speed) {
+    parts.push(request.speed);
+  }
+  if (request.eta) {
+    parts.push(`ETA ${request.eta}`);
+  }
+  return parts.join(' · ');
+}
+
 function OnlineRequests() {
   const client = useQueryClient();
   const { data: requests = [] } = useQuery({
     queryKey: ONLINE_REQUESTS,
     queryFn: () => invoke<OnlineRequest[]>('load_online_queue_requests'),
-    refetchInterval: 2000,
+    refetchInterval: 1000,
   });
   const remove = useMutation({
     mutationFn: (id: string) => invoke('remove_online_queue_request', { id }),
@@ -230,15 +269,37 @@ function OnlineRequests() {
   return (
     <section className="rounded-lg border p-3">
       <h2 className="mb-2 text-sm font-medium">{t('remote.onlineQueue.pending')}</h2>
-      {requests.map((request) => (
-        <div key={request.id} className="flex min-w-0 items-center gap-2 border-t py-2">
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-sm">{request.title ?? request.url}</p>
-            <p className="text-xs text-muted-foreground">{onlineRequestStatus(request)}</p>
+      {requests.map((request) => {
+        const showProgress = request.status === 'downloading' || request.status === 'analyzing';
+        const percent = request.percent ?? null;
+        const details =
+          request.status === 'downloading'
+            ? formatRequestDetails(request)
+            : request.status === 'analyzing'
+              ? (request.message ?? '')
+              : '';
+        return (
+          <div key={request.id} className="flex min-w-0 items-center gap-2 border-t py-2">
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-sm">{request.title ?? request.url}</p>
+              <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                <span className="truncate">
+                  {onlineRequestStatus(request)}
+                  {request.instrumental ? ` · ${t('onlineSearch.instrumental')}` : ''}
+                </span>
+                {showProgress && percent !== null && (
+                  <span className="shrink-0 tabular-nums">{formatRequestPercent(percent)}</span>
+                )}
+              </div>
+              {showProgress && <Progress value={percent} className="mt-1.5 h-1.5" />}
+              {details !== '' && (
+                <p className="mt-1 truncate text-[11px] tabular-nums text-muted-foreground">{details}</p>
+              )}
+            </div>
+            {request.canRemove && <Button variant="ghost" size="icon" disabled={remove.isLoading} aria-label={t('common.actions.remove')} onClick={() => remove.mutate(request.id)}><Trash2Icon /></Button>}
           </div>
-          {request.canRemove && <Button variant="ghost" size="icon" disabled={remove.isLoading} aria-label={t('common.actions.remove')} onClick={() => remove.mutate(request.id)}><Trash2Icon /></Button>}
-        </div>
-      ))}
+        );
+      })}
     </section>
   );
 }
@@ -324,10 +385,10 @@ function RemoteSearch({ admin }: { admin: boolean }) {
           ) : (
             <ul className="flex flex-col">
               {results.map((song) => (
-                <li key={song.file_hash}>
+                <li key={song.file_hash} className="flex min-w-0 items-center gap-1">
                   <button
                     type="button"
-                    disabled={adding || isPreviousData}
+                    disabled={adding || isPreviousData || !song.is_analyzed}
                     aria-label={t('remote.queue.addLabel', { value1: song.title })}
                     onClick={() =>
                       add(
@@ -340,7 +401,7 @@ function RemoteSearch({ admin }: { admin: boolean }) {
                         { onSuccess: () => toast.success(t('remote.queue.added')) },
                       )
                     }
-                    className="flex w-full items-center gap-2 rounded-md px-1 py-1 text-left transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none active:bg-accent disabled:pointer-events-none disabled:opacity-50"
+                    className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-1 text-left transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none active:bg-accent disabled:pointer-events-none disabled:opacity-50"
                   >
                     <AlbumArt song={song} className="size-9 rounded-sm" />
                     <div className="min-w-0 flex-1">
@@ -349,6 +410,10 @@ function RemoteSearch({ admin }: { admin: boolean }) {
                     </div>
                     <PlusIcon className="size-5 shrink-0" aria-hidden="true" />
                   </button>
+                  <Button size="sm" variant="outline" disabled={adding || isPreviousData} title={t('onlineSearch.instrumentalHint')}
+                    onClick={() => add({ song, tempo: 1, keyOffset: 0, instrumental: true }, { onSuccess: () => toast.success(t('remote.queue.added')) })}>
+                    {t('onlineSearch.instrumental')}
+                  </Button>
                 </li>
               ))}
             </ul>
