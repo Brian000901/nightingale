@@ -149,6 +149,7 @@ def run_pipeline(
 
     try:
         log_vram("phase:start")
+        progress(3, "Detecting musical key...")
         detected_key = detect_key(audio_path)
         tempo = 1.0
 

@@ -9,6 +9,7 @@ import { createProfile, deleteProfile, loadProfiles, switchProfile } from '@/bri
 import { invoke } from '@/bridge/runtime';
 import { loadAnalysisQueue, loadSongs } from '@/bridge/songs';
 import { AlbumArt } from '@/features/library/components/song/album-art';
+import { analysisStageLabel } from '@/features/library/lib/analysis-stage';
 import { RomanizationSettings } from '@/features/playback/components/romanization-settings';
 import { ChineseLyricsScriptSelect } from '@/features/playback/components/chinese-lyrics-script-select';
 import { useAddPlaybackQueueEntry } from '@/features/playback-queue/use-playback-queue';
@@ -160,7 +161,7 @@ function LibraryPanel() {
       const key = `${song.source_id ?? ''}:${song.file_hash}`;
       const status = queue?.entries[song.file_hash];
       const busy = status === 'Queued' || (typeof status === 'object' && 'Analyzing' in status);
-      const statusText = status === 'Queued' ? t('library.libraryToolbar.queued') : typeof status === 'object' && 'Analyzing' in status ? t('library.songStatus.analyzing', { progress: Math.round(status.Analyzing) }) : typeof status === 'object' && 'Failed' in status ? t('library.libraryToolbar.failed') : t(song.is_analyzed ? 'library.libraryToolbar.analyzed' : 'library.libraryToolbar.notAnalyzed');
+      const statusText = status === 'Queued' ? t('library.libraryToolbar.queued') : typeof status === 'object' && 'Analyzing' in status ? analysisStageLabel(status.Analyzing) : typeof status === 'object' && 'Failed' in status ? t('library.libraryToolbar.failed') : t(song.is_analyzed ? 'library.libraryToolbar.analyzed' : 'library.libraryToolbar.notAnalyzed');
       return <section key={key} className="rounded-md border p-2">
         <button className="flex w-full min-w-0 items-center gap-2 text-left" type="button" onClick={() => setSelected(selected === key ? undefined : key)} aria-expanded={selected === key}>
           <AlbumArt song={song} className="size-10 rounded-sm" />

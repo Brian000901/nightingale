@@ -891,6 +891,7 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
         return;
     };
 
+    update_queue_status(initial_hash, QueuedStatus::Analyzing(0));
     let (song, local_path, file_hash_owned) = match prepare_audio_for_analysis(&song, cache) {
         Ok(out) => out,
         Err(e) => {
@@ -939,6 +940,8 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
     let automatic = if skip_automatic_lyrics {
         None
     } else {
+        // Legacy progress values are phase markers, not a time estimate.
+        update_queue_status(file_hash, QueuedStatus::Analyzing(1));
         fetch_automatic_lyrics(&song, cache)
     };
 
@@ -1009,6 +1012,7 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
     let mut retried = false;
 
     loop {
+        update_queue_status(file_hash, QueuedStatus::Analyzing(2));
         let mut guard = lock_unpoisoned(&ANALYZER_SERVER);
 
         if let Err(e) = ensure_server(&mut guard) {

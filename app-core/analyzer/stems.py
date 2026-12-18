@@ -74,7 +74,7 @@ def separate_stems(audio_path: str, work_dir: str, device: str) -> tuple[str, st
         wav_centered = wav - ref.mean()
         wav_scaled = wav_centered / ref.abs().max().clamp(min=1e-8)
 
-        progress(15, "Separating vocals from instrumentals...")
+        progress(20, "Separating vocals from instrumentals...")
         sources = apply_model(
             model, wav_scaled[None], device=actual_device, shifts=1, overlap=0.25,
         )[0]

@@ -133,6 +133,7 @@ def qwen_align(raw_segments, audio, language: str, device: str) -> dict:
             model.eval()
             held.append(model)
 
+            progress(81, "Aligning lyric timestamps with Qwen...")
             ts_token_id = model.config.timestamp_token_id
 
             for b in range(0, len(todo), INFERENCE_BATCH):

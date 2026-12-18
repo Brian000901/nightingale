@@ -8,6 +8,7 @@ import re
 import cjk
 from audio import ALIGNMENT_SAMPLE_RATE, detect_vocal_region, silent_gaps, load_audio
 from analyzer_compat import progress, align_device_for, align_with_fallback, get_align_backend
+from wav2vec2_align import NoAlignmentError
 
 
 def align_lyrics(
@@ -63,6 +64,12 @@ def align_lyrics(
     audio = load_audio(vocals_path)
     duration_secs = len(audio) / ALIGNMENT_SAMPLE_RATE
     print(f"[nightingale:LOG] Vocals audio loaded: {len(audio)} samples ({duration_secs:.1f}s)", flush=True)
+    if line_windows is not None:
+        if any(start >= duration_secs for start, _ in line_windows):
+            print("[nightingale:LOG] LRC windows exceed audio duration; using whole-song alignment", flush=True)
+            line_windows = None
+        else:
+            line_windows = [(start, min(end, duration_secs)) for start, end in line_windows]
 
     progress(56, "Detecting vocal regions...")
     vocal_start, vocal_end = detect_vocal_region(audio)
@@ -73,14 +80,17 @@ def align_lyrics(
     if language_override and language_override.strip().lower() not in ("unknown", "und", ""):
         language = qwen_asr.language_code(language_override) or language_override
         print(f"[nightingale:LOG] Using language override: '{language}'", flush=True)
-        progress(59, f"Language override: {language}")
+        progress(58, f"Language override: {language}")
+    elif _looks_japanese(clean_lines):
+        language = "ja"
+        print("[nightingale:LOG] Japanese kana detected in supplied lyrics", flush=True)
     else:
         progress(58, "Detecting language...")
         language = qwen_asr.detect_language(audio, device)
         print(f"[nightingale:LOG] Detected language: '{language}'", flush=True)
-        progress(59, f"Detected language: {language}")
+        progress(58, f"Detected language: {language}")
 
-    progress(80, f"Final alignment from {vocal_start:.1f}s...")
+    progress(75, f"Preparing alignment from {vocal_start:.1f}s...")
 
     if get_align_backend() == "qwen":
         import qwen_align
@@ -172,10 +182,24 @@ def align_lyrics(
     else:
         raw_segments = [{"text": full_text, "start": vocal_start, "end": vocal_end}]
 
-    align_result = align_with_fallback(
-        raw_segments, audio, cjk.align_lang_code(language), a_device, pre_align_cleanup,
-        model_name=cjk.align_model_for(language),
-    )
+    try:
+        align_result = align_with_fallback(
+            raw_segments, audio, cjk.align_lang_code(language), a_device, pre_align_cleanup,
+            model_name=cjk.align_model_for(language),
+        )
+    except NoAlignmentError as error:
+        clipped = line_windows is not None or vocal_start > 0.0 or vocal_end < duration_secs
+        if language != "ja" or not clipped or not error.matched_tokens:
+            raise
+        # None of the LRC windows (or the RMS-trimmed vocal region) could
+        # produce a valid CTC path. Retry on the real full vocal track.
+        print(f"[nightingale:LOG] {error}; retrying Japanese whole-song alignment", flush=True)
+        line_windows = None
+        align_result = align_with_fallback(
+            [{"text": full_text, "start": 0.0, "end": duration_secs}],
+            audio, "ja", a_device, pre_align_cleanup,
+            model_name=cjk.align_model_for(language),
+        )
 
     if cjk.is_cjk(language):
         segments = _map_chars_to_lines_cjk(
@@ -194,6 +218,16 @@ def align_lyrics(
         print(f"[nightingale:LOG] Last segment: '{segments[-1]['text'][:100]}'", flush=True)
 
     return {"language": language, "segments": segments, "source": "lyrics"}
+
+def _looks_japanese(lines: list[str]) -> bool:
+    # Han characters alone are ambiguous with Chinese; actual kana letters
+    # (not the shared punctuation or long-vowel mark) distinguish Japanese.
+    import unicodedata
+    text = unicodedata.normalize("NFKC", "".join(lines))
+    kana = sum("ぁ" <= ch <= "ゖ" or "ァ" <= ch <= "ヶ" for ch in text)
+    han = sum(cjk._is_kanji(ch) for ch in text)
+    return kana >= 2 and kana >= 0.15 * (kana + han)
+
 
 # LRC line timestamps are often a little early or late, so each line is aligned
 # against its window widened by this much on both sides.
@@ -235,7 +269,6 @@ def _window_segments(
             "end": min(duration, end + WINDOW_PAD_SECONDS),
         }
         for text, (start, end) in zip(texts, windows)
-        if text
     ]
 
 
@@ -401,17 +434,21 @@ def _map_chars_to_lines_cjk(
 
         fb_start = next((c["start"] for c in slice_chars if c["start"] is not None), None)
         fb_end = next((c["end"] for c in reversed(slice_chars) if c["end"] is not None), None)
-        if line_windows is not None and (fb_start is None or fb_end is None):
-            # Nothing in this line aligned: spread it over its LRC window.
-            fb_start, fb_end = line_windows[index]
-
-        entries = cjk.attribute_chars_to_tokens(
-            surfaces, slice_chars,
-            fallback_start=fb_start,
-            fallback_end=fb_end,
-            cleaned_lengths=lengths,
-        )
-        entries = cjk.merge_punct(entries)
+        if language == "ja" and line_windows is not None and (fb_start is None or fb_end is None):
+            # Preserve the supplied line cue rather than invent syllable
+            # timings for a line that the acoustic model could not align.
+            start, end = line_windows[index]
+            entries = [{"word": original, "start": start, "end": end, "estimated": True}]
+        else:
+            if line_windows is not None and (fb_start is None or fb_end is None):
+                fb_start, fb_end = line_windows[index]
+            entries = cjk.attribute_chars_to_tokens(
+                surfaces, slice_chars,
+                fallback_start=fb_start,
+                fallback_end=fb_end,
+                cleaned_lengths=lengths,
+            )
+            entries = cjk.merge_punct(entries)
 
         valid = [e for e in entries if e.get("start") is not None and e.get("end") is not None]
         if not valid:

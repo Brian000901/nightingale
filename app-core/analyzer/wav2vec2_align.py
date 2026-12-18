@@ -1,5 +1,6 @@
 """Direct wav2vec2 CTC acoustic inference and word/character alignment."""
 import re
+import unicodedata
 from functools import lru_cache
 from pathlib import Path
 import numpy as np
@@ -43,6 +44,19 @@ CORE_SAMPLES = 24 * SR
 CONTEXT_SAMPLES = 2 * SR
 
 
+class NoAlignmentError(RuntimeError):
+    """No acoustic timing could be recovered from the supplied segments."""
+
+    def __init__(self, message, matched_tokens=0):
+        super().__init__(message)
+        self.matched_tokens = matched_tokens
+
+
+def _japanese_lookup(ch):
+    ch = unicodedata.normalize("NFKC", ch)
+    return "".join(chr(ord(c) - 0x60) if "ァ" <= c <= "ヶ" else c for c in ch)
+
+
 @lru_cache(maxsize=1)
 def _simplifier():
     """Use Nightingale’s bundled OpenCC character map; no extra pip package."""
@@ -64,7 +78,7 @@ def token_positions(text, vocab, blank, delimiter, language):
                 continue
             candidate = delimiter
         else:
-            candidate = ch.lower()
+            candidate = _japanese_lookup(ch) if language == "ja" else ch.lower()
             if language == "zh" and candidate not in vocab:
                 # A simplified Chinese checkpoint may not contain the written
                 # traditional character. Conversion must never alter display text.
@@ -117,20 +131,56 @@ def _align_segment(segment, audio, model, processor, vocab, blank, delimiter, la
     groups = _units(text, language)
     tokens, positions = token_positions(text, vocab, blank, delimiter, language)
     timed = {}
-    if tokens and end - begin >= 400:
-        # Keep only target/blank columns after full-vocabulary log-softmax:
-        # the CPU CTC trellis doesn't need thousands of unused characters.
+    required = len(tokens) + sum(a == b for a, b in zip(tokens, tokens[1:]))
+    diagnostic = {"matched": len(tokens), "required_frames": required,
+                  "frames": 0, "reason": "no vocabulary matches"}
+
+    def try_window(left, right):
+        if right - left < 400:
+            diagnostic["reason"] = "audio window empty or too short"
+            return {}
+        # Keep only target/blank columns after full-vocabulary log-softmax.
         columns = [blank, *sorted(set(tokens))]
         remap = {token: i for i, token in enumerate(columns)}
-        emission, centers = _emission(audio[begin:end], model, processor, device, columns)
-        if len(emission):
-            aligner = viterbi_spans if algorithm == "viterbi" else forced_align_segment
-            spans = aligner(emission, [remap[t] for t in tokens], 0)
-            if spans:
-                edges = np.r_[0.0, (centers[1:] + centers[:-1]) / 2, (end - begin) / SR]
-                for pos, span in zip(positions, spans):
-                    timed[pos] = (begin / SR + edges[span["start"]],
-                                  begin / SR + edges[span["end"]], span["score"])
+        emission, centers = _emission(audio[left:right], model, processor, device, columns)
+        diagnostic["frames"] = len(emission)
+        if len(emission) < required:
+            diagnostic["reason"] = "insufficient acoustic frames for CTC targets"
+            return {}
+        if np.isnan(emission).any() or np.isposinf(emission).any():
+            diagnostic["reason"] = "non-finite acoustic logits"
+            return {}
+        target = [remap[t] for t in tokens]
+        aligner = viterbi_spans if algorithm == "viterbi" else forced_align_segment
+        spans = aligner(emission, target, 0)
+        if not spans:
+            diagnostic["reason"] = "no valid CTC path"
+            return {}
+        diagnostic["reason"] = "aligned"
+        edges = np.r_[0.0, (centers[1:] + centers[:-1]) / 2, (right - left) / SR]
+        return {
+            pos: (left / SR + edges[span["start"]],
+                  left / SR + edges[span["end"]], span["score"])
+            for pos, span in zip(positions, spans)
+        }
+
+    if tokens:
+        timed = try_window(begin, end)
+        if not timed and language == "ja" and begin < end:
+            # Japanese readings can require many more CTC frames than the
+            # written kanji count. LRC cues can also precede the sung phrase.
+            # Retry only failed windows with real surrounding audio.
+            pad = int(SR * min(5.0, max(1.5, required * 0.025)))
+            left, right = max(0, begin - pad), min(len(audio), end + pad)
+            if (left, right) != (begin, end):
+                print(f"[nightingale:LOG] Japanese CTC retry: {diagnostic['reason']}; "
+                      f"expanding {begin/SR:.2f}-{end/SR:.2f}s to {left/SR:.2f}-{right/SR:.2f}s",
+                      flush=True)
+                timed = try_window(left, right)
+    if not timed and groups:
+        print(f"[nightingale:LOG] wav2vec2 {language} window "
+              f"{begin/SR:.2f}-{end/SR:.2f}s: {diagnostic}", flush=True)
+    result["_ctc"] = diagnostic
     # Always preserve one output entry per input unit. A failed line cannot
     # shift every following line; unknown characters never consume a frame.
     for a, b in groups:
@@ -171,11 +221,27 @@ def align(transcript, audio, language, device, held, model_name=None, algorithm=
     # Restrict dictionary to the actual CTC output head. Added tokenizer
     # special tokens may exist outside the model's output dimensions.
     vocab = {k: v for k, v in vocab.items() if 0 <= v < model.config.vocab_size}
+    if not 0 <= blank < model.config.vocab_size:
+        raise RuntimeError(f"CTC blank id {blank} is outside the model output head")
+    if language == "ja":
+        kana_count = sum(len(k) == 1 and "ぁ" <= k <= "ゖ" for k in vocab)
+        print(f"[nightingale:LOG] Japanese CTC vocab: {len(vocab)} entries, "
+              f"{kana_count} hiragana, blank={blank}, tokenizer_pad={processor.tokenizer.pad_token_id}",
+              flush=True)
+
+    progress(81, f"Aligning lyric timestamps ({language})...")
     segments = [
         _align_segment(seg, audio, model, processor, vocab, blank, delimiter,
                        language, device, algorithm) for seg in transcript
     ]
     words = [word for seg in segments for word in seg["words"]]
-    if words and not any("start" in word for word in words):
-        raise RuntimeError("wav2vec2 could not align any lyric tokens")
+    diagnostics = [seg.pop("_ctc") for seg in segments]
+    if transcript and not any("start" in word for word in words):
+        matched = sum(d["matched"] for d in diagnostics)
+        reasons = ", ".join(sorted({d["reason"] for d in diagnostics}))
+        raise NoAlignmentError(
+            f"wav2vec2 ({language}, {model_id}) could not align any lyric tokens: "
+            f"{matched} vocabulary matches across {len(segments)} windows; {reasons}",
+            matched_tokens=matched,
+        )
     return {"segments": segments, "word_segments": words}

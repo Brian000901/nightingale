@@ -1,3 +1,4 @@
+import { analysisStageLabel } from '@/features/library/lib/analysis-stage';
 import { ANALYSIS_STATUS_STYLES } from '@/features/library/lib/analysis-status-styles';
 import { t } from '@/i18n';
 import type { QueuedStatus } from '@/types/QueuedStatus';
@@ -37,7 +38,7 @@ export function getSongStatusInfo(isAnalyzed: boolean, queueStatus?: QueuedStatu
   if (typeof queueStatus === 'object') {
     if ('Analyzing' in queueStatus) {
       return {
-        label: t('library.songStatus.analyzing', { progress: queueStatus.Analyzing }),
+        label: analysisStageLabel(queueStatus.Analyzing),
         variant: 'default',
         className: `${ANALYSIS_STATUS_STYLES.analysing} animate-pulse`,
         isAnalyzing: true,

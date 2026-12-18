@@ -59,6 +59,8 @@ def wav2vec2_bert_align(transcript, model_state: dict, audio, device: str) -> di
     vocab = model_state["vocab"]
     blank_id = model_state["blank_id"]
 
+    from analyzer_compat import progress
+    progress(83, "Refining alignment with Wav2Vec2-BERT...")
     aligned_segments = []
     for segment in transcript:
         seg_start = segment["start"]

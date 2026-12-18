@@ -96,6 +96,8 @@ def _run(audio, chunks, device, language_override, *, language_only=False):
         model = AutoModelForMultimodalLM.from_pretrained(MODEL_ID, dtype=dtype)
         held.append(model)
         model.to(device).eval()
+        progress(58 if language_only else 60,
+                 "Detecting language..." if language_only else "Transcribing vocals...")
         votes = Counter()
         segments = []
         for index, (start, end) in enumerate(chunks):

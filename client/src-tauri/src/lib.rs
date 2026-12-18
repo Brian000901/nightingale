@@ -378,7 +378,9 @@ fn sync_window_viewport(
 
         window.with_webview(move |webview| {
             let controller = webview.controller();
-            // The WebView2 controller is accessed on its owning UI thread.
+            // SAFETY: with_webview runs on the owning UI thread. The
+            // controller stays alive in this closure and bounds is initialized.
+            #[allow(unsafe_code)]
             unsafe {
                 let mut bounds = Default::default();
                 if let Err(error) = controller.Bounds(&mut bounds) {

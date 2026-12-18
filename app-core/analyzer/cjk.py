@@ -28,6 +28,7 @@ hangul-romanize startup cost.
 
 import itertools
 import re
+import unicodedata
 
 # Punctuation / symbols / whitespace not present in the wav2vec2 ja/zh
 # vocabs. Concatenates the CHARS_TO_IGNORE lists from both model cards plus
@@ -159,10 +160,10 @@ def tokenize_japanese(text: str) -> list[str]:
 
 
 def _katakana_to_hiragana(text: str) -> str:
-    """Lossless katakana→hiragana conversion. Long-mark ー and non-kana chars
-    pass through unchanged."""
+    """Normalize width/combining marks, then convert katakana to hiragana.
+    Preserve the long-vowel mark ー for the Japanese CTC vocabulary."""
     out_chars: list[str] = []
-    for ch in text:
+    for ch in unicodedata.normalize("NFKC", text):
         c = ord(ch)
         if 0x30A1 <= c <= 0x30F6:
             out_chars.append(chr(c - 0x60))
@@ -240,7 +241,7 @@ def tokenize_japanese_with_reading(text: str, spans=()) -> list[tuple[str, str]]
         # a wildcard that destabilises CTC alignment.
         hira_only = "".join(
             ch for ch in hira
-            if 0x3040 <= ord(ch) <= 0x309F or ch == "ー"
+            if "ぁ" <= ch <= "ゖ" or ch == "ー"
         )
         out.append((surface, hira_only))
     return out
@@ -331,7 +332,7 @@ def _is_kanji(ch: str) -> bool:
 
 
 def _is_kana(ch: str) -> bool:
-    return 0x3040 <= ord(ch) <= 0x30FF
+    return 0x3040 <= ord(ch) <= 0x30FF or 0xFF66 <= ord(ch) <= 0xFF9F
 
 
 def _japanese_char_kana(text: str, spans=()) -> list[str]:
@@ -371,6 +372,13 @@ def _japanese_char_kana(text: str, spans=()) -> list[str]:
                 kana = "いろ"
         if kana is None:
             kana = _katakana_to_hiragana(_morpheme_kana(m))
+        if not kana:
+            # Unknown words/names may lack a UniDic reading. Keep this local
+            # to the morpheme; never replace the display text with a reading.
+            try:
+                kana = "".join(item.get("hira", "") for item in _get_pykakasi().convert(surface))
+            except Exception:
+                kana = ""
         if not kana:
             continue
 

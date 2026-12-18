@@ -137,7 +137,7 @@ def _align_and_build(raw_segments: list[dict], audio, language: str, device: str
     total_input_words = sum(len(s.get("text", "").split()) for s in raw_segments)
     print(f"[nightingale:LOG] Pre-alignment: {len(raw_segments)} segments, {total_input_words} words total", flush=True)
 
-    progress(80, f"Aligning word timestamps (lang={language})...")
+    progress(75, f"Preparing word alignment (lang={language})...")
     result = align_with_fallback(
         raw_segments, audio, cjk.align_lang_code(language), align_device, pre_align_cleanup,
         model_name=cjk.align_model_for(language),

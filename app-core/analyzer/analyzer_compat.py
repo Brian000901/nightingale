@@ -78,9 +78,11 @@ def _run_align(raw_segments, audio, language, device, model_name=None):
         else:
             try:
                 with gpu_model(f"whisperx:{model_name or language}:{device}") as held:
+                    progress(80, "Loading WhisperX alignment model...")
                     align_model, metadata = whisperx.load_align_model(
                         language_code=language, device=device, model_name=model_name)
                     held.append(align_model)
+                    progress(81, "Aligning lyric timestamps with WhisperX...")
                     return whisperx.align(raw_segments, align_model, metadata, audio, device)
             except Exception as e:
                 if is_oom(e):

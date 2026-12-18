@@ -4,6 +4,7 @@ import prettyBytes from 'pretty-bytes';
 
 import { invoke } from '@/bridge/runtime';
 import { useTranslation } from '@/i18n';
+import { analysisStageLabel } from '@/features/library/lib/analysis-stage';
 import { Progress } from '@/shared/components/ui/progress';
 
 type ModelDownloadProgress = {
@@ -36,10 +37,9 @@ export const ModelDownloadIndicator = () => {
       <div role="status" aria-live="polite" className="pointer-events-none fixed right-4 bottom-[max(1rem,env(safe-area-inset-bottom))] z-50 flex w-72 max-w-[calc(100vw-2rem)] flex-col gap-1.5 rounded-lg border bg-popover/95 p-3 text-popover-foreground shadow-lg backdrop-blur">
         <div className="flex items-center gap-1.5 text-xs font-medium">
           <Loader2Icon className="size-3.5 animate-spin text-primary" aria-hidden="true" />
-          {t('library.songStatus.analyzing', { progress: Math.round(analysis.percent) })}
+          {analysisStageLabel(analysis.percent)}
         </div>
         {analysis.title && <div className="truncate text-xs">{analysis.title}</div>}
-        <Progress value={analysis.percent} className="h-1.5" />
       </div>
     );
   }
@@ -79,7 +79,7 @@ export const ModelDownloadIndicator = () => {
       </div>
       {percent !== null && <Progress value={percent} className="h-1.5" />}
       {bytes && <div className="text-[11px] text-muted-foreground">{bytes}</div>}
-      {analysis && <div className="truncate text-[11px] text-muted-foreground">{t('library.songStatus.analyzing', { progress: Math.round(analysis.percent) })}{analysis.title ? ` · ${analysis.title}` : ''}</div>}
+      {analysis && <div className="truncate text-[11px] text-muted-foreground">{analysisStageLabel(analysis.percent)}{analysis.title ? ` · ${analysis.title}` : ''}</div>}
     </div>
   );
 };
