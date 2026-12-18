@@ -12,6 +12,7 @@
   "common.actions.play": "Abspielen",
   "common.actions.remove": "Entfernen",
   "common.actions.retry": "Erneut versuchen",
+  "common.actions.save": "Speichern",
   "common.errors.unknown": "unbekannter Fehler",
   "common.loading": "Wird geladen",
   "common.settings": "Einstellungen",

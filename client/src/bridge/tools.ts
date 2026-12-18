@@ -5,14 +5,43 @@ import type { ToolErrorKind } from '@/types/ToolErrorKind';
 import type { ToolKind } from '@/types/ToolKind';
 import type { ToolProgressEvent } from '@/types/ToolProgressEvent';
 import type { ToolSource } from '@/types/ToolSource';
+import type { ToolsOverview } from '@/types/ToolsOverview';
 import type { ToolState } from '@/types/ToolState';
 import type { ToolStatusInfo } from '@/types/ToolStatusInfo';
-import type { ToolsOverview } from '@/types/ToolsOverview';
 
 import { invoke, isTauri, listen, type UnlistenFn } from './runtime';
 
+const MAX_UINT64 = 0xffff_ffff_ffff_ffffn;
+
+/**
+ * Rust `u64` fields are exported by `ts-rs` as `bigint`, while JSON over Tauri
+ * IPC and the Web `/api/cmd` + `/ws` bridge delivers them as JS `number`s.
+ * Validate that incoming numbers are non-negative safe integers before
+ * converting to `bigint` so precision-corrupted values are rejected rather than
+ * silently coerced.
+ */
+const uint64AsBigIntSchema: z.ZodType<bigint> = z.union([
+  z.bigint().refine((value) => value >= 0n && value <= MAX_UINT64, {
+    message: 'Expected unsigned 64-bit integer',
+  }),
+  z
+    .number()
+    .int()
+    .nonnegative()
+    .refine((value) => Number.isSafeInteger(value), {
+      message: 'Expected safe integer for u64 JSON value',
+    })
+    .transform((value) => BigInt(value)),
+]);
+const nullableUint64AsBigIntSchema: z.ZodType<bigint | null> = uint64AsBigIntSchema.nullable();
+
 const toolKindSchema: z.ZodType<ToolKind> = z.enum(['yt_dlp', 'ffmpeg', 'ffprobe', 'deno']);
-const toolSourceSchema: z.ZodType<ToolSource> = z.enum(['configured', 'bundled', 'managed', 'path']);
+const toolSourceSchema: z.ZodType<ToolSource> = z.enum([
+  'configured',
+  'bundled',
+  'managed',
+  'path',
+]);
 const toolStateSchema: z.ZodType<ToolState> = z.enum([
   'checking',
   'downloading',
@@ -46,8 +75,8 @@ const toolErrorSchema: z.ZodType<ToolError> = z.object({
 const toolProgressEventSchema: z.ZodType<ToolProgressEvent> = z.object({
   tool: toolKindSchema,
   state: toolStateSchema,
-  bytesDownloaded: z.number(),
-  totalBytes: z.number().nullable(),
+  bytesDownloaded: uint64AsBigIntSchema,
+  totalBytes: nullableUint64AsBigIntSchema,
   percent: z.number().nullable(),
   message: z.string(),
   error: toolErrorSchema.nullable(),
@@ -64,7 +93,7 @@ const toolStatusInfoSchema: z.ZodType<ToolStatusInfo> = z.object({
   installedVersion: z.string().nullable(),
   pinnedVersion: z.string().nullable(),
   availableUpdate: z.string().nullable(),
-  lastCheckedUnix: z.number().nullable(),
+  lastCheckedUnix: nullableUint64AsBigIntSchema,
   sourceLabel: z.string().nullable(),
   releasePage: z.string().nullable(),
   error: toolErrorSchema.nullable(),
@@ -73,7 +102,7 @@ const toolStatusInfoSchema: z.ZodType<ToolStatusInfo> = z.object({
 
 const toolsOverviewSchema: z.ZodType<ToolsOverview> = z.object({
   tools: z.array(toolStatusInfoSchema),
-  lastCheckedUnix: z.number().nullable(),
+  lastCheckedUnix: nullableUint64AsBigIntSchema,
   anyActive: z.boolean(),
 });
 
@@ -136,3 +165,7 @@ export const listenToolsStatusChanged = async (
       cb(parsed.data);
     }
   });
+
+export const ensureToolReady = ensureTool;
+export const cancelToolOperation = cancelToolDownload;
+export const subscribeToolProgress = listenToolProgress;

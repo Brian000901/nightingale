@@ -8,6 +8,7 @@ import type { LibrarySourceEntry } from '@/types/LibrarySourceEntry';
 import type { Song } from '@/types/Song';
 import type { SongOrigin } from '@/types/SongOrigin';
 import type { SongsMeta } from '@/types/SongsMeta';
+import type { ToolPathOverrides } from '@/types/ToolPathOverrides';
 import type { UsdxBundle } from '@/types/UsdxBundle';
 
 const nullableString = z.string().nullable();
@@ -19,6 +20,13 @@ const cachePathsSchema: z.ZodType<CachePaths> = z.object({
   videos: nullableString,
   models: nullableString,
   vendor: nullableString,
+});
+
+const toolPathOverridesSchema: z.ZodType<ToolPathOverrides> = z.object({
+  yt_dlp: nullableString,
+  ffmpeg: nullableString,
+  ffprobe: nullableString,
+  deno: nullableString,
 });
 
 const backgroundSelectionSchema = z.discriminatedUnion('kind', [
@@ -186,6 +194,7 @@ export const appConfigSchema: z.ZodType<AppConfig> = z.object({
   language: nullableString,
   language_overrides: z.record(z.string(), z.string()).nullable(),
   analyzer_setup_version: nullableNumber,
+  tool_paths: toolPathOverridesSchema.nullable(),
 });
 
 export const songsMetaSchema: z.ZodType<SongsMeta> = z.object({

@@ -12,6 +12,7 @@
   "common.actions.play": "Play",
   "common.actions.remove": "Remove",
   "common.actions.retry": "Retry",
+  "common.actions.save": "Save",
   "common.errors.unknown": "unknown error",
   "common.loading": "Loading",
   "common.settings": "Settings",

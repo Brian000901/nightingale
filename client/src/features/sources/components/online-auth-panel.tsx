@@ -31,6 +31,7 @@ import {
   uploadCookiesFile,
   type ParsedOnlineImportError,
 } from '@/bridge/online-auth';
+import type { UnlistenFn } from '@/bridge/runtime';
 import {
   cancelToolOperation,
   ensureToolReady,
@@ -263,7 +264,7 @@ function YoutubeJsRuntimeMissingCard() {
 
   useEffect(() => {
     let active = true;
-    const unsubPromise = subscribeToolProgress((event) => {
+    const unsubPromise = subscribeToolProgress((event: ToolProgressEvent) => {
       if (!active || event.tool !== 'deno') {
         return;
       }
@@ -282,7 +283,7 @@ function YoutubeJsRuntimeMissingCard() {
     });
     return () => {
       active = false;
-      void unsubPromise.then((unsub) => unsub());
+      void unsubPromise.then((unsub: UnlistenFn) => unsub());
     };
   }, [queryClient]);
 

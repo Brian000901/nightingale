@@ -12,6 +12,7 @@
   "common.actions.play": "Lire",
   "common.actions.remove": "Retirer",
   "common.actions.retry": "Réessayer",
+  "common.actions.save": "Enregistrer",
   "common.errors.unknown": "erreur inconnue",
   "common.loading": "Chargement",
   "common.settings": "Paramètres",

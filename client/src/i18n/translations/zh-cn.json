@@ -12,6 +12,7 @@
   "common.actions.play": "播放",
   "common.actions.remove": "移除",
   "common.actions.retry": "重试",
+  "common.actions.save": "保存",
   "common.errors.unknown": "未知错误",
   "common.loading": "加载中",
   "common.settings": "设置",

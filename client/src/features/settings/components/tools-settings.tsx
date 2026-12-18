@@ -97,11 +97,15 @@ const stateBadge = (state: ToolState) => {
   }
 };
 
-const formatLastChecked = (unix: number | null): string => {
-  if (unix === null || unix <= 0) {
+const formatLastChecked = (unix: bigint | null): string => {
+  if (unix === null || unix <= 0n) {
     return t('tools.neverChecked');
   }
-  return new Date(unix * 1000).toLocaleString();
+  const unixMs = Number(unix) * 1000;
+  if (!Number.isSafeInteger(unixMs)) {
+    return t('tools.neverChecked');
+  }
+  return new Date(unixMs).toLocaleString();
 };
 
 type ToolRowProps = {
