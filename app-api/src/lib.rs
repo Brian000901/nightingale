@@ -375,7 +375,7 @@ pub fn notify_temporary_background_changed(state: &CommandState) {
 }
 pub fn user_command_allowed(name: &str) -> bool {
     matches!(name, "load_playback_queue" | "add_playback_queue_entry" | "remove_playback_queue_entry" |
-        "load_songs" | "load_interface_language" | "load_playback_status" | "load_playback_progress" |
+        "load_songs" | "load_interface_language" | "load_playback_status" | "load_playback_progress" | "load_model_download_progress" |
         "search_online_videos" | "submit_online_queue_request" | "load_online_queue_requests" | "remove_online_queue_request")
 }
 
@@ -396,6 +396,7 @@ async fn dispatch_inner(state: CommandState, name: &str, payload: Value, owner: 
 
     match name {
         // ── Config ───────────────────────────────────────────────────────
+        "load_model_download_progress" => serde_json::to_value(app_core::load_model_download_progress()).map_err(serde_err),
         "load_config" => Ok(serde_json::to_value(AppConfig::load()).map_err(serde_err)?),
         "save_config" => save_config_cmd(events, payload),
         "load_remote_admin_settings" => Ok(remote_admin::settings(&AppConfig::load())),

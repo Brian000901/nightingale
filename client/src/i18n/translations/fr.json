@@ -1070,5 +1070,8 @@
   "remote.manage.active": "Actif",
   "remote.manage.whisperModel": "Modèle Whisper",
   "remote.manage.rescan": "Rescanner",
-  "remote.onlineQueue.waiting_analysis": "En attente de l’analyse IA"
+  "remote.onlineQueue.waiting_analysis": "En attente de l’analyse IA",
+  "analysis.modelDownload.connecting": "Connexion au téléchargement du modèle…",
+  "analysis.modelDownload.downloading": "Téléchargement du modèle IA…",
+  "analysis.modelDownload.verifying": "Vérification du modèle IA…"
 }

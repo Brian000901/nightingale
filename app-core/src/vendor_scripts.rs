@@ -5,6 +5,7 @@ const SERVER_PY: &str = include_str!("../analyzer/server.py");
 const PIPELINE_PY: &str = include_str!("../analyzer/pipeline.py");
 const KEY_DETECT_PY: &str = include_str!("../analyzer/key_detect.py");
 const STEMS_PY: &str = include_str!("../analyzer/stems.py");
+const MODEL_DOWNLOAD_PY: &str = include_str!("../analyzer/model_download.py");
 const QWEN_ASR_PY: &str = include_str!("../analyzer/qwen_asr.py");
 const TRANSCRIBE_PY: &str = include_str!("../analyzer/transcribe.py");
 const ALIGN_PY: &str = include_str!("../analyzer/align.py");
@@ -24,6 +25,7 @@ const FILES: &[(&str, &str)] = &[
     ("pipeline.py", PIPELINE_PY),
     ("key_detect.py", KEY_DETECT_PY),
     ("stems.py", STEMS_PY),
+    ("model_download.py", MODEL_DOWNLOAD_PY),
     ("transcribe.py", TRANSCRIBE_PY),
     ("qwen_asr.py", QWEN_ASR_PY),
     ("align.py", ALIGN_PY),

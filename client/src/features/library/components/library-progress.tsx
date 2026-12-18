@@ -55,7 +55,8 @@ export const LibraryProgress = () => {
     );
   }
 
-  if (count === processed_count) {
+  // Online-only libraries can contain songs without an active source scan.
+  if (!folder || count <= processed_count) {
     return null;
   }
 

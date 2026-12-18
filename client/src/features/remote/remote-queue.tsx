@@ -1,9 +1,9 @@
+import { ModelDownloadIndicator } from '@/features/library/components/model-download-indicator';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { PlusIcon, SearchIcon, Trash2Icon, XIcon } from 'lucide-react';
+import { PlusIcon, SearchIcon, XIcon } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 
-import { parseOnlineImportError } from '@/bridge/online-auth';
 import {
   loadPlaybackProgress,
   requestPlaybackControl,
@@ -16,7 +16,6 @@ import {
   requestPlaybackCommand,
   requestQueuePlayback,
 } from '@/bridge/playback-status';
-import { invoke } from '@/bridge/runtime';
 import { loadSongs } from '@/bridge/songs';
 import { AlbumArt } from '@/features/library/components/song/album-art';
 import { QueueList } from '@/features/playback-queue/components/queue-list';
@@ -35,7 +34,8 @@ import { useRemotePlayback, useRemoteTransport } from '@/features/remote/hooks/u
 import { RemoteBackgrounds } from '@/features/remote/remote-backgrounds';
 import { RemotePlaybackSettings } from '@/features/remote/remote-playback-settings';
 import { RemoteTransportBar } from '@/features/remote/remote-transport-bar';
-import { OnlineSearchResults, SearchSourcePicker, isVideoLink, ONLINE_REQUESTS, type SearchSource } from '@/features/sources/components/online-search';
+import { OnlineRequests } from '@/features/sources/components/online-requests';
+import { OnlineSearchResults, SearchSourcePicker, isVideoLink, type SearchSource } from '@/features/sources/components/online-search';
 import { t } from '@/i18n';
 import { Button } from '@/shared/components/ui/button';
 import { Input } from '@/shared/components/ui/input';
@@ -202,44 +202,6 @@ function PlaybackControl({ entryCount }: { entryCount: number }) {
         }
       />
     </div>
-  );
-}
-
-type OnlineRequest = { id: string; url: string; title: string | null; status: 'queued' | 'downloading' | 'waiting_analysis' | 'analyzing' | 'failed'; canRemove: boolean; instrumental?: boolean; errorCode?: string | null };
-function onlineRequestStatus(request: OnlineRequest): string {
-  if (request.status === 'failed' && request.errorCode) {
-    const error = parseOnlineImportError(`[${request.errorCode}]`, null);
-    if (error.code !== 'unknown') return t(error.titleKey);
-  }
-  return t(`remote.onlineQueue.${request.status}`);
-}
-
-function OnlineRequests() {
-  const client = useQueryClient();
-  const { data: requests = [] } = useQuery({
-    queryKey: ONLINE_REQUESTS,
-    queryFn: () => invoke<OnlineRequest[]>('load_online_queue_requests'),
-    refetchInterval: 2000,
-  });
-  const remove = useMutation({
-    mutationFn: (id: string) => invoke('remove_online_queue_request', { id }),
-    onSuccess: () => void client.invalidateQueries({ queryKey: ONLINE_REQUESTS }),
-    onError: (error: Error) => toast.error(error.message),
-  });
-  if (requests.length === 0) return null;
-  return (
-    <section className="rounded-lg border p-3">
-      <h2 className="mb-2 text-sm font-medium">{t('remote.onlineQueue.pending')}</h2>
-      {requests.map((request) => (
-        <div key={request.id} className="flex min-w-0 items-center gap-2 border-t py-2">
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-sm">{request.title ?? request.url}</p>
-            <p className="text-xs text-muted-foreground">{onlineRequestStatus(request)}{request.instrumental ? ` · ${t('onlineSearch.instrumental')}` : ''}</p>
-          </div>
-          {request.canRemove && <Button variant="ghost" size="icon" disabled={remove.isLoading} aria-label={t('common.actions.remove')} onClick={() => remove.mutate(request.id)}><Trash2Icon /></Button>}
-        </div>
-      ))}
-    </section>
   );
 }
 
@@ -454,7 +416,7 @@ export function RoomQueue({ admin = false, ownerId, adminHeader }: {
           <PlaybackControl entryCount={entries.length} />
         </div>
       ) : null}
+      <ModelDownloadIndicator />
     </div>
   );
 }
-

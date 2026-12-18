@@ -1302,9 +1302,39 @@ enum SongResult {
     Error(String),
 }
 
+/// Current analyzer model download, independent of song analysis progress.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelDownloadProgress {
+    pub model: String,
+    pub file_name: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub phase: String,
+}
+
+static MODEL_DOWNLOAD_PROGRESS: LazyLock<Mutex<Option<ModelDownloadProgress>>> =
+    LazyLock::new(|| Mutex::new(None));
+
+pub fn load_model_download_progress() -> Option<ModelDownloadProgress> {
+    lock_unpoisoned(&MODEL_DOWNLOAD_PROGRESS).clone()
+}
+
+struct ClearModelDownloadOnExit;
+
+impl Drop for ClearModelDownloadOnExit {
+    fn drop(&mut self) {
+        *lock_unpoisoned(&MODEL_DOWNLOAD_PROGRESS) = None;
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum ServerEvent {
+    ModelDownload {
+        #[serde(flatten)]
+        progress: ModelDownloadProgress,
+        active: bool,
+    },
     Progress {
         pct: u32,
         #[serde(default)]
@@ -1327,6 +1357,7 @@ fn send_and_monitor(
     progress_hash: Option<&str>,
     initial_hash: Option<&str>,
 ) -> Result<SongResult, NightingaleError> {
+    let _clear_download = ClearModelDownloadOnExit;
     server.writer.write_all(json_cmd.as_bytes())?;
     server.writer.write_all(b"\n")?;
     server.writer.flush()?;
@@ -1378,6 +1409,9 @@ fn send_and_monitor(
                     update_queue_status(hash, QueuedStatus::Analyzing(pct as usize));
                 }
             }
+            ServerEvent::ModelDownload { progress, active } => {
+                *lock_unpoisoned(&MODEL_DOWNLOAD_PROGRESS) = active.then_some(progress);
+            }
             ServerEvent::Done => return Ok(SongResult::Done),
             ServerEvent::Error { kind, msg } => {
                 let msg = if msg.is_empty() {
@@ -1397,3 +1431,29 @@ fn send_and_monitor(
     }
 }
 
+
+#[cfg(test)]
+#[test]
+fn model_download_protocol() {
+    let event: ServerEvent = serde_json::from_str(
+        r#"{"type":"model_download","model":"Karaoke","file_name":"model.ckpt","downloaded_bytes":500,"total_bytes":1000,"phase":"downloading","active":true}"#,
+    )
+    .unwrap();
+    let ServerEvent::ModelDownload { progress, active } = event else {
+        panic!("unexpected model download event");
+    };
+    assert!(active);
+    assert_eq!(progress.downloaded_bytes, 500);
+    assert_eq!(progress.total_bytes, Some(1000));
+    assert_eq!(serde_json::to_value(&progress).unwrap()["file_name"], "model.ckpt");
+
+    let event: ServerEvent = serde_json::from_str(
+        r#"{"type":"model_download","model":"Karaoke","file_name":"model.ckpt","downloaded_bytes":0,"total_bytes":null,"phase":"finished","active":false}"#,
+    )
+    .unwrap();
+    let ServerEvent::ModelDownload { progress, active } = event else {
+        panic!("unexpected model download event");
+    };
+    assert!(!active);
+    assert!(progress.total_bytes.is_none());
+}

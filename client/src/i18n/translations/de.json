@@ -1070,5 +1070,8 @@
   "remote.manage.active": "Aktiv",
   "remote.manage.whisperModel": "Whisper-Modell",
   "remote.manage.rescan": "Neu scannen",
-  "remote.onlineQueue.waiting_analysis": "Warten auf KI-Analyse"
+  "remote.onlineQueue.waiting_analysis": "Warten auf KI-Analyse",
+  "analysis.modelDownload.connecting": "Verbindung zum Modelldownload…",
+  "analysis.modelDownload.downloading": "KI-Modell wird heruntergeladen…",
+  "analysis.modelDownload.verifying": "KI-Modell wird geprüft…"
 }

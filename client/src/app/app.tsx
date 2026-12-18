@@ -9,6 +9,7 @@ import { HostAdminSetup } from '@/features/remote/host-admin-setup';
 import { UPDATES_SUPPORTED } from '@/bridge/platform';
 import { loadInterfaceLanguage } from '@/bridge/remote-control';
 import { LibraryPage } from '@/features/library/library-page';
+import { ModelDownloadIndicator } from '@/features/library/components/model-download-indicator';
 import { MenuLayout } from '@/features/menu/menu';
 import { MenuFocusProvider } from '@/features/menu/providers/menu-focus-context';
 import { Playback } from '@/features/playback/playback';
@@ -57,6 +58,7 @@ const InnerWrapper = () => (
       </BrowserRouter>
     </MenuFocusProvider>
     <Toaster />
+    <ModelDownloadIndicator />
     {UPDATES_SUPPORTED && <UpdateAutoCheck />}
   </>
 );
