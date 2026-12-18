@@ -409,8 +409,8 @@ export function RoomQueue({ admin = false, ownerId, adminHeader }: {
   };
 
   return (
-    <div className="mx-auto flex min-h-dvh w-full max-w-7xl flex-col overflow-x-hidden px-2 sm:px-4 lg:grid lg:h-dvh lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] lg:grid-rows-[auto_minmax(0,1fr)] lg:gap-x-4">
-      <div className="flex min-w-0 flex-col gap-3 border-b px-2 py-3 sm:px-4 lg:col-span-2">
+    <div className="mx-auto flex h-dvh min-h-0 w-full max-w-7xl flex-col overflow-hidden px-2 sm:px-4 lg:grid lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] lg:grid-rows-[auto_minmax(0,1fr)] lg:gap-x-4">
+      <div className="flex max-h-[40dvh] min-w-0 shrink-0 flex-col gap-3 overflow-y-auto border-b px-2 py-3 sm:px-4 lg:col-span-2 lg:max-h-none">
         <header className="flex items-center justify-between gap-3">
           <h1 className="text-lg font-semibold">{admin ? t('remote.room.title') : t('remote.queue.title')}</h1>
           <span className="text-xs text-muted-foreground">
@@ -437,7 +437,7 @@ export function RoomQueue({ admin = false, ownerId, adminHeader }: {
       </div>
 
       {canControl ? (
-        <div className="min-w-0 shrink-0 border-t px-2 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-4 lg:min-h-0 lg:overflow-y-auto lg:border-t-0">
+        <div className="max-h-[50dvh] min-w-0 shrink-0 overflow-y-auto border-t px-2 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-4 lg:max-h-none lg:min-h-0 lg:border-t-0">
           <PlaybackControl entryCount={entries.length} />
         </div>
       ) : null}

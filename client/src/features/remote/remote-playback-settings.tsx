@@ -5,10 +5,13 @@ import type { PlaybackControl, PlaybackOptions } from '@/bridge/playback-remote'
 import { t } from '@/i18n';
 import { Button } from '@/shared/components/ui/button';
 import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from '@/shared/components/ui/collapsible';
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from '@/shared/components/ui/dialog';
 import {
   Select,
   SelectContent,
@@ -18,7 +21,6 @@ import {
   SelectValue,
 } from '@/shared/components/ui/select';
 import { Slider } from '@/shared/components/ui/slider';
-import { cn } from '@/shared/utils/cn';
 
 const GUIDE_MIN = 0;
 const GUIDE_MAX = 100;
@@ -125,70 +127,8 @@ export function RemotePlaybackSettings({ options, onControl }: RemotePlaybackSet
   const [open, setOpen] = useState(false);
 
   return (
-    <Collapsible open={open} onOpenChange={setOpen} className="flex flex-col">
-      {/* Above the trigger so the panel unfolds towards the queue, away from
-          the thumb reaching for the slider. */}
-      {/* Scrolls instead of pushing the seek bar and action row off a short
-          screen; the trigger stays put below it. */}
-      <CollapsibleContent className="grid max-h-[45dvh] grid-cols-1 gap-4 overflow-x-hidden overflow-y-auto overscroll-contain pb-3 lg:max-h-none">
-        {options.guideAvailable ? <GuideControl options={options} onControl={onControl} /> : null}
-
-        {options.multiplayer ? null : <MicControl options={options} onControl={onControl} />}
-
-        <ControlRow label={t('remote.queue.monitoring')}>
-          <Button
-            variant="outline"
-            className={TOGGLE_CLASS}
-            aria-pressed={options.micMonitorEnabled}
-            onClick={() => onControl({ type: 'toggle-monitoring' })}
-          >
-            {t(options.micMonitorEnabled ? 'playback.hud.monitorOff' : 'playback.hud.monitorOn')}
-          </Button>
-        </ControlRow>
-
-        <ControlRow label={t('playback.playbackHud.theme')}>
-          <Select
-            value={options.themeKey}
-            onValueChange={(key) => onControl({ type: 'select-theme', key })}
-          >
-            <SelectTrigger className="h-12 w-full min-w-0 text-sm">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectGroup>
-                {options.themes.map((theme) => (
-                  <SelectItem key={theme.key} value={theme.key}>
-                    {theme.label}
-                  </SelectItem>
-                ))}
-              </SelectGroup>
-            </SelectContent>
-          </Select>
-        </ControlRow>
-
-        <ControlRow label={t('playback.playbackHud.flavor')}>
-          <Select
-            value={options.flavorKey}
-            disabled={!options.flavorAvailable}
-            onValueChange={(key) => onControl({ type: 'select-flavor', key })}
-          >
-            <SelectTrigger className="h-12 w-full min-w-0 text-sm">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectGroup>
-                {options.flavors.map((flavor) => (
-                  <SelectItem key={flavor.key} value={flavor.key}>
-                    {flavor.label}
-                  </SelectItem>
-                ))}
-              </SelectGroup>
-            </SelectContent>
-          </Select>
-        </ControlRow>
-      </CollapsibleContent>
-
-      <CollapsibleTrigger asChild>
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger asChild>
         <Button
           variant="ghost"
           className="h-11 w-full justify-between px-3 text-sm text-muted-foreground"
@@ -198,12 +138,92 @@ export function RemotePlaybackSettings({ options, onControl }: RemotePlaybackSet
             <SlidersHorizontalIcon className="size-4" aria-hidden="true" />
             {t('remote.queue.settings')}
           </span>
-          <ChevronDownIcon
-            className={cn('size-4 transition-transform', !open && 'rotate-180')}
-            aria-hidden="true"
-          />
+          <ChevronDownIcon className="size-4 rotate-180" aria-hidden="true" />
         </Button>
-      </CollapsibleTrigger>
-    </Collapsible>
+      </DialogTrigger>
+
+      {/* The room is viewport-bound, so a growing inline panel would push
+          transport controls off-screen. The portal owns its own scroll area,
+          with non-scrolling header and close button. */}
+      <DialogContent
+        showCloseButton={false}
+        aria-describedby={undefined}
+        className="top-[var(--titlebar-offset)] right-0 bottom-0 left-0 flex h-[calc(100dvh_-_var(--titlebar-offset))] min-h-0 max-w-none translate-x-0 translate-y-0 flex-col gap-0 overflow-hidden rounded-none p-0 ring-0 sm:max-w-none data-open:slide-in-from-bottom-full data-open:zoom-in-100 data-closed:slide-out-to-bottom-full data-closed:zoom-out-100 lg:top-[calc(50%_+_var(--titlebar-offset)/2)] lg:right-auto lg:bottom-auto lg:left-1/2 lg:h-auto lg:max-h-[calc(100dvh_-_var(--titlebar-offset)_-_2rem)] lg:max-w-lg lg:-translate-x-1/2 lg:-translate-y-1/2 lg:rounded-xl lg:ring-1 lg:data-open:slide-in-from-bottom-0 lg:data-closed:slide-out-to-bottom-0"
+      >
+        <DialogHeader className="shrink-0 border-b px-4 py-4">
+          <DialogTitle className="flex items-center gap-2 text-lg font-semibold">
+            <SlidersHorizontalIcon className="size-5" aria-hidden="true" />
+            {t('remote.queue.settings')}
+          </DialogTitle>
+        </DialogHeader>
+
+        <div className="grid min-h-0 flex-1 content-start grid-cols-1 gap-4 overflow-x-hidden overflow-y-auto overscroll-contain px-4 py-4">
+          {options.guideAvailable ? <GuideControl options={options} onControl={onControl} /> : null}
+
+          {options.multiplayer ? null : <MicControl options={options} onControl={onControl} />}
+
+          <ControlRow label={t('remote.queue.monitoring')}>
+            <Button
+              variant="outline"
+              className={TOGGLE_CLASS}
+              aria-pressed={options.micMonitorEnabled}
+              onClick={() => onControl({ type: 'toggle-monitoring' })}
+            >
+              {t(options.micMonitorEnabled ? 'playback.hud.monitorOff' : 'playback.hud.monitorOn')}
+            </Button>
+          </ControlRow>
+
+          <ControlRow label={t('playback.playbackHud.theme')}>
+            <Select
+              value={options.themeKey}
+              onValueChange={(key) => onControl({ type: 'select-theme', key })}
+            >
+              <SelectTrigger className="h-12 w-full min-w-0 text-sm">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  {options.themes.map((theme) => (
+                    <SelectItem key={theme.key} value={theme.key}>
+                      {theme.label}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+          </ControlRow>
+
+          <ControlRow label={t('playback.playbackHud.flavor')}>
+            <Select
+              value={options.flavorKey}
+              disabled={!options.flavorAvailable}
+              onValueChange={(key) => onControl({ type: 'select-flavor', key })}
+            >
+              <SelectTrigger className="h-12 w-full min-w-0 text-sm">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  {options.flavors.map((flavor) => (
+                    <SelectItem key={flavor.key} value={flavor.key}>
+                      {flavor.label}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+          </ControlRow>
+        </div>
+
+        <div className="shrink-0 border-t bg-background px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+          <DialogClose asChild>
+            <Button variant="outline" className="h-12 w-full justify-between">
+              {t('common.actions.close')}
+              <ChevronDownIcon className="size-5" aria-hidden="true" />
+            </Button>
+          </DialogClose>
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 }
