@@ -34,7 +34,6 @@ import { PlaybackPreview } from '@/features/settings/components/playback-preview
 import {
   Hint,
   PageHeader,
-  SettingsButtonGroup,
   SettingsSelect,
 } from '@/features/settings/components/settings-controls';
 import { useSettingsNavigation } from '@/features/settings/hooks/use-settings-navigation';
