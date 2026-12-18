@@ -18,7 +18,7 @@ use url::Url;
 use crate::online_import::{
     JsRuntimeStatus, OnlineImportError, OnlineVideoPlatform, apply_yt_dlp_js_runtime_args,
     classify_yt_dlp_stderr, detect_js_runtime, detect_yt_dlp_js_runtime_stderr_warning,
-    find_yt_dlp, run_command_with_timeout, verify_public_host,
+    run_command_with_timeout, verify_public_host,
 };
 use crate::vendor::silent_command;
 
@@ -2008,27 +2008,35 @@ pub fn test_platform_auth(
         };
     }
 
-    // YouTube (cookies file or browser) or Bilibili (browser cookies): probe via yt-dlp
-    let Some(yt_dlp) = find_yt_dlp() else {
-        let msg = "Required tool not found: yt-dlp".to_string();
-        let _guard = STATE_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut state = load_state_unlocked(&dir);
-        let record = state.get_mut(platform);
-        record.status = OnlineAuthStatus::Error;
-        record.updated_at_unix = Some(now);
-        record.last_error_code = Some("tool_missing".to_string());
-        record.last_error_message = Some(msg.clone());
-        let cloned = record.clone();
-        save_state_unlocked(&dir, &state)?;
-        return Ok(OnlineAuthTestResult {
-            record: cloned,
-            ok: false,
-            error_code: Some("tool_missing".to_string()),
-            error_message: Some(msg),
-            warnings: Vec::new(),
-        });
+    // YouTube (cookies file or browser) or Bilibili (browser cookies): probe via yt-dlp.
+    // Lazily bootstrap yt-dlp (and Deno for YouTube) if missing so first-run works automatically.
+    let yt_dlp_res = crate::tools::ensure_tool(crate::tools::ToolKind::YtDlp, true);
+    if platform == OnlineVideoPlatform::YouTube && !detect_js_runtime().available {
+        let _ = crate::tools::ensure_tool(crate::tools::ToolKind::Deno, true);
+    }
+    let yt_dlp = match yt_dlp_res {
+        Ok(resolved) => resolved.path,
+        Err(err) => {
+            let msg = format!("Required tool unavailable (yt-dlp): {}", err.message);
+            let _guard = STATE_LOCK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut state = load_state_unlocked(&dir);
+            let record = state.get_mut(platform);
+            record.status = OnlineAuthStatus::Error;
+            record.updated_at_unix = Some(now);
+            record.last_error_code = Some("tool_missing".to_string());
+            record.last_error_message = Some(msg.clone());
+            let cloned = record.clone();
+            save_state_unlocked(&dir, &state)?;
+            return Ok(OnlineAuthTestResult {
+                record: cloned,
+                ok: false,
+                error_code: Some("tool_missing".to_string()),
+                error_message: Some(msg),
+                warnings: Vec::new(),
+            });
+        }
     };
 
     let probe_url = match platform {

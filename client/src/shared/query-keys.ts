@@ -23,3 +23,4 @@ export const REMOTE_MICROPHONES = ['remote-microphones'];
 export const REMOTE_LANGUAGE = ['remote-language'];
 export const ONLINE_AUTH_OVERVIEW = ['online-auth-overview'];
 export const ONLINE_AUTH_BROWSERS = ['online-auth-browsers'];
+export const TOOLS_STATUS = ['tools-status'];

@@ -6,6 +6,7 @@ import type { LibrarySource } from "./LibrarySource";
 import type { LibrarySourceEntry } from "./LibrarySourceEntry";
 import type { PlaybackPlayer } from "./PlaybackPlayer";
 import type { SongSort } from "./SongSort";
+import type { ToolPathOverrides } from "./ToolPathOverrides";
 
 export type AppConfig = { data_path: string | null, cache_paths: CachePaths | null, 
 /**
@@ -33,4 +34,4 @@ playback_hud_view: string | null, song_list_sort: Array<SongSort> | null,
  * Interface language preference (`system` or a BCP 47 tag such as
  * `zh-cn`). `None` follows the system language.
  */
-language: string | null, language_overrides: { [key in string]: string } | null, analyzer_setup_version: number | null, };
+language: string | null, language_overrides: { [key in string]: string } | null, analyzer_setup_version: number | null, tool_paths: ToolPathOverrides | null, };

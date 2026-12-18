@@ -19,6 +19,8 @@ import {
   type ParsedOnlineImportError,
 } from '@/bridge/online-auth';
 import { importOnlineSong, listenOnlineImportProgress } from '@/bridge/online-import';
+import { listenToolProgress } from '@/bridge/tools';
+import { BlockingToolProgressCard, isToolProgressActive } from '@/features/settings/components/tool-bootstrap-indicator';
 import { useDialog } from '@/features/menu/hooks/use-dialog';
 import { t, useTranslation } from '@/i18n';
 import { Alert, AlertDescription, AlertTitle } from '@/shared/components/ui/alert';
@@ -51,6 +53,7 @@ import type { OnlineAuthStatus } from '@/types/OnlineAuthStatus';
 import type { OnlineImportProgress } from '@/types/OnlineImportProgress';
 import type { OnlineImportResult } from '@/types/OnlineImportResult';
 import type { OnlineVideoPlatform } from '@/types/OnlineVideoPlatform';
+import type { ToolProgressEvent } from '@/types/ToolProgressEvent';
 import type { PlatformAuthRecord } from '@/types/PlatformAuthRecord';
 
 import { OnlineAuthPanel } from './online-auth-panel';
@@ -451,6 +454,7 @@ export function OnlineImportDialog() {
   const [autoAnalyze, setAutoAnalyze] = useState(true);
   const [importing, setImporting] = useState(false);
   const [progress, setProgress] = useState<OnlineImportProgress | null>(null);
+  const [toolProgress, setToolProgress] = useState<ToolProgressEvent | null>(null);
   const [result, setResult] = useState<OnlineImportResult | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [authPanelOpen, setAuthPanelOpen] = useState(false);
@@ -459,6 +463,35 @@ export function OnlineImportDialog() {
 
   const detectedPlatform = detectPlatform(url);
   useOnlineImportProgress(importing, setProgress);
+
+  useEffect(() => {
+    if (!importing) {
+      setToolProgress(null);
+      return;
+    }
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void listenToolProgress((ev) => {
+      if (!active) {
+        return;
+      }
+      if (isToolProgressActive(ev)) {
+        setToolProgress(ev);
+      } else {
+        setToolProgress(null);
+      }
+    }).then((fn) => {
+      if (active) {
+        unlisten = fn;
+      } else {
+        fn();
+      }
+    });
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [importing]);
 
   const authOverviewQuery = useQuery({
     queryKey: ONLINE_AUTH_OVERVIEW,
@@ -603,7 +636,11 @@ export function OnlineImportDialog() {
             </Label>
           </div>
 
-          {importing && <ImportProgressPanel progress={progress} />}
+          {importing && toolProgress !== null && (
+            <BlockingToolProgressCard progress={toolProgress} />
+          )}
+
+          {importing && toolProgress === null && <ImportProgressPanel progress={progress} />}
 
           <ImportStatusAlerts
             result={result}

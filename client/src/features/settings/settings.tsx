@@ -25,6 +25,7 @@ import {
   type SettingsTab,
 } from '@/features/settings/components/constants';
 import { LogViewer } from '@/features/settings/components/log-viewer';
+import { ToolsSettings } from '@/features/settings/components/tools-settings';
 import { MicrophoneSettings } from '@/features/settings/components/microphone-settings';
 import { PlaybackPreview } from '@/features/settings/components/playback-preview';
 import {
@@ -634,6 +635,10 @@ export const SettingsPage = () => {
                 />
               </Field>
             </FieldGroup>
+          </TabsContent>
+
+          <TabsContent value="tools" className="mt-4">
+            <ToolsSettings />
           </TabsContent>
 
           <TabsContent value="log" className="mt-4">

@@ -20,7 +20,7 @@ use ts_rs::TS;
 use url::{Host, Url};
 
 use crate::cache::vendor_dir;
-use crate::vendor::{ffmpeg_path, silent_command};
+use crate::vendor::silent_command;
 
 const MAX_URL_LENGTH: usize = 2048;
 const MAX_B23_REDIRECT_HOPS: usize = 3;
@@ -862,65 +862,22 @@ pub fn resolve_b23_short_link(
 
 // ─── Binary Discovery ────────────────────────────────────────────────────────
 
-fn find_in_path(binary_name: &str) -> Option<PathBuf> {
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
-        let candidate = dir.join(binary_name);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    None
-}
-
-/// Locates the `yt-dlp` binary via `NIGHTINGALE_YT_DLP_PATH`, vendor directory, or `PATH`.
+/// Locates the `yt-dlp` binary through the shared 4-tier tool resolver
+/// (configured -> bundled -> managed -> PATH).
 pub fn find_yt_dlp() -> Option<PathBuf> {
-    if let Some(env_path) = std::env::var_os("NIGHTINGALE_YT_DLP_PATH")
-        && !env_path.is_empty()
-    {
-        let path = PathBuf::from(env_path);
-        if path.is_file() {
-            return Some(path);
-        }
-    }
-
-    let binary_name = if cfg!(windows) {
-        "yt-dlp.exe"
-    } else {
-        "yt-dlp"
-    };
-
-    let vendor_candidate = vendor_dir().join(binary_name);
-    if vendor_candidate.is_file() {
-        return Some(vendor_candidate);
-    }
-
-    find_in_path(binary_name)
+    crate::tools::resolve_tool_path(crate::tools::ToolKind::YtDlp)
 }
 
-/// Locates the `ffmpeg` binary via `NIGHTINGALE_FFMPEG_PATH`, vendor directory, or `PATH`.
+/// Locates the `ffmpeg` binary through the shared 4-tier tool resolver
+/// (configured -> bundled -> managed -> PATH).
 pub fn find_ffmpeg() -> Option<PathBuf> {
-    if let Some(env_path) = std::env::var_os("NIGHTINGALE_FFMPEG_PATH")
-        && !env_path.is_empty()
-    {
-        let path = PathBuf::from(env_path);
-        if path.is_file() {
-            return Some(path);
-        }
-    }
+    crate::tools::resolve_tool_path(crate::tools::ToolKind::Ffmpeg)
+}
 
-    let vendor_candidate = ffmpeg_path();
-    if vendor_candidate.is_file() {
-        return Some(vendor_candidate);
-    }
-
-    let binary_name = if cfg!(windows) {
-        "ffmpeg.exe"
-    } else {
-        "ffmpeg"
-    };
-
-    find_in_path(binary_name)
+/// Locates the `ffprobe` binary through the shared 4-tier tool resolver
+/// (configured -> bundled -> managed -> PATH).
+pub fn find_ffprobe() -> Option<PathBuf> {
+    crate::tools::resolve_tool_path(crate::tools::ToolKind::Ffprobe)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1208,7 +1165,54 @@ where
 
 /// Deterministically discovers a JavaScript runtime (`deno` preferred, `node` fallback)
 /// for `yt-dlp` YouTube EJS extraction and checks whether it meets the recommended version.
+/// Uses the shared 4-tier tool resolver for Deno so managed/configured/bundled/PATH
+/// installations are all discovered consistently.
 pub fn detect_js_runtime() -> JsRuntimeStatus {
+    let prefer_node = std::env::var("NIGHTINGALE_JS_RUNTIME")
+        .ok()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .is_some_and(|v| v == "node");
+
+    if !prefer_node && let Some(resolved) = crate::tools::resolve_tool(crate::tools::ToolKind::Deno)
+    {
+        let raw_version = probe_js_runtime_version(JsRuntimeKind::Deno, &resolved.path);
+        let parsed_semver = raw_version.as_deref().and_then(parse_semver_triple);
+        let version = parsed_semver.map(|(maj, min, patch)| format!("{maj}.{min}.{patch}"));
+        let source = match resolved.source {
+            crate::tools::ToolSource::Configured => "configured",
+            crate::tools::ToolSource::Bundled => "bundled",
+            crate::tools::ToolSource::Managed => "managed",
+            crate::tools::ToolSource::Path => "path",
+        };
+        let (meets_recommended_version, warning) = match parsed_semver {
+            Some(ver) if ver >= DENO_MIN_RECOMMENDED => (true, None),
+            Some((maj, min, patch)) => (
+                false,
+                Some(format!(
+                    "Detected Deno {maj}.{min}.{patch} is older than the recommended 2.3.0+ for yt-dlp YouTube JS challenges. Upgrade Deno for full format support."
+                )),
+            ),
+            None => (
+                false,
+                Some(format!(
+                    "Detected Deno at {} but could not determine its version. YouTube extraction may be degraded if it is older than 2.3.0+.",
+                    resolved.path.display()
+                )),
+            ),
+        };
+        return JsRuntimeStatus {
+            available: true,
+            selected: Some(DetectedJsRuntime {
+                kind: JsRuntimeKind::Deno,
+                path: resolved.path.to_string_lossy().into_owned(),
+                source: source.to_string(),
+                version,
+                meets_recommended_version,
+            }),
+            warning,
+        };
+    }
+
     let env = JsRuntimeSearchEnv::from_system();
     resolve_js_runtime_with(&env, probe_js_runtime_version)
 }
@@ -1725,7 +1729,18 @@ impl YtDlpRunner for RealYtDlpRunner {
         parsed: &ParsedOnlineUrl,
         timeout: Duration,
     ) -> Result<(OnlineVideoMetadata, Vec<String>), OnlineImportError> {
-        let yt_dlp = find_yt_dlp().ok_or(OnlineImportError::ToolMissing { tool: "yt-dlp" })?;
+        let yt_dlp = crate::tools::ensure_tool(crate::tools::ToolKind::YtDlp, true)
+            .map(|r| r.path)
+            .map_err(|err| {
+                tracing::warn!("[online_import] yt-dlp bootstrap failed: {}", err.message);
+                OnlineImportError::ToolMissing { tool: "yt-dlp" }
+            })?;
+        if parsed.platform == OnlineVideoPlatform::YouTube
+            && !detect_js_runtime().available
+            && let Err(err) = crate::tools::ensure_tool(crate::tools::ToolKind::Deno, true)
+        {
+            tracing::warn!("[online_import] deno bootstrap failed: {}", err.message);
+        }
 
         let auth_args = crate::online_auth::resolve_yt_dlp_auth_args(parsed.platform)?;
         let mut cmd = silent_command(&yt_dlp);
@@ -1772,8 +1787,25 @@ impl YtDlpRunner for RealYtDlpRunner {
         max_filesize_mb: u64,
         timeout: Duration,
     ) -> Result<(PathBuf, Vec<String>), OnlineImportError> {
-        let yt_dlp = find_yt_dlp().ok_or(OnlineImportError::ToolMissing { tool: "yt-dlp" })?;
-        let ffmpeg = find_ffmpeg().ok_or(OnlineImportError::ToolMissing { tool: "ffmpeg" })?;
+        let yt_dlp = crate::tools::ensure_tool(crate::tools::ToolKind::YtDlp, true)
+            .map(|r| r.path)
+            .map_err(|err| {
+                tracing::warn!("[online_import] yt-dlp bootstrap failed: {}", err.message);
+                OnlineImportError::ToolMissing { tool: "yt-dlp" }
+            })?;
+        let ffmpeg = crate::tools::ensure_tool(crate::tools::ToolKind::Ffmpeg, true)
+            .map(|r| r.path)
+            .map_err(|err| {
+                tracing::warn!("[online_import] ffmpeg bootstrap failed: {}", err.message);
+                OnlineImportError::ToolMissing { tool: "ffmpeg" }
+            })?;
+        let ffmpeg_location = ffmpeg.parent().unwrap_or(&ffmpeg);
+        if parsed.platform == OnlineVideoPlatform::YouTube
+            && !detect_js_runtime().available
+            && let Err(err) = crate::tools::ensure_tool(crate::tools::ToolKind::Deno, true)
+        {
+            tracing::warn!("[online_import] deno bootstrap failed: {}", err.message);
+        }
 
         let output_template = dest_dir.join("media.%(ext)s");
         let max_filesize_arg = format!("{max_filesize_mb}M");
@@ -1786,7 +1818,7 @@ impl YtDlpRunner for RealYtDlpRunner {
         cmd.arg("--socket-timeout")
             .arg(YT_DLP_SOCKET_TIMEOUT_SECS)
             .arg("--ffmpeg-location")
-            .arg(&ffmpeg)
+            .arg(ffmpeg_location)
             .arg("-f")
             .arg("bv*[ext=mp4][vcodec^=avc1]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b")
             .arg("--merge-output-format")

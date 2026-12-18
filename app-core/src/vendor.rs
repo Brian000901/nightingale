@@ -57,10 +57,26 @@ pub fn clear_vendor_dir() -> Result<(), String> {
 }
 
 pub(crate) fn ffmpeg_path() -> PathBuf {
+    if let Some(resolved) = crate::tools::resolve_tool_path(crate::tools::ToolKind::Ffmpeg) {
+        return resolved;
+    }
     let name = if cfg!(windows) {
         "ffmpeg.exe"
     } else {
         "ffmpeg"
+    };
+
+    vendor_dir().join(name)
+}
+
+pub(crate) fn ffprobe_path() -> PathBuf {
+    if let Some(resolved) = crate::tools::resolve_tool_path(crate::tools::ToolKind::Ffprobe) {
+        return resolved;
+    }
+    let name = if cfg!(windows) {
+        "ffprobe.exe"
+    } else {
+        "ffprobe"
     };
 
     vendor_dir().join(name)
@@ -89,7 +105,7 @@ fn ready_marker() -> PathBuf {
 
 pub fn is_ready() -> bool {
     ready_marker().is_file()
-        && ffmpeg_path().is_file()
+        && crate::tools::resolve_tool_path(crate::tools::ToolKind::Ffmpeg).is_some()
         && python_path().is_file()
         && analyzer_dir().join("analyze.py").is_file()
 }
@@ -218,8 +234,26 @@ pub fn run_vendor_setup(
         clear_vendor_dir()?;
     }
 
-    emit(SetupStep::Ffmpeg, 24, "Downloading ffmpeg...".to_string());
+    emit(
+        SetupStep::Ffmpeg,
+        24,
+        "Downloading ffmpeg & ffprobe...".to_string(),
+    );
     step_download_ffmpeg()?;
+
+    // Proactively bootstrap yt-dlp and Deno during first-run setup without
+    // blocking analyzer installation if the user only needs local analysis.
+    for tool in [crate::tools::ToolKind::YtDlp, crate::tools::ToolKind::Deno] {
+        if crate::tools::resolve_tool(tool).is_none()
+            && let Err(err) = crate::tools::ensure_tool(tool, false)
+        {
+            tracing::warn!(
+                tool = tool.id(),
+                "[vendor] optional online tool bootstrap deferred: {}",
+                err.message
+            );
+        }
+    }
 
     emit(SetupStep::Uv, 34, "Downloading uv...".to_string());
     step_download_uv()?;
@@ -359,68 +393,12 @@ pub(crate) fn silent_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     cmd
 }
 
-// ─── Step 1: Download ffmpeg ─────────────────────────────────────────
-
-fn ffmpeg_download_url() -> Result<&'static str, String> {
-    match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("linux", "x86_64") => Ok(
-            "https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz",
-        ),
-        ("linux", "aarch64") => Ok(
-            "https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linuxarm64-gpl.tar.xz",
-        ),
-        ("macos", "aarch64") => Ok("https://evermeet.cx/ffmpeg/ffmpeg-9.1.zip"),
-        ("macos", "x86_64") => Ok("https://evermeet.cx/ffmpeg/ffmpeg-9.1.zip"),
-        ("windows", "x86_64") => Ok(
-            "https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
-        ),
-        ("windows", "aarch64") => Ok(
-            "https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-winarm64-gpl.zip",
-        ),
-        (os, arch) => Err(format!("Unsupported platform for ffmpeg: {os}-{arch}")),
-    }
-}
+// ─── Step 1: Download ffmpeg (delegated to shared tool manager) ─────
 
 pub fn step_download_ffmpeg() -> Result<(), String> {
-    let dest = ffmpeg_path();
-    if dest.is_file() {
-        return Ok(());
-    }
-
-    let url = ffmpeg_download_url()?;
-
-    let tmp_dir = vendor_dir().join("_tmp_ffmpeg");
-    let _ = std::fs::create_dir_all(&tmp_dir);
-
-    let ext = if url.ends_with(".tar.xz") {
-        "tar.xz"
-    } else {
-        "zip"
-    };
-    let archive = tmp_dir.join(format!("ffmpeg.{ext}"));
-
-    let result: Result<(), String> = (|| {
-        download_to_file(url, &archive)?;
-
-        extract_archive(&archive, &tmp_dir)?;
-
-        let binary_name = if cfg!(windows) {
-            "ffmpeg.exe"
-        } else {
-            "ffmpeg"
-        };
-        let found = find_file_in(&tmp_dir, binary_name)
-            .ok_or_else(|| format!("Could not find {binary_name} in downloaded archive"))?;
-
-        std::fs::copy(&found, &dest).map_err(|e| format!("Failed to copy ffmpeg: {e}"))?;
-        mark_executable(&dest)?;
-        Ok(())
-    })();
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
-    result?;
-
-    Ok(())
+    crate::tools::ensure_tool(crate::tools::ToolKind::Ffmpeg, true)
+        .map(|_| ())
+        .map_err(|e| e.message)
 }
 
 // ─── Step 2: Download uv ────────────────────────────────────────────

@@ -355,6 +355,7 @@ pub fn run() {
                 events: events.clone(),
             }));
             app.manage(commands.clone());
+            app_api::start_tool_bootstrap(commands.clone());
             app.manage(RemoteServer::new(commands, events));
             app.manage(WindowStates::default());
             app.handle()

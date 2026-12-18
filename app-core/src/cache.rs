@@ -250,6 +250,7 @@ impl CacheStats {
         let videos_bytes = dir_size(&videos_dir());
         let models_bytes = dir_size(&models_dir());
         let other_bytes = dir_size(&vendor_dir())
+            + dir_size(&tools_dir())
             + dir_size(&base.join("sounds"))
             + default_nightingale_dir()
                 .join("nightingale.log")
@@ -346,8 +347,18 @@ pub(crate) fn vendor_dir() -> PathBuf {
         .unwrap_or_else(|| nightingale_dir().join("vendor"))
 }
 
+pub fn tools_dir() -> PathBuf {
+    nightingale_dir().join("tools")
+}
+
 pub fn cache_roots() -> Vec<PathBuf> {
-    vec![songs_cache_dir(), videos_dir(), models_dir(), vendor_dir()]
+    vec![
+        songs_cache_dir(),
+        videos_dir(),
+        models_dir(),
+        vendor_dir(),
+        tools_dir(),
+    ]
 }
 
 pub(crate) fn dir_size(path: &Path) -> u64 {

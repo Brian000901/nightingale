@@ -11,6 +11,7 @@ import { MenuLayout } from '@/features/menu/menu';
 import { MenuFocusProvider } from '@/features/menu/providers/menu-focus-context';
 import { Playback } from '@/features/playback/playback';
 import { RemoteQueuePage } from '@/features/remote/remote-queue';
+import { ToolBootstrapIndicator } from '@/features/settings/components/tool-bootstrap-indicator';
 import { SettingsPage } from '@/features/settings/settings';
 import { useUpdate } from '@/features/updates/queries/use-update';
 import { syncLanguagePreference, useTranslation } from '@/i18n';
@@ -52,6 +53,7 @@ const InnerWrapper = () => (
         </TauriAppShell>
       </BrowserRouter>
     </MenuFocusProvider>
+    <ToolBootstrapIndicator />
     <Toaster />
     {UPDATES_SUPPORTED && <UpdateAutoCheck />}
   </>

@@ -3,6 +3,7 @@ import {
   AlertCircleIcon,
   AlertTriangleIcon,
   CheckCircle2Icon,
+  DownloadIcon,
   FileUpIcon,
   GlobeIcon,
   InfoIcon,
@@ -30,6 +31,11 @@ import {
   uploadCookiesFile,
   type ParsedOnlineImportError,
 } from '@/bridge/online-auth';
+import {
+  cancelToolOperation,
+  ensureToolReady,
+  subscribeToolProgress,
+} from '@/bridge/tools';
 import { formatDate, t, useTranslation } from '@/i18n';
 import { Alert, AlertDescription, AlertTitle } from '@/shared/components/ui/alert';
 import { Badge } from '@/shared/components/ui/badge';
@@ -44,7 +50,7 @@ import {
 import { Separator } from '@/shared/components/ui/separator';
 import { Spinner } from '@/shared/components/ui/spinner';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/shared/components/ui/tabs';
-import { ONLINE_AUTH_BROWSERS, ONLINE_AUTH_OVERVIEW } from '@/shared/query-keys';
+import { ONLINE_AUTH_BROWSERS, ONLINE_AUTH_OVERVIEW, TOOLS_OVERVIEW } from '@/shared/query-keys';
 import { cn } from '@/shared/utils/cn';
 import type { BilibiliQrPollStatus } from '@/types/BilibiliQrPollStatus';
 import type { BilibiliQrStart } from '@/types/BilibiliQrStart';
@@ -56,6 +62,7 @@ import type { OnlineAuthStatus } from '@/types/OnlineAuthStatus';
 import type { OnlineAuthTestResult } from '@/types/OnlineAuthTestResult';
 import type { OnlineVideoPlatform } from '@/types/OnlineVideoPlatform';
 import type { PlatformAuthRecord } from '@/types/PlatformAuthRecord';
+import type { ToolProgressEvent } from '@/types/ToolProgressEvent';
 
 const QR_POLL_INTERVAL_MS = 2000;
 
@@ -193,8 +200,14 @@ function formatJsRuntimeName(kind: JsRuntimeKind): string {
 
 function formatJsRuntimeSource(source: string): string {
   switch (source) {
+    case 'configured': {
+      return t('onlineAuth.jsRuntime.sourceConfigured');
+    }
     case 'bundled': {
       return t('onlineAuth.jsRuntime.sourceBundled');
+    }
+    case 'managed': {
+      return t('onlineAuth.jsRuntime.sourceManaged');
     }
     case 'vendor': {
       return t('onlineAuth.jsRuntime.sourceVendor');
@@ -243,6 +256,52 @@ function TestWarningsAlert({ warnings }: { warnings: string[] }) {
 }
 
 function YoutubeJsRuntimeMissingCard() {
+  const queryClient = useQueryClient();
+  const [downloading, setDownloading] = useState(false);
+  const [progress, setProgress] = useState<ToolProgressEvent | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const unsubPromise = subscribeToolProgress((event) => {
+      if (!active || event.tool !== 'deno') {
+        return;
+      }
+      setProgress(event);
+      if (event.state === 'ready') {
+        setDownloading(false);
+        setDownloadError(null);
+        void queryClient.invalidateQueries({ queryKey: ONLINE_AUTH_OVERVIEW });
+        void queryClient.invalidateQueries({ queryKey: TOOLS_OVERVIEW });
+      } else if (event.state === 'failed' || event.state === 'cancelled') {
+        setDownloading(false);
+        if (event.error?.message) {
+          setDownloadError(event.error.message);
+        }
+      }
+    });
+    return () => {
+      active = false;
+      void unsubPromise.then((unsub) => unsub());
+    };
+  }, [queryClient]);
+
+  const handleDownloadDeno = () => {
+    setDownloading(true);
+    setDownloadError(null);
+    void ensureToolReady('deno')
+      .then(() => {
+        void queryClient.invalidateQueries({ queryKey: ONLINE_AUTH_OVERVIEW });
+        void queryClient.invalidateQueries({ queryKey: TOOLS_OVERVIEW });
+      })
+      .catch((error: unknown) => {
+        setDownloadError(error instanceof Error ? error.message : String(error));
+      })
+      .finally(() => {
+        setDownloading(false);
+      });
+  };
+
   return (
     <div className="flex flex-col gap-2 rounded-lg border bg-muted/20 p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -250,14 +309,41 @@ function YoutubeJsRuntimeMissingCard() {
           <TerminalIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
           <span>{t('onlineAuth.jsRuntime.title')}</span>
         </div>
-        <Badge
-          variant="outline"
-          className="border-amber-500/30 bg-amber-500/15 text-amber-700 dark:text-amber-300"
-        >
-          <AlertTriangleIcon aria-hidden="true" />
-          {t('onlineAuth.jsRuntime.statusMissing')}
-        </Badge>
+        <div className="flex items-center gap-2">
+          <Badge
+            variant="outline"
+            className="border-amber-500/30 bg-amber-500/15 text-amber-700 dark:text-amber-300"
+          >
+            <AlertTriangleIcon aria-hidden="true" />
+            {t('onlineAuth.jsRuntime.statusMissing')}
+          </Badge>
+          {downloading ? (
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() => void cancelToolOperation('deno')}
+            >
+              <XIcon className="size-3" aria-hidden="true" />
+              {t('common.actions.cancel')}
+            </Button>
+          ) : (
+            <Button size="xs" variant="secondary" onClick={handleDownloadDeno}>
+              <DownloadIcon className="size-3" aria-hidden="true" />
+              {t('onlineAuth.jsRuntime.downloadDeno')}
+            </Button>
+          )}
+        </div>
       </div>
+
+      {downloading && progress !== null ? (
+        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+          <Spinner className="size-3.5" />
+          <span>
+            {progress.message ?? t(`tools.state.${progress.state}`)}
+            {progress.percent !== null ? ` (${Math.round(progress.percent)}%)` : ''}
+          </span>
+        </div>
+      ) : null}
 
       <Alert className="border-amber-500/30 bg-amber-500/10 py-2 text-amber-800 dark:text-amber-200">
         <AlertTriangleIcon
@@ -266,7 +352,7 @@ function YoutubeJsRuntimeMissingCard() {
         />
         <AlertTitle>{t('onlineAuth.jsRuntime.missingTitle')}</AlertTitle>
         <AlertDescription className="text-amber-800/90 dark:text-amber-200/90">
-          {t('onlineAuth.jsRuntime.missingDescription')}
+          {downloadError ?? t('onlineAuth.jsRuntime.missingDescription')}
         </AlertDescription>
       </Alert>
     </div>

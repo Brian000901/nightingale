@@ -23,6 +23,7 @@ mod secret;
 mod song;
 mod song_export;
 mod source;
+pub mod tools;
 mod usdx;
 mod vendor;
 mod vendor_scripts;
@@ -41,7 +42,7 @@ pub use backgrounds::{
 pub use cache::{
     CacheDir, CachePaths, CacheStats, cache_roots, change_app_data_path, clear_models,
     clear_videos, default_nightingale_dir, nightingale_dir, normalized_target_path, same_path,
-    set_default_data_path,
+    set_default_data_path, tools_dir,
 };
 pub use config::{AppConfig, LibrarySource, LibrarySourceEntry, WindowState};
 pub use library_db::{init_library, library_db_path};
@@ -100,6 +101,12 @@ pub use source::{
         begin_pin as plex_begin_pin, manual_login as plex_manual_login, ping as plex_ping,
         ping_current as plex_ping_current, poll_pin as plex_poll_pin,
     },
+};
+pub use tools::{
+    ToolError, ToolErrorKind, ToolKind, ToolPathOverrides, ToolProgressEvent, ToolSource,
+    ToolState, ToolStatusInfo, ToolsOverview, cancel_tool_download, check_tool_updates,
+    ensure_tool, get_tool_status, get_tools_overview, redownload_tool, register_progress_listener,
+    resolve_tool, resolve_tool_path, run_background_bootstrap, set_tool_override_path, update_tool,
 };
 pub use vendor::{
     SetupFolders, SetupProgress, SetupStep, clear_vendor_dir, is_ready, mark_ready,
@@ -427,8 +434,14 @@ pub fn import_sanitized_remote_background(
     display_name: &str,
     scope: &UploadScope,
 ) -> Result<RemoteBackgroundUploadResult, String> {
-    let ffmpeg = online_import::find_ffmpeg()
-        .ok_or_else(|| "ffmpeg is required to validate and sanitize uploaded images".to_string())?;
+    let ffmpeg = ensure_tool(ToolKind::Ffmpeg, true)
+        .map(|r| r.path)
+        .map_err(|e| {
+            format!(
+                "ffmpeg is required to validate and sanitize uploaded images: {}",
+                e.message
+            )
+        })?;
     let sanitized = remote_bg_upload::sanitize_and_reencode_image(
         temp_path,
         &backgrounds::backgrounds_dir(),

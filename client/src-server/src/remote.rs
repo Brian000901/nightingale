@@ -185,4 +185,22 @@ mod tests {
         http_xfp.insert("x-forwarded-proto", HeaderValue::from_static("http"));
         assert!(!is_secure_request(&http_xfp));
     }
+
+    #[test]
+    fn remote_allowlist_never_exposes_tool_management_or_path_override_commands() {
+        for forbidden in [
+            "load_tools_overview",
+            "ensure_tool_ready",
+            "redownload_tool",
+            "check_tool_updates",
+            "update_tool",
+            "cancel_tool_operation",
+            "set_tool_path_override",
+        ] {
+            assert!(
+                !REMOTE_COMMANDS.contains(&forbidden),
+                "remote command allowlist must not include host-only tool command: {forbidden}"
+            );
+        }
+    }
 }

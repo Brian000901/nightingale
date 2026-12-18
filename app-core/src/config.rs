@@ -301,6 +301,8 @@ pub struct AppConfig {
     pub language_overrides: Option<HashMap<String, String>>,
     #[serde(default)]
     pub analyzer_setup_version: Option<u32>,
+    #[serde(default)]
+    pub tool_paths: Option<crate::tools::ToolPathOverrides>,
 }
 
 fn default_data_path_option() -> Option<PathBuf> {
@@ -373,6 +375,7 @@ impl Default for AppConfig {
             language: None,
             language_overrides: None,
             analyzer_setup_version: None,
+            tool_paths: None,
         }
     }
 }

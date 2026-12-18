@@ -34,6 +34,13 @@ pub trait CommandRuntime: Send + Sync + 'static {
     fn supports_local_browser_cookies(&self) -> bool {
         false
     }
+
+    /// Whether clients are allowed to set local filesystem override paths for
+    /// managed tools. Enabled on desktop (Tauri) and disabled on web/LAN servers
+    /// so remote clients cannot supply arbitrary host paths.
+    fn allows_tool_path_override(&self) -> bool {
+        true
+    }
 }
 
 #[derive(Clone)]
@@ -45,6 +52,30 @@ pub struct CommandState {
     playback_progress: Arc<Mutex<PlaybackProgress>>,
     playback_options: Arc<Mutex<PlaybackOptions>>,
     remote_microphones: Arc<Mutex<Vec<RemoteMicrophone>>>,
+}
+
+/// Bridges tool manager progress events into `state` (Tauri IPC or server WS)
+/// and launches the non-blocking background tool bootstrap + daily update check.
+pub fn start_tool_bootstrap(state: CommandState) {
+    let runtime = state.runtime.clone();
+    app_core::register_progress_listener(move |event| {
+        if let Ok(val) = serde_json::to_value(&event) {
+            runtime.emit("tool-progress", val);
+        }
+        if matches!(
+            event.state,
+            app_core::ToolState::Ready
+                | app_core::ToolState::Failed
+                | app_core::ToolState::Cancelled
+        ) && let Ok(overview) = serde_json::to_value(app_core::get_tools_overview())
+        {
+            runtime.emit("tools-status-changed", overview);
+        }
+    });
+
+    std::thread::spawn(move || {
+        app_core::run_background_bootstrap();
+    });
 }
 
 impl CommandState {
@@ -925,9 +956,114 @@ pub async fn dispatch(state: CommandState, name: &str, payload: Value) -> CmdRes
         }
         "fetch_pixabay_videos" => fetch_pixabay_videos_cmd(events, payload),
 
-        // ── Vendor ───────────────────────────────────────────────────────
+        // ── Vendor & Managed Tools ───────────────────────────────────────
         "is_ready" => Ok(Value::Bool(app_core::is_ready())),
         "trigger_setup" => vendor::trigger_setup(events, payload),
+        "get_tools_status" => {
+            let overview = tokio::task::spawn_blocking(app_core::get_tools_overview)
+                .await
+                .map_err(blocking_task_err)?;
+            Ok(serde_json::to_value(overview).map_err(serde_err)?)
+        }
+        "ensure_tool" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Args {
+                tool: app_core::ToolKind,
+                #[serde(default = "default_true")]
+                blocking: bool,
+            }
+            let args: Args = deserialize(payload)?;
+            let events_after = events.clone();
+            let status = tokio::task::spawn_blocking(move || {
+                app_core::ensure_tool(args.tool, args.blocking)?;
+                Ok::<app_core::ToolStatusInfo, app_core::ToolError>(app_core::get_tool_status(
+                    args.tool,
+                ))
+            })
+            .await
+            .map_err(blocking_task_err)?
+            .map_err(|err| ApiError::internal(err.message))?;
+            events_after.emit("tools-status-changed", &app_core::get_tools_overview());
+            Ok(serde_json::to_value(status).map_err(serde_err)?)
+        }
+        "cancel_tool_download" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Args {
+                tool: app_core::ToolKind,
+            }
+            let args: Args = deserialize(payload)?;
+            let cancelled = app_core::cancel_tool_download(args.tool);
+            Ok(json!({ "cancelled": cancelled }))
+        }
+        "check_tool_updates" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Args {
+                #[serde(default)]
+                force: bool,
+            }
+            let args: Args = if payload.is_null() {
+                Args { force: true }
+            } else {
+                deserialize(payload)?
+            };
+            let overview =
+                tokio::task::spawn_blocking(move || app_core::check_tool_updates(args.force))
+                    .await
+                    .map_err(blocking_task_err)?
+                    .map_err(ApiError::internal)?;
+            events.emit("tools-status-changed", &overview);
+            Ok(serde_json::to_value(overview).map_err(serde_err)?)
+        }
+        "update_tool" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Args {
+                tool: app_core::ToolKind,
+            }
+            let args: Args = deserialize(payload)?;
+            let status = tokio::task::spawn_blocking(move || app_core::update_tool(args.tool))
+                .await
+                .map_err(blocking_task_err)?
+                .map_err(|err| ApiError::internal(err.message))?;
+            events.emit("tools-status-changed", &app_core::get_tools_overview());
+            Ok(serde_json::to_value(status).map_err(serde_err)?)
+        }
+        "redownload_tool" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Args {
+                tool: app_core::ToolKind,
+            }
+            let args: Args = deserialize(payload)?;
+            let status = tokio::task::spawn_blocking(move || app_core::redownload_tool(args.tool))
+                .await
+                .map_err(blocking_task_err)?
+                .map_err(|err| ApiError::internal(err.message))?;
+            events.emit("tools-status-changed", &app_core::get_tools_overview());
+            Ok(serde_json::to_value(status).map_err(serde_err)?)
+        }
+        "set_tool_override_path" => {
+            if !state.runtime.allows_tool_path_override() {
+                return Err(ApiError::bad_request(
+                    "Tool path overrides cannot be changed from remote web clients",
+                ));
+            }
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Args {
+                tool: app_core::ToolKind,
+                #[serde(default)]
+                path: Option<String>,
+            }
+            let args: Args = deserialize(payload)?;
+            let status = app_core::set_tool_override_path(args.tool, args.path.as_deref())
+                .map_err(ApiError::bad_request)?;
+            events.emit("tools-status-changed", &app_core::get_tools_overview());
+            Ok(serde_json::to_value(status).map_err(serde_err)?)
+        }
 
         _ => Err(CommandError {
             status: 404,

@@ -74,7 +74,7 @@ impl AnalysisQueue {
         let _ = library_db::analysis_queue_clear();
     }
 }
-use crate::vendor::{analyzer_dir, ffmpeg_path, python_path, silent_command};
+use crate::vendor::{analyzer_dir, ffmpeg_path, ffprobe_path, python_path, silent_command};
 
 // ─── Server process ──────────────────────────────────────────────────
 
@@ -220,7 +220,11 @@ fn spawn_server() -> Result<ServerProcess, NightingaleError> {
     let python = python_path();
     let script = analyzer_dir().join("server.py");
     let models = models_dir();
-    let ffmpeg = ffmpeg_path();
+    let ffmpeg = crate::tools::ensure_tool(crate::tools::ToolKind::Ffmpeg, true)
+        .map(|r| r.path)
+        .unwrap_or_else(|_| ffmpeg_path());
+    let ffprobe = crate::tools::resolve_tool_path(crate::tools::ToolKind::Ffprobe)
+        .unwrap_or_else(ffprobe_path);
     let ffmpeg_dir = ffmpeg.parent().unwrap_or(Path::new("."));
     let path_env = if let Some(existing) = std::env::var_os("PATH") {
         let mut paths = std::env::split_paths(&existing).collect::<Vec<_>>();
@@ -235,6 +239,7 @@ fn spawn_server() -> Result<ServerProcess, NightingaleError> {
         .env("TORCH_HOME", models.join("torch"))
         .env("HF_HOME", models.join("huggingface"))
         .env("FFMPEG_PATH", &ffmpeg)
+        .env("FFPROBE_PATH", &ffprobe)
         .env("PYTHONIOENCODING", "utf-8")
         .env("PYTHONWARNINGS", "ignore")
         .env("PYTORCH_ENABLE_MPS_FALLBACK", "1")
