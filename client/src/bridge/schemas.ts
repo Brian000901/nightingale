@@ -153,6 +153,7 @@ export const appConfigSchema: z.ZodType<AppConfig> = z.object({
   last_theme: nullableNumber,
   custom_backgrounds: z.array(customBackgroundSchema),
   last_background: backgroundSelectionSchema.nullable(),
+  background_fit: z.enum(['contain', 'cover', 'fill']).nullable(),
   guide_volume: nullableNumber,
   master_volume: nullableNumber,
   fullscreen: nullableBoolean,

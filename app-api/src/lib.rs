@@ -1211,7 +1211,12 @@ struct SaveConfigArgs {
 
 fn save_config_cmd(events: EventEmitter, payload: Value) -> CmdResult {
     let SaveConfigArgs { mut config } = deserialize(payload)?;
+    let _guard = remote_admin::SETTINGS_LOCK.lock()
+        .map_err(|_| ApiError::internal("Settings unavailable"))?;
     let current = AppConfig::load();
+    // The shared fit selector uses a focused settings patch. Stale full-config
+    // saves from another playback surface must not revert that change.
+    config.background_fit = current.background_fit;
     let was_auto_analyze = current.auto_analyze();
     // Tool executables are configured only through the dedicated host-only command.
     config.tool_paths = current.tool_paths.clone();

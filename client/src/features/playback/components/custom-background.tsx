@@ -5,6 +5,7 @@ import type { MicReactiveRef } from '@/features/microphone/hooks/use-mic-reactiv
 import { useBackgroundLifecycle } from '@/features/playback/components/background-lifecycle-context';
 import { customFragmentShader, validateCustomShader } from '@/features/playback/lib/custom-shader';
 import { t } from '@/i18n';
+import type { BackgroundFit } from '@/types/BackgroundFit';
 import type { CustomBackground as CustomBackgroundDefinition } from '@/types/CustomBackground';
 
 import { ShaderVisualizer } from './shader-visualizer';
@@ -28,7 +29,7 @@ function useReducedMotion(): boolean {
   return reduced;
 }
 
-function CustomVideo({ src, name, playing }: { src: string; name: string; playing: boolean }) {
+function CustomVideo({ src, name, playing, fit }: { src: string; name: string; playing: boolean; fit: BackgroundFit }) {
   const ref = useRef<HTMLVideoElement>(null);
   const { ready, failed } = useBackgroundLifecycle();
   const fail = useCallback(() => failed(`${name} could not be loaded`), [failed, name]);
@@ -50,6 +51,7 @@ function CustomVideo({ src, name, playing }: { src: string; name: string; playin
       ref={ref}
       aria-hidden="true"
       className={SURFACE_CLASS}
+      style={{ objectFit: fit }}
       src={src}
       preload="auto"
       loop
@@ -62,12 +64,14 @@ function CustomVideo({ src, name, playing }: { src: string; name: string; playin
 }
 
 type CustomBackgroundProps = {
+  fit: BackgroundFit;
   background: CustomBackgroundDefinition;
   isPlaying: boolean;
   reactiveRef?: MicReactiveRef;
 };
 
 type BackgroundSurfaceProps = {
+  fit: BackgroundFit;
   background: CustomBackgroundDefinition;
   isPlaying: boolean;
   reactiveRef?: MicReactiveRef;
@@ -107,6 +111,7 @@ function BackgroundSurface({
   reducedMotion,
   shader,
   assetUrl,
+  fit,
 }: BackgroundSurfaceProps) {
   const { ready, failed } = useBackgroundLifecycle();
   const mediaError = useCallback(
@@ -138,6 +143,7 @@ function BackgroundSurface({
         aria-hidden="true"
         alt=""
         className={SURFACE_CLASS}
+        style={{ objectFit: fit }}
         src={assetUrl}
         draggable={false}
         onLoad={imageLoaded}
@@ -146,11 +152,11 @@ function BackgroundSurface({
     );
   }
   return (
-    <CustomVideo src={assetUrl} name={background.name} playing={isPlaying && !reducedMotion} />
+    <CustomVideo src={assetUrl} name={background.name} playing={isPlaying && !reducedMotion} fit={fit} />
   );
 }
 
-export function CustomBackground({ background, isPlaying, reactiveRef }: CustomBackgroundProps) {
+export function CustomBackground({ background, isPlaying, reactiveRef, fit }: CustomBackgroundProps) {
   const [assetUrl, setAssetUrl] = useState<string | null>(null);
   const [shader, setShader] = useState<string | null>(null);
   const reducedMotion = useReducedMotion();
@@ -190,6 +196,7 @@ export function CustomBackground({ background, isPlaying, reactiveRef }: CustomB
 
   return (
     <BackgroundSurface
+      fit={fit}
       background={background}
       isPlaying={isPlaying}
       reactiveRef={reactiveRef}

@@ -4,13 +4,15 @@ import { useBackgroundLifecycle } from '@/features/playback/components/backgroun
 import { usePixabaySlots } from '@/features/playback/hooks/use-pixabay-slots';
 import type { VideoFlavor } from '@/features/playback/lib/video-flavor';
 import { VIDEO_CLASS_NAME } from '@/features/playback/lib/video-styles';
+import type { BackgroundFit } from '@/types/BackgroundFit';
 
 type PixabayVideoProps = {
   flavor: VideoFlavor;
+  fit: BackgroundFit;
   isPlaying: boolean;
 };
 
-export const PixabayVideo = ({ flavor, isPlaying }: PixabayVideoProps) => {
+export const PixabayVideo = ({ flavor, isPlaying, fit }: PixabayVideoProps) => {
   const { ready } = useBackgroundLifecycle();
   const { slots, onActiveEnded } = usePixabaySlots(flavor, isPlaying);
   const activeSlot = slots.find((slot) => slot.isActive);
@@ -36,7 +38,7 @@ export const PixabayVideo = ({ flavor, isPlaying }: PixabayVideoProps) => {
           key={slot.id}
           ref={slot.ref}
           className={VIDEO_CLASS_NAME}
-          style={{ visibility: slot.isActive ? 'visible' : 'hidden' }}
+          style={{ objectFit: fit, visibility: slot.isActive ? 'visible' : 'hidden' }}
           src={slot.src || undefined}
           preload="auto"
           muted

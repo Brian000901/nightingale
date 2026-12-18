@@ -9,9 +9,11 @@ import {
   usePlaybackTransportActions,
   usePlaybackTransportState,
 } from '@/features/playback/providers/playback-transport-context';
+import type { BackgroundFit } from '@/types/BackgroundFit';
 
 type SourceVideoProps = {
   isActive: boolean;
+  fit: BackgroundFit;
 };
 
 const playableSource = (path: string | undefined, src: string | null): src is string =>
@@ -38,7 +40,7 @@ function useMediaUrl(filePath: string): string | null {
   return media?.filePath === filePath ? media.src : null;
 }
 
-export const SourceVideo = ({ isActive }: SourceVideoProps) => {
+export const SourceVideo = ({ isActive, fit }: SourceVideoProps) => {
   const { sourceVideoPath, sourceVideoTempoRatio } = usePlaybackThemeState();
   const { isReady, isPlaying } = usePlaybackTransportState();
   const { subscribe, getCurrentTime } = usePlaybackTransportActions();
@@ -72,7 +74,7 @@ export const SourceVideo = ({ isActive }: SourceVideoProps) => {
     <video
       ref={videoRef}
       className={VIDEO_CLASS_NAME}
-      style={{ visibility: ready && isActive ? 'visible' : 'hidden' }}
+      style={{ objectFit: fit, visibility: ready && isActive ? 'visible' : 'hidden' }}
       src={src}
       muted
       playsInline

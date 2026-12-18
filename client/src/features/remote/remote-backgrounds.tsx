@@ -5,6 +5,7 @@ import { toast } from 'sonner';
 import { z } from 'zod';
 
 import { invoke } from '@/bridge/runtime';
+import { BackgroundFitSelect } from '@/features/playback/components/background-fit-select';
 import { BUILT_IN_BACKGROUND_OPTIONS, selectionKey } from '@/features/playback/components/theme';
 import { t, translateText } from '@/i18n';
 import { Button } from '@/shared/components/ui/button';
@@ -92,6 +93,7 @@ export function RemoteBackgrounds() {
             <DialogTitle>{t('remote.background.title')}</DialogTitle>
             <DialogDescription>{t('remote.background.description')}</DialogDescription>
           </DialogHeader>
+          <BackgroundFitSelect />
           <input
             ref={fileRef}
             type="file"

@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Mutex;
 
-static SETTINGS_LOCK: Mutex<()> = Mutex::new(());
+pub(super) static SETTINGS_LOCK: Mutex<()> = Mutex::new(());
 
 pub(super) fn settings(config: &AppConfig) -> Value {
     json!({
@@ -23,6 +23,7 @@ pub(super) fn settings(config: &AppConfig) -> Value {
         "vocal_detection_threshold_pct": config.vocal_detection_threshold_pct(),
         "auto_analyze": config.auto_analyze(),
         "auto_continue_queue": config.auto_continue_queue.unwrap_or(true),
+        "background_fit": config.background_fit.unwrap_or_default(),
         "lyrics_vertical_position": config.lyrics_vertical_position.as_deref().unwrap_or("bottom"),
         "lyrics_horizontal_position": config.lyrics_horizontal_position.as_deref().unwrap_or("center"),
         "lyrics_romanization_mode": config.lyrics_romanization_mode.as_deref().unwrap_or("enabled"),
@@ -41,6 +42,7 @@ fn valid(key: &str, value: &Value) -> bool {
         "asr_engine" => choice(value, &["whisper", "parakeet"]),
         "align_backend" => choice(value, &["whisperx", "ctc", "qwen", "wav2vec2_bert_2pass"]),
         "whisper_model" => choice(value, &["large-v3", "large-v3-turbo", "medium", "small", "base", "tiny"]),
+        "background_fit" => choice(value, &["contain", "cover", "fill"]),
         "lyrics_vertical_position" => choice(value, &["bottom", "center", "top"]),
         "lyrics_horizontal_position" => choice(value, &["left", "center", "right"]),
         "lyrics_romanization_mode" => choice(value, &["enabled", "disabled"]),
@@ -88,6 +90,16 @@ mod tests {
         assert!(valid("master_volume", &json!(0.5)));
         assert!(valid("whisper_model", &json!("small")));
         assert!(valid("auto_analyze", &json!(true)));
+        for fit in ["contain", "cover", "fill"] {
+            assert!(valid("background_fit", &json!(fit)));
+            let mut config = serde_json::to_value(AppConfig::default()).unwrap();
+            config["background_fit"] = json!(fit);
+            let config: AppConfig = serde_json::from_value(config).unwrap();
+            assert_eq!(settings(&config)["background_fit"], json!(fit));
+        }
+        assert_eq!(settings(&AppConfig::default())["background_fit"], json!("cover"));
+        assert!(!valid("background_fit", &json!("none")));
+        assert!(!valid("background_fit", &json!(null)));
         for key in ["data_path", "cache_paths", "library_sources", "tool_paths", "desktop_window", "admin_password"] {
             assert!(!valid(key, &json!("anything")));
         }

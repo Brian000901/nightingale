@@ -230,6 +230,16 @@ impl LibrarySource {
 
 pub(crate) const ANALYZER_SETUP_REFRESH_VERSION: u32 = 1;
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum BackgroundFit {
+    Contain,
+    #[default]
+    Cover,
+    Fill,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct AppConfig {
@@ -248,6 +258,7 @@ pub struct AppConfig {
     #[serde(default)]
     pub custom_backgrounds: Vec<CustomBackground>,
     pub last_background: Option<BackgroundSelection>,
+    pub background_fit: Option<BackgroundFit>,
     pub guide_volume: Option<f64>,
     pub master_volume: Option<f64>,
     pub fullscreen: Option<bool>,
@@ -339,6 +350,7 @@ impl Default for AppConfig {
             last_theme: None,
             custom_backgrounds: Vec::new(),
             last_background: None,
+            background_fit: None,
             guide_volume: None,
             master_volume: None,
             fullscreen: None,

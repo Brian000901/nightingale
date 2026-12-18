@@ -1,11 +1,13 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
+import { useBackgroundFit } from '@/features/playback/hooks/use-background-fit';
 import { usePlaybackMicActions } from '@/features/playback/providers/playback-mic-context';
 import { usePlaybackStartupActions } from '@/features/playback/providers/playback-startup-context';
 import { usePlaybackThemeState } from '@/features/playback/providers/playback-theme-context';
 import { usePlaybackTransportState } from '@/features/playback/providers/playback-transport-context';
 import { t, useTranslation } from '@/i18n';
+import type { BackgroundFit } from '@/types/BackgroundFit';
 
 import { BackgroundLifecycleContext, useBackgroundLifecycle } from './background-lifecycle-context';
 import { CustomBackground } from './custom-background';
@@ -47,7 +49,7 @@ function ShaderBranch({
   );
 }
 
-function CustomBranch({ isPlaying }: { isPlaying: boolean }) {
+function CustomBranch({ isPlaying, fit }: { isPlaying: boolean; fit: BackgroundFit }) {
   const { theme } = usePlaybackThemeState();
   const { reactiveRef } = usePlaybackMicActions();
   if (theme.kind !== 'custom') {
@@ -57,6 +59,7 @@ function CustomBranch({ isPlaying }: { isPlaying: boolean }) {
     <CustomBackground
       key={theme.background.id}
       background={theme.background}
+      fit={fit}
       isPlaying={isPlaying}
       reactiveRef={reactiveRef}
     />
@@ -78,6 +81,7 @@ function FallbackBackground({ isPlaying }: { isPlaying: boolean }) {
 }
 
 function ActiveBackground() {
+  const { fit } = useBackgroundFit();
   const { isPlaying } = usePlaybackTransportState();
   const { theme, videoFlavor, sourceVideoPath } = usePlaybackThemeState();
   const { markBackgroundReady } = usePlaybackStartupActions();
@@ -120,21 +124,21 @@ function ActiveBackground() {
 
   return (
     <BackgroundLifecycleContext.Provider value={lifecycle}>
-      <div className="fixed inset-0">
+      <div className="fixed inset-0 bg-black">
         {fallback ? (
           <FallbackBackground isPlaying={isPlaying} />
         ) : (
           <>
             {typeof sourceVideoPath === 'string' && sourceVideoPath !== '' && (
-              <SourceVideo isActive={theme.kind === 'source'} />
+              <SourceVideo isActive={theme.kind === 'source'} fit={fit} />
             )}
             {theme.kind === 'shader' && (
               <ShaderBranch id={theme.id} shaderIndex={theme.shaderIndex} isPlaying={isPlaying} />
             )}
             {theme.kind === 'pixabay' && (
-              <PixabayVideo flavor={videoFlavor} isPlaying={isPlaying} />
+              <PixabayVideo flavor={videoFlavor} isPlaying={isPlaying} fit={fit} />
             )}
-            {theme.kind === 'custom' && <CustomBranch isPlaying={isPlaying} />}
+            {theme.kind === 'custom' && <CustomBranch isPlaying={isPlaying} fit={fit} />}
           </>
         )}
       </div>

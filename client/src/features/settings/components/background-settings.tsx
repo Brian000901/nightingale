@@ -1,5 +1,6 @@
 import { useState } from 'react';
 
+import { BackgroundFitSelect } from '@/features/playback/components/background-fit-select';
 import { t } from '@/i18n';
 import { Button } from '@/shared/components/ui/button';
 import { Field, FieldDescription } from '@/shared/components/ui/field';
@@ -60,6 +61,8 @@ export function BackgroundSettings({
           </Button>
         </div>
       </Field>
+
+      <BackgroundFitSelect />
 
       <BackgroundManagerDialog open={open} config={config} onOpenChange={updateOpen} />
     </>
