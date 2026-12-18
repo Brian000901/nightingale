@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { toast } from 'sonner';
 
 import {
@@ -27,6 +27,7 @@ export function usePlaybackQueueQuery(remote = false) {
     queryKey: PLAYBACK_QUEUE,
     queryFn: loadPlaybackQueue,
     refetchInterval: remote ? 5000 : false,
+    refetchIntervalInBackground: remote,
   });
 
   useEffect(() => {
@@ -155,6 +156,7 @@ type StartResult = {
 export function useStartNextPlaybackQueueSong(entries: PlaybackQueueEntry[]) {
   const queryClient = useQueryClient();
   const { launch, reserveTarget } = usePlaybackLauncher();
+  const startingRef = useRef(false);
   const { mutate, isLoading } = useMutation({
     mutationFn: async ({ entry, target, players }: StartInput): Promise<StartResult> => {
       const lease = await reservePlaybackSong(entry.song);
@@ -171,9 +173,9 @@ export function useStartNextPlaybackQueueSong(entries: PlaybackQueueEntry[]) {
         throw error;
       }
     },
-    onSuccess: ({ id, song, instrumental, entries: nextEntries, target, players }) => {
+    onSuccess: async ({ id, song, instrumental, entries: nextEntries, target, players }) => {
       queryClient.setQueryData(PLAYBACK_QUEUE, nextEntries);
-      void launch(
+      await launch(
         {
           song,
           queuePlayback: true,
@@ -190,17 +192,19 @@ export function useStartNextPlaybackQueueSong(entries: PlaybackQueueEntry[]) {
         t('playbackQueue.usePlaybackQueue.couldNotStartQueuedSong', { value1: error.message }),
       );
     },
+    onSettled: () => { startingRef.current = false; },
   });
 
   const playNext = useCallback(
     (players: PlaybackPlayer[] = []) => {
-      if (entries.length === 0 || isLoading) {
+      if (entries.length === 0 || isLoading || startingRef.current) {
         return;
       }
       const target = reserveTarget();
       if (target === undefined) {
         return;
       }
+      startingRef.current = true;
       mutate({ entry: entries[0], target, players });
     },
     [entries, isLoading, mutate, reserveTarget],

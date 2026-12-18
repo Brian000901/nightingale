@@ -1,9 +1,10 @@
 import { useCallback } from 'react';
-import { useNavigate } from 'react-router';
+import { useLocation, useNavigate } from 'react-router';
 import { toast } from 'sonner';
 
 import {
   reservePlaybackTarget,
+  isSessionPlayback,
   reservePlaybackSong,
   releasePlaybackSong,
   savePlaybackSession,
@@ -17,7 +18,10 @@ import { useConfig } from '@/shared/config/use-config';
 export function usePlaybackLauncher() {
   const navigate = useNavigate();
   const { data: config } = useConfig();
-  const sessionMode = config?.playback_mode === 'session';
+  const { pathname } = useLocation();
+  const sessionMode = pathname.replace(/\/+$/, '') === '/playback'
+    ? isSessionPlayback()
+    : config?.playback_mode === 'session';
 
   const reserveTarget = useCallback((): PlaybackTarget => {
     const target = sessionMode ? reservePlaybackTarget() : null;

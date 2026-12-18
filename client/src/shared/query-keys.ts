@@ -4,6 +4,7 @@ export const CACHE_STATS = ['cache-stats'];
 export const LOG = ['log'];
 export const PROFILES = ['profiles'];
 export const PLAYBACK_QUEUE = ['playback-queue'];
+export const ONLINE_REQUESTS = ['online-queue-requests'];
 export const PLAYBACK_STATUS = ['playback-status'];
 export const PLAYBACK_PROGRESS = ['playback-progress'];
 export const PLAYBACK_OPTIONS = ['playback-options'];

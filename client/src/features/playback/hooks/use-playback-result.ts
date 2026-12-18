@@ -1,10 +1,12 @@
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import successSoundUrl from '@/assets/sounds/success.mp3';
 import type { PlaybackPlayer } from '@/bridge/playback-session';
 import { addScore } from '@/bridge/profile';
+import { invoke } from '@/bridge/runtime';
+import { queueContinuationState, type QueueContinuationState } from '@/features/playback/lib/queue-continuation';
 import {
   usePlaybackQueueQuery,
   useStartNextPlaybackQueueSong,
@@ -20,7 +22,7 @@ import { useProfiles } from '@/features/profiles/queries/use-profiles';
 import { t } from '@/i18n';
 import { useLatestRef } from '@/shared/hooks/use-latest-ref';
 import { defaultPlayerColor, type PlayerColor } from '@/shared/player-colors';
-import { PROFILES } from '@/shared/query-keys';
+import { ONLINE_REQUESTS, PROFILES } from '@/shared/query-keys';
 import type { ScoreRecord } from '@/types/ScoreRecord';
 import type { Song } from '@/types/Song';
 
@@ -71,6 +73,7 @@ export type PlaybackResult = {
   results: PlaybackPlayerResult[];
   scores: ScoreRecord[];
   nextPending: boolean;
+  queueState: QueueContinuationState;
   onBack: () => void;
   onNext?: (players?: readonly PlaybackPlayer[]) => void;
 };
@@ -84,7 +87,10 @@ export function usePlaybackResult(
   const fileHash = song.file_hash;
   const queryClient = useQueryClient();
   const { data: profileData, isLoading: profilesLoading } = useProfiles();
-  const { data: entries = [] } = usePlaybackQueueQuery();
+  // Events provide immediate updates, with periodic polling as a fallback
+  // when a phone request has just finished downloading/analyzing.
+  const { data: queueEntries } = usePlaybackQueueQuery(true);
+  const entries = queueEntries ?? [];
   const { isPreparing, playNext } = useStartNextPlaybackQueueSong(entries);
 
   const { isFinished, masterVolume } = usePlaybackTransportState();
@@ -96,6 +102,15 @@ export function usePlaybackResult(
 
   const [showResult, setShowResult] = useState(false);
   const [results, setResults] = useState<PlaybackPlayerResult[]>([]);
+  const { data: pendingRequests } = useQuery({
+    queryKey: ONLINE_REQUESTS,
+    queryFn: () => invoke<{ status: string }[]>('load_online_queue_requests'),
+    enabled: isFinished || skipOutroPending || showResult,
+    refetchInterval: 1000,
+    refetchIntervalInBackground: true,
+    retry: false,
+  });
+  const queueState = queueContinuationState(queueEntries?.length, pendingRequests);
   const micPlayersRef = useLatestRef(micPlayers);
   const scoreRef = useLatestRef(rawScore);
   const masterVolumeRef = useLatestRef(masterVolume);
@@ -115,22 +130,23 @@ export function usePlaybackResult(
       activeProfile: profileData?.active ?? null,
       soloScore: scoreRef.current,
     });
-    const shouldShowResult =
+    // Natural completion always stays in the results surface. A direct play
+    // can have pending requests too; never exit based on an empty/stale queue.
+    // Preserve the existing score-recording rule for unscored solo songs.
+    const shouldSaveScores =
       multiplayer || queuePlayback || finalResults.some((result) => result.score > 0);
 
-    if (!shouldShowResult) {
-      handleExit();
-      return;
-    }
+    setResults(finalResults.toSorted((left, right) => right.score - left.score));
+    setShowResult(true);
 
     void (async () => {
       try {
-        if (!noLyrics) await Promise.all(
+        if (shouldSaveScores && !noLyrics) await Promise.all(
           finalResults.flatMap((result) =>
             result.profile === null ? [] : [addScore(fileHash, result.score, result.profile)],
           ),
         );
-        if (!noLyrics && finalResults.some((result) => result.profile !== null)) {
+        if (shouldSaveScores && !noLyrics && finalResults.some((result) => result.profile !== null)) {
           await queryClient.invalidateQueries({ queryKey: PROFILES });
         }
       } catch (error) {
@@ -140,13 +156,10 @@ export function usePlaybackResult(
           }),
         );
       }
-      setResults(finalResults.toSorted((left, right) => right.score - left.score));
-      setShowResult(true);
     })();
   }, [
     clearSkipOutroPending,
     fileHash,
-    handleExit,
     isFinished,
     micPlayersRef,
     multiplayer,
@@ -182,13 +195,14 @@ export function usePlaybackResult(
     (nextPlayers: readonly PlaybackPlayer[] = players) => playNext([...nextPlayers]),
     [playNext, players],
   );
-  const hasNext = queuePlayback && entries.length > 0;
+  const hasNext = queueState === 'ready';
 
   return {
     open: showResult,
     results,
     scores: profileData?.scores ?? [],
     nextPending: isPreparing,
+    queueState,
     onBack,
     onNext: hasNext ? onNext : undefined,
   };

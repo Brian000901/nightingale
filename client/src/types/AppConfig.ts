@@ -67,6 +67,8 @@ export type AppConfig = {
    * after a short countdown.
    */
   auto_continue_queue: boolean | null;
+  /** Delay on the results screen before starting a ready queued song. */
+  auto_continue_delay_secs: number | null;
   song_list_view: string | null;
   /**
    * Detail level the playback HUD settings block was left in:

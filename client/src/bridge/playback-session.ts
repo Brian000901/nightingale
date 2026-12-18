@@ -64,6 +64,9 @@ export const reservePlaybackTarget = (): PlaybackTarget => {
 };
 
 export const showPlaybackTarget = async (target: PlaybackTarget): Promise<void> => {
+  // The session event replaces the song in the existing player. Automatic
+  // next-song playback must not reserve another popup or refocus this window.
+  if (isSessionPlayback()) return;
   if (!isTauri) {
     if (!target) {
       throw new Error(t('playback.usePlaybackLauncher.browserBlockedPlaybackTab'));

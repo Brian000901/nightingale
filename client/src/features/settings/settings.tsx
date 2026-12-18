@@ -9,6 +9,7 @@ import { ROMANIZATION_DEFAULTS } from '@/features/playback/utils/romanization';
 import { useSharedAdminSettings } from '@/shared/config/use-shared-admin-settings';
 import { useChineseLyricsScript } from '@/features/playback/hooks/use-chinese-lyrics-script';
 import { clampPlaybackScale, DEFAULT_PLAYBACK_SCALE } from '@/features/playback/lib/display-scale';
+import { autoContinueSeconds, DEFAULT_AUTO_CONTINUE_SECONDS, MIN_AUTO_CONTINUE_SECONDS, MAX_AUTO_CONTINUE_SECONDS } from '@/features/playback/lib/queue-continuation';
 import { BackgroundSettings } from '@/features/settings/components/background-settings';
 import {
   ALIGN_BACKENDS,
@@ -139,6 +140,15 @@ export const SettingsPage = () => {
   const micMonitorGain = micMonitorGainInput ?? general.micMonitorGain;
   const [micLatencySecInput, setMicLatencySec] = useState<number | null>(null);
   const micLatencySec = micLatencySecInput ?? general.micLatency;
+  const savedAutoContinueDelay = autoContinueSeconds(sharedSettings?.auto_continue_delay_secs ?? config?.auto_continue_delay_secs);
+  const [autoContinueDelayDraft, setAutoContinueDelayDraft] = useState<{ base: number; value: number }>();
+  const autoContinueDelay = autoContinueDelayDraft && autoContinueDelayDraft.base === savedAutoContinueDelay
+    ? autoContinueDelayDraft.value : savedAutoContinueDelay;
+  const updateAutoContinueDelay = (seconds: number) => {
+    const value = autoContinueSeconds(seconds);
+    setAutoContinueDelayDraft({ base: savedAutoContinueDelay, value });
+    patchSharedSettings({ auto_continue_delay_secs: value });
+  };
   const [masterVolumeInput, setMasterVolume] = useState<number | null>(null);
   const masterVolume = masterVolumeInput ?? playback.masterVolume;
   const [lyricsVerticalInput, setLyricsVertical] = useState<string | null>(null);
@@ -221,7 +231,8 @@ export const SettingsPage = () => {
     setLyricsHorizontal(DEFAULTS.lyrics_horizontal_position);
     setLyricsScale(DEFAULTS.lyrics_scale);
     setPitchGraphScale(DEFAULTS.pitch_graph_scale);
-    patchSharedSettings({ ...ROMANIZATION_DEFAULTS, align_backend: DEFAULTS.align_backend });
+    setAutoContinueDelayDraft({ base: savedAutoContinueDelay, value: DEFAULT_AUTO_CONTINUE_SECONDS });
+    patchSharedSettings({ ...ROMANIZATION_DEFAULTS, align_backend: DEFAULTS.align_backend, auto_continue_delay_secs: DEFAULT_AUTO_CONTINUE_SECONDS });
     setVocalThresholdPct(DEFAULTS.vocal_detection_threshold_pct);
   };
 
@@ -233,6 +244,7 @@ export const SettingsPage = () => {
     micMonitorGain,
     micLatencySec,
     masterVolume,
+    autoContinueDelay,
     lyricsScale,
     pitchGraphScale,
     vocalThresholdPct,
@@ -241,6 +253,7 @@ export const SettingsPage = () => {
     onMicMonitorGainChange: updateMicMonitorGain,
     onMicLatencyChange: updateMicLatency,
     onMasterVolumeChange: updateMasterVolume,
+    onAutoContinueDelayChange: updateAutoContinueDelay,
     onLyricsScaleChange: updateLyricsScale,
     onPitchGraphScaleChange: updatePitchGraphScale,
     onVocalThresholdChange: updateVocalThreshold,
@@ -483,6 +496,19 @@ export const SettingsPage = () => {
                 </Field>
                 <Field>
                   <ChineseLyricsScriptSelect className={`w-full ${getFocusClassName(NAV.playback.lyricsChineseScript) ?? ''}`} />
+                </Field>
+                <Field>
+                  <Label>{t('settings.autoContinueDelay')}</Label>
+                  <Hint>{t('settings.autoContinueDelayValue', { value1: autoContinueDelay })}</Hint>
+                  <Slider
+                    min={MIN_AUTO_CONTINUE_SECONDS}
+                    max={MAX_AUTO_CONTINUE_SECONDS}
+                    step={1}
+                    value={[autoContinueDelay]}
+                    onValueChange={([seconds]) => setAutoContinueDelayDraft({ base: savedAutoContinueDelay, value: seconds })}
+                    onValueCommit={([seconds]) => updateAutoContinueDelay(seconds)}
+                    className={getFocusClassName(NAV.playback.autoContinueDelay)}
+                  />
                 </Field>
               </FieldGroup>
             </div>

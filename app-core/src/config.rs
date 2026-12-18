@@ -316,6 +316,9 @@ pub struct AppConfig {
     /// When `true`, the results screen starts the next queued song by itself
     /// after a short countdown.
     pub auto_continue_queue: Option<bool>,
+    /// Delay on the results screen before starting a ready queued song.
+    #[serde(default)]
+    pub auto_continue_delay_secs: Option<u32>,
     pub song_list_view: Option<String>,
     /// Detail level the playback HUD settings block was left in:
     /// `collapsed`, `expanded`, or `hidden`.
@@ -402,6 +405,7 @@ impl Default for AppConfig {
             vocal_detection_threshold_pct: None,
             auto_analyze: None,
             auto_continue_queue: Some(true),
+            auto_continue_delay_secs: Some(5),
             song_list_view: None,
             playback_hud_view: None,
             song_list_sort: None,
@@ -447,6 +451,10 @@ impl AppConfig {
         self.batch_size = None;
         self.align_backend = Some(self.align_backend().to_string());
         changed
+    }
+
+    pub fn auto_continue_delay_secs(&self) -> u32 {
+        self.auto_continue_delay_secs.unwrap_or(5).clamp(1, 60)
     }
 
     fn with_defaults(mut self) -> Self {

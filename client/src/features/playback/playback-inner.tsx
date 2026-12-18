@@ -14,6 +14,7 @@ import type { PlaybackCommand, PlaybackStatus } from '@/bridge/playback-status';
 import { isTauri } from '@/bridge/runtime';
 import { Background } from '@/features/playback/components/background';
 import { ResultDialog } from '@/features/playback/components/dialogs/result';
+import { autoContinueSeconds } from '@/features/playback/lib/queue-continuation';
 import { LoadingScreen } from '@/features/playback/components/loading-screen';
 import { LyricsDisplay } from '@/features/playback/components/lyrics-display';
 import { PauseOverlay } from '@/features/playback/components/pause-overlay';
@@ -275,6 +276,8 @@ function PlaybackLayout({
         nextPending={result.nextPending}
         exitLabel={t(playbackExitLabelKey(status))}
         autoContinue={config?.auto_continue_queue !== false}
+        autoContinueDelaySecs={autoContinueSeconds(config?.auto_continue_delay_secs)}
+        queueState={result.queueState}
         onAutoContinueChange={(next) => persistConfig({ auto_continue_queue: next })}
         onBack={result.onBack}
         onNext={result.onNext}

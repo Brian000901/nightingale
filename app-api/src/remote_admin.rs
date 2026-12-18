@@ -20,6 +20,7 @@ pub(super) fn settings(config: &AppConfig) -> Value {
         "vocal_detection_threshold_pct": config.vocal_detection_threshold_pct(),
         "auto_analyze": config.auto_analyze(),
         "auto_continue_queue": config.auto_continue_queue.unwrap_or(true),
+        "auto_continue_delay_secs": config.auto_continue_delay_secs(),
         "background_fit": config.background_fit.unwrap_or_default(),
         "lyrics_vertical_position": config.lyrics_vertical_position.as_deref().unwrap_or("bottom"),
         "lyrics_horizontal_position": config.lyrics_horizontal_position.as_deref().unwrap_or("center"),
@@ -38,6 +39,7 @@ fn valid(key: &str, value: &Value) -> bool {
         "mic_latency_compensation_sec" => number(value, 0.0, 0.5),
         "vocal_detection_threshold_pct" => number(value, 0.0, 0.6),
         "auto_analyze" | "auto_continue_queue" => value.is_boolean(),
+        "auto_continue_delay_secs" => value.as_u64().is_some_and(|seconds| (1..=60).contains(&seconds)),
         "separator" => choice(value, &["karaoke", "demucs"]),
         "align_backend" => choice(value, &["wav2vec2", "ctc", "whisperx", "qwen", "wav2vec2_bert_2pass"]),
         "background_fit" => choice(value, &["contain", "cover", "fill"]),
@@ -93,6 +95,17 @@ mod tests {
             assert!(!valid(key, &json!(8)));
         }
         assert!(valid("auto_analyze", &json!(true)));
+        assert_eq!(settings(&AppConfig::default())["auto_continue_delay_secs"], json!(5));
+        for seconds in [1, 5, 10, 60] {
+            assert!(valid("auto_continue_delay_secs", &json!(seconds)));
+        }
+        for invalid in [json!(0), json!(61), json!(-1), json!(5.5), json!("5")] {
+            assert!(!valid("auto_continue_delay_secs", &invalid));
+        }
+        let mut legacy = serde_json::to_value(AppConfig::default()).unwrap();
+        legacy.as_object_mut().unwrap().remove("auto_continue_delay_secs");
+        let legacy: AppConfig = serde_json::from_value(legacy).unwrap();
+        assert_eq!(legacy.auto_continue_delay_secs(), 5);
         let defaults = settings(&AppConfig::default());
         assert_eq!(defaults["align_backend"], json!("wav2vec2"));
         assert_eq!(defaults["lyrics_romanize_ja"], json!(true));

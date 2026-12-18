@@ -12,6 +12,7 @@ import { AlbumArt } from '@/features/library/components/song/album-art';
 import { analysisStageLabel } from '@/features/library/lib/analysis-stage';
 import { RomanizationSettings } from '@/features/playback/components/romanization-settings';
 import { ChineseLyricsScriptSelect } from '@/features/playback/components/chinese-lyrics-script-select';
+import { autoContinueSeconds, MIN_AUTO_CONTINUE_SECONDS, MAX_AUTO_CONTINUE_SECONDS } from '@/features/playback/lib/queue-continuation';
 import { useAddPlaybackQueueEntry } from '@/features/playback-queue/use-playback-queue';
 import { ALIGN_BACKENDS, ASR_MODEL, SEPARATORS, LYRICS_HORIZONTAL_POSITIONS, LYRICS_VERTICAL_POSITIONS } from '@/features/settings/components/constants';
 import { t, type TranslationKey } from '@/i18n';
@@ -64,6 +65,7 @@ function SettingsPanel() {
       <div className="grid min-w-0 gap-1 text-sm"><span>{t('settings.romanizeLyrics')}</span><RomanizationSettings /></div>
       <ChineseLyricsScriptSelect />
       {toggle('auto_continue_queue', 'playback.dialogs.result.autoContinue')}
+      <NumberField label={t('settings.autoContinueDelay')} value={autoContinueSeconds(data.auto_continue_delay_secs)} min={MIN_AUTO_CONTINUE_SECONDS} max={MAX_AUTO_CONTINUE_SECONDS} step={1} suffix="s" disabled={mutation.isLoading} onSave={(value) => set('auto_continue_delay_secs', value)} />
     </div>
     <h3 className="font-medium">{t('settings.constants.analysis')}</h3>
     <div className="grid gap-3 sm:grid-cols-2">

@@ -4,7 +4,7 @@ import json
 import os
 import tempfile
 
-from audio import run_ffmpeg
+from audio import run_ffmpeg, encode_mp3_atomic
 from gpu import hard_free_gpu, log_vram
 from analyzer_compat import progress
 from key_detect import detect_key
@@ -14,9 +14,8 @@ from align import align_lyrics
 
 
 def convert_to_mp3(src, dest_mp3):
-    run_ffmpeg(["-y", "-i", src, "-c:a", "libmp3lame", "-q:a", "2", dest_mp3], "MP3 conversion")
-    if os.path.isfile(dest_mp3):
-        os.remove(src)
+    encode_mp3_atomic(src, dest_mp3)
+    os.remove(src)
 
 
 def normalize_tempo(tempo):
@@ -58,7 +57,8 @@ def separate_and_cache(audio_path, output_dir, file_hash, separator, device, key
     final_vocals = os.path.join(output_dir, f"{file_hash}_vocals_{key_safe}_{tempo_safe}.mp3")
     final_instrumental = os.path.join(output_dir, f"{file_hash}_instrumental_{key_safe}_{tempo_safe}.mp3")
 
-    if os.path.isfile(final_vocals) and os.path.isfile(final_instrumental):
+    if all(os.path.isfile(path) and os.path.getsize(path) > 0
+           for path in (final_vocals, final_instrumental)):
         progress(50, "Stems already cached, skipping separation")
         return final_vocals
 

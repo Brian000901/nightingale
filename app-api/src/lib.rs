@@ -1242,6 +1242,7 @@ fn save_config_cmd(events: EventEmitter, payload: Value) -> CmdResult {
     // Shared display selectors use focused settings patches. Stale full-config
     // saves from another playback surface must not revert that change.
     config.align_backend = current.align_backend.clone();
+    config.auto_continue_delay_secs = current.auto_continue_delay_secs;
     config.background_fit = current.background_fit;
     config.lyrics_chinese_script = current.lyrics_chinese_script;
     config.lyrics_romanize_ja = current.lyrics_romanize_ja;

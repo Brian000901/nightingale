@@ -8,14 +8,14 @@ import { invoke } from '@/bridge/runtime';
 import { t } from '@/i18n';
 import { Button } from '@/shared/components/ui/button';
 import { Input } from '@/shared/components/ui/input';
-import { MENU, SONGS, SONGS_META, ANALYSIS_QUEUE } from '@/shared/query-keys';
+import { MENU, SONGS, SONGS_META, ANALYSIS_QUEUE, ONLINE_REQUESTS } from '@/shared/query-keys';
 import type { OnlineImportProgress } from '@/types/OnlineImportProgress';
 import { OnlineDownloadProgress } from './online-download-progress';
 
 export type SearchSource = 'library' | 'youtube' | 'bilibili';
 export type SearchPlatform = Exclude<SearchSource, 'library'>;
 type Result = { url: string; title: string; artist: string; duration_secs: number | null };
-export const ONLINE_REQUESTS = ['online-queue-requests'];
+export { ONLINE_REQUESTS } from '@/shared/query-keys';
 
 export const isVideoLink = (value: string) =>
   /^(https?:\/\/|(?:www\.)?(?:youtube\.com|youtu\.be|bilibili\.com|b23\.tv)\/)/i.test(value.trim());

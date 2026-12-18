@@ -138,6 +138,7 @@ export const NAV = {
     pitchGraphScale: 7,
     lyricsRomanizationMode: 8,
     lyricsChineseScript: 9,
+    autoContinueDelay: 10,
   },
 } as const;
 
@@ -157,7 +158,7 @@ export function getSettingsStops(tab: SettingsTab, hasMultiChannelInput: boolean
     return [tabs, 2, 2, hasMultiChannelInput ? 2 : 1, 1, 2, 2, 1, 2];
   }
   if (tab === 'playback') {
-    return [tabs, 3, 1, 1, 1, 1, 1, 1, 4, 1, 2];
+    return [tabs, 3, 1, 1, 1, 1, 1, 1, 4, 1, 1, 2];
   }
   if (tab === 'tools' || tab === 'log') {
     return [tabs, 2];

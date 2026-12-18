@@ -7,7 +7,7 @@ import { invoke } from '@/bridge/runtime';
 import { useTranslation, t } from '@/i18n';
 import { Button } from '@/shared/components/ui/button';
 import { analysisStageLabel } from '@/features/library/lib/analysis-stage';
-import { ONLINE_REQUESTS } from './online-search';
+import { ONLINE_REQUESTS } from '@/shared/query-keys';
 import { OnlineDownloadProgress } from './online-download-progress';
 import type { OnlineImportProgress } from '@/types/OnlineImportProgress';
 

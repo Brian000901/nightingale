@@ -5,6 +5,7 @@ import type { PlaybackPlayer } from '@/bridge/playback-session';
 import { useDialogNav } from '@/features/menu/hooks/use-dialog-nav';
 import { MultiplayerSetupDialog } from '@/features/playback/components/dialogs/multiplayer-setup';
 import type { PlaybackPlayerResult } from '@/features/playback/hooks/use-playback-result';
+import { shouldCountDown, type QueueContinuationState } from '@/features/playback/lib/queue-continuation';
 import { playerDisplayName } from '@/features/playback/utils/player-display-name';
 import { topScoresForSong } from '@/features/playback/utils/result';
 import { t } from '@/i18n';
@@ -35,7 +36,6 @@ import type { ScoreRecord } from '@/types/ScoreRecord';
 import type { Song } from '@/types/Song';
 
 const TOP_LIMIT = 5;
-const AUTO_CONTINUE_SECONDS = 5;
 const RING = 'ring-2 ring-primary';
 const NO_FOCUS_RING = 'focus-visible:ring-0 focus-visible:border-transparent';
 const EMPTY_RESULT: PlaybackPlayerResult = {
@@ -54,6 +54,8 @@ type Props = {
   nextPending: boolean;
   exitLabel: string;
   autoContinue: boolean;
+  autoContinueDelaySecs: number;
+  queueState: QueueContinuationState;
   onAutoContinueChange: (next: boolean) => void;
   onBack: () => void;
   onNext?: (players?: readonly PlaybackPlayer[]) => void;
@@ -175,6 +177,8 @@ type ResultActionsProps = Pick<
   | 'nextPending'
   | 'exitLabel'
   | 'autoContinue'
+  | 'autoContinueDelaySecs'
+  | 'queueState'
   | 'onAutoContinueChange'
   | 'onBack'
   | 'onNext'
@@ -277,15 +281,18 @@ function AutoContinueToggle({
   );
 }
 
-function AutoContinueCountdown({ onElapsed }: { onElapsed: () => void }) {
-  const [secondsLeft, setSecondsLeft] = useState(AUTO_CONTINUE_SECONDS);
+function AutoContinueCountdown({ seconds, onElapsed }: { seconds: number; onElapsed: () => void }) {
+  const [secondsLeft, setSecondsLeft] = useState(seconds);
   const onElapsedRef = useLatestRef(onElapsed);
   const firedRef = useRef(false);
 
   useEffect(() => {
-    const timer = setInterval(() => setSecondsLeft((left) => Math.max(0, left - 1)), 1000);
+    const deadline = performance.now() + seconds * 1000;
+    const timer = setInterval(() => {
+      setSecondsLeft(Math.max(0, Math.ceil((deadline - performance.now()) / 1000)));
+    }, 100);
     return () => clearInterval(timer);
-  }, []);
+  }, [seconds]);
 
   useEffect(() => {
     if (secondsLeft > 0 || firedRef.current) {
@@ -303,43 +310,22 @@ function AutoContinueCountdown({ onElapsed }: { onElapsed: () => void }) {
   );
 }
 
-function isCounting(options: {
-  open: boolean;
-  autoContinue: boolean;
-  hasNext: boolean;
-  setupOpen: boolean;
-  nextPending: boolean;
-}): boolean {
-  const { open, autoContinue, hasNext, setupOpen, nextPending } = options;
-  return open && autoContinue && hasNext && !setupOpen && !nextPending;
-}
-
-function navIndices(canChangePlayers: boolean, hasNext: boolean) {
-  const nextIndex = canChangePlayers ? 2 : 1;
+function navIndices(canChangePlayers: boolean, hasNext: boolean, showAutoContinue: boolean) {
+  const exitIndex = Number(hasNext) + Number(canChangePlayers);
   return {
-    nextIndex,
-    autoContinueIndex: hasNext ? nextIndex + 1 : null,
-    itemCount: hasNext ? nextIndex + 2 : 1,
+    exitIndex,
+    autoContinueIndex: showAutoContinue ? exitIndex + 1 : null,
+    itemCount: exitIndex + 1 + Number(showAutoContinue),
   };
 }
 
 type Action = 'exit' | 'players' | 'autoContinue' | 'next';
 
-function actionAt(
-  index: number,
-  canChangePlayers: boolean,
-  autoContinueIndex: number | null,
-): Action {
-  if (index === 0) {
-    return 'exit';
-  }
-  if (canChangePlayers && index === 1) {
-    return 'players';
-  }
-  if (index === autoContinueIndex) {
-    return 'autoContinue';
-  }
-  return 'next';
+function actionAt(index: number, hasNext: boolean, canChangePlayers: boolean, autoContinueIndex: number | null): Action {
+  if (hasNext && index === 0) return 'next';
+  if (canChangePlayers && index === 1) return 'players';
+  if (index === autoContinueIndex) return 'autoContinue';
+  return 'exit';
 }
 
 function NextSongSetup({
@@ -373,6 +359,8 @@ function ResultActions({
   nextPending,
   exitLabel,
   autoContinue,
+  autoContinueDelaySecs,
+  queueState,
   onAutoContinueChange,
   onBack,
   onNext,
@@ -384,9 +372,15 @@ function ResultActions({
   const [autoContinueFired, setAutoContinueFired] = useState(false);
   const canChangePlayers = multiplayer && onNext !== undefined;
   const hasNext = onNext !== undefined;
-  const { nextIndex, autoContinueIndex, itemCount } = navIndices(canChangePlayers, hasNext);
+  const waiting = queueState === 'waiting' || queueState === 'checking';
+  const showAutoContinue = hasNext || waiting;
+  const { exitIndex, autoContinueIndex, itemCount } = navIndices(canChangePlayers, hasNext, showAutoContinue);
   const startNext = onNext ?? (() => {});
-  const counting = isCounting({ open, autoContinue, hasNext, setupOpen, nextPending });
+  const setupVisible = canChangePlayers && setupOpen;
+  const counting = shouldCountDown({
+    open, enabled: autoContinue, hasNext, setupOpen: setupVisible,
+    starting: nextPending, alreadyFired: autoContinueFired,
+  });
   const advanced = (): void => {
     setAutoContinueFired(true);
     startNext();
@@ -399,24 +393,22 @@ function ResultActions({
   };
 
   const { focusedIndex } = useDialogNav({
-    open: open && !setupOpen && !nextPending,
+    open: open && !setupVisible && !nextPending,
     itemCount,
-    onConfirm: (index) => actions[actionAt(index, canChangePlayers, autoContinueIndex)](),
+    onConfirm: (index) => actions[actionAt(index, hasNext, canChangePlayers, autoContinueIndex)](),
     onBack,
   });
 
   return (
     <>
       <DialogFooter className="mt-2 flex-col sm:flex-row sm:justify-center">
-        <Button
-          type="button"
-          variant="outline"
-          className={cn('w-full sm:w-auto', NO_FOCUS_RING, open && focusedIndex === 0 && RING)}
-          disabled={nextPending}
-          onClick={onBack}
-        >
-          {exitLabel}
-        </Button>
+        <NextSongButton
+          open={open}
+          focusedIndex={focusedIndex}
+          nextPending={nextPending}
+          nextIndex={0}
+          onNext={onNext}
+        />
         <ChangePlayersButton
           show={canChangePlayers}
           open={open}
@@ -424,29 +416,47 @@ function ResultActions({
           nextPending={nextPending}
           onClick={() => setSetupOpen(true)}
         />
-        <NextSongButton
-          open={open}
-          focusedIndex={focusedIndex}
-          nextPending={nextPending}
-          nextIndex={nextIndex}
-          onNext={onNext}
-        />
+        <Button
+          type="button"
+          variant="outline"
+          className={cn('w-full sm:w-auto', NO_FOCUS_RING, open && focusedIndex === exitIndex && RING)}
+          disabled={nextPending}
+          onClick={onBack}
+        >
+          {exitLabel}
+        </Button>
       </DialogFooter>
 
+      {nextPending && !hasNext && (
+        <div role="status" className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
+          <Spinner className="size-4" />
+          {t('playback.dialogs.result.preparing')}
+        </div>
+      )}
+
+      {waiting && !nextPending && (
+        <div role="status" className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
+          <Spinner className="size-4" />
+          {t(queueState === 'waiting' ? 'playback.dialogs.result.waitingForNext' : 'playback.dialogs.result.checkingQueue')}
+        </div>
+      )}
+
       <AutoContinueToggle
-        show={hasNext}
+        show={showAutoContinue}
         autoContinue={autoContinue}
         disabled={nextPending}
         focused={open && focusedIndex === autoContinueIndex}
         counter={
-          counting && !autoContinueFired ? <AutoContinueCountdown onElapsed={advanced} /> : null
+          counting ? (
+            <AutoContinueCountdown key={autoContinueDelaySecs} seconds={autoContinueDelaySecs} onElapsed={advanced} />
+          ) : null
         }
         onToggle={onAutoContinueChange}
       />
 
       <NextSongSetup
         show={canChangePlayers}
-        open={setupOpen}
+        open={setupVisible}
         onOpenChange={setSetupOpen}
         onStart={startNext}
       />
@@ -463,6 +473,8 @@ export const ResultDialog = ({
   nextPending,
   exitLabel,
   autoContinue,
+  autoContinueDelaySecs,
+  queueState,
   onAutoContinueChange,
   onBack,
   onNext,
@@ -497,6 +509,8 @@ export const ResultDialog = ({
             nextPending={nextPending}
             exitLabel={exitLabel}
             autoContinue={autoContinue}
+            autoContinueDelaySecs={autoContinueDelaySecs}
+            queueState={queueState}
             onAutoContinueChange={onAutoContinueChange}
             onBack={onBack}
             onNext={onNext}

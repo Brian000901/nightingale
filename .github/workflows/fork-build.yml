@@ -161,8 +161,8 @@ jobs:
         run: pnpm --dir client install --frozen-lockfile
       - name: Build frontend
         run: pnpm --dir client build
-      - name: Test lyric display conversion
-        run: node --experimental-strip-types --test client/tests/chinese-lyrics.test.mjs client/tests/romanization.test.mjs
+      - name: Test lyric display conversion and queue continuation
+        run: node --experimental-strip-types --test client/tests/chinese-lyrics.test.mjs client/tests/romanization.test.mjs client/tests/queue-continuation.test.mjs
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'

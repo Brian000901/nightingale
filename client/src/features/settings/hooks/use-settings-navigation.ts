@@ -20,6 +20,7 @@ import {
   type SettingsTab,
 } from '@/features/settings/components/constants';
 import { cn } from '@/shared/utils/cn';
+import { autoContinueSeconds } from '@/features/playback/lib/queue-continuation';
 
 const FOCUS_RING = 'relative z-10 ring-2 ring-primary';
 const NO_FOCUS_RING = 'focus-visible:ring-0 focus-visible:border-transparent';
@@ -52,6 +53,7 @@ type UseSettingsNavigationOptions = {
   micMonitorGain: number;
   micLatencySec: number;
   masterVolume: number;
+  autoContinueDelay: number;
   lyricsScale: number;
   pitchGraphScale: number;
   vocalThresholdPct: number;
@@ -60,6 +62,7 @@ type UseSettingsNavigationOptions = {
   onMicMonitorGainChange: (gain: number) => void;
   onMicLatencyChange: (latencySec: number) => void;
   onMasterVolumeChange: (volume: number) => void;
+  onAutoContinueDelayChange: (seconds: number) => void;
   onLyricsScaleChange: (scale: number) => void;
   onPitchGraphScaleChange: (scale: number) => void;
   onVocalThresholdChange: (pct: number) => void;
@@ -73,6 +76,7 @@ export function useSettingsNavigation({
   micMonitorGain,
   micLatencySec,
   masterVolume,
+  autoContinueDelay,
   lyricsScale,
   pitchGraphScale,
   vocalThresholdPct,
@@ -81,6 +85,7 @@ export function useSettingsNavigation({
   onMicMonitorGainChange,
   onMicLatencyChange,
   onMasterVolumeChange,
+  onAutoContinueDelayChange,
   onLyricsScaleChange,
   onPitchGraphScaleChange,
   onVocalThresholdChange,
@@ -116,6 +121,10 @@ export function useSettingsNavigation({
       };
 
       const adjustPlayback = (): boolean => {
+        if (segment === NAV.playback.autoContinueDelay) {
+          onAutoContinueDelayChange(autoContinueSeconds(autoContinueDelay + (action.right ? 1 : -1)));
+          return true;
+        }
         if (segment === NAV.playback.masterVolume) {
           const delta = action.right ? 0.01 : -0.01;
           onMasterVolumeChange(Math.min(1, Math.max(0, masterVolume + delta)));

@@ -2,6 +2,7 @@
 
 import os
 import subprocess
+import tempfile
 
 import numpy as np
 
@@ -20,6 +21,34 @@ def run_ffmpeg(args, what):
         raise RuntimeError(
             f"{what} failed (ffmpeg exit {proc.returncode})" + (f":\n{detail}" if detail else "")
         )
+
+
+def encode_mp3_atomic(src, dest):
+    """Prefer VBR; retry with CBR if libmp3lame fails, without caching partial files."""
+    with tempfile.TemporaryDirectory(
+        prefix=".nightingale-encode-", dir=os.path.dirname(os.path.abspath(dest))
+    ) as work:
+        candidate = os.path.join(work, "encoded.mp3")
+        common = ["-y", "-i", os.fspath(src), "-c:a", "libmp3lame"]
+
+        def attempt(options, label):
+            run_ffmpeg([*common, *options, candidate], label)
+            if not os.path.isfile(candidate) or os.path.getsize(candidate) == 0:
+                raise RuntimeError(f"{label} produced no audio")
+
+        try:
+            attempt(["-q:a", "2"], "MP3 conversion (VBR)")
+        except RuntimeError as first:
+            if os.path.exists(candidate):
+                os.remove(candidate)
+            print(f"[nightingale:LOG] VBR MP3 encoding failed; retrying at 256 kbps CBR: {first}", flush=True)
+            try:
+                attempt(["-b:a", "256k", "-abr", "0"], "MP3 conversion (CBR)")
+            except RuntimeError as second:
+                raise RuntimeError(f"MP3 VBR and CBR conversion failed:\n{first}\n{second}") from second
+
+        # Same-volume replacement: only publish a successfully encoded file.
+        os.replace(candidate, dest)
 
 
 ALIGNMENT_SAMPLE_RATE = 16000
