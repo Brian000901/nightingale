@@ -60,16 +60,34 @@ fn random_id() -> String { app_core::RemoteControl::default().token }
 fn admin_password() -> Option<String> {
     if let Ok(password) = std::env::var("NIGHTINGALE_ADMIN_PASSWORD")
         .or_else(|_| std::env::var("NIGHTINGALE_OPERATOR_PASSWORD")) {
-        return (!password.trim().is_empty()).then_some(password);
+        if !password.trim().is_empty() { return Some(password); }
+    }
+    let password = std::fs::read_to_string(app_core::default_nightingale_dir().join("admin-password.txt")).ok()?;
+    let password = password.trim().to_owned();
+    (!password.is_empty()).then_some(password)
+}
+
+pub fn admin_password_configured() -> bool {
+    admin_password().is_some()
+}
+
+fn valid_initial_password(password: &str) -> bool {
+    (8..=256).contains(&password.chars().count())
+        && password.trim() == password
+        && !password.chars().any(|ch| matches!(ch, '\r' | '\n' | '\0'))
+}
+
+/// Trusted local host only; never exposed through HTTP command dispatch.
+pub fn set_initial_admin_password(password: &str) -> Result<(), String> {
+    if !valid_initial_password(password) {
+        return Err("Invalid admin password".into());
+    }
+    if admin_password_configured() {
+        return Err("Admin password already configured".into());
     }
     let dir = app_core::default_nightingale_dir();
+    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
     let path = dir.join("admin-password.txt");
-    if let Ok(password) = std::fs::read_to_string(&path) {
-        let password = password.trim().to_owned();
-        return (!password.is_empty()).then_some(password);
-    }
-    std::fs::create_dir_all(&dir).ok()?;
-    let password = random_id();
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -77,9 +95,13 @@ fn admin_password() -> Option<String> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut file = options.open(path).ok()?;
-    file.write_all(password.as_bytes()).ok()?;
-    Some(password)
+    let mut file = options.open(&path).map_err(|error| error.to_string())?;
+    if let Err(error) = file.write_all(password.as_bytes()).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+        return Err(error.to_string());
+    }
+    Ok(())
 }
 
 impl AuthStore {
@@ -223,13 +245,13 @@ pub(crate) async fn session(principal: Option<axum::Extension<Principal>>) -> Js
 pub(crate) struct Login { password: String }
 
 pub(crate) async fn login(State(state): State<AppState>, headers: HeaderMap, Json(login): Json<Login>) -> Response {
-    let Some(password) = &state.auth.password else { return StatusCode::SERVICE_UNAVAILABLE.into_response(); };
+    let Some(password) = state.auth.password.clone().or_else(admin_password) else { return StatusCode::SERVICE_UNAVAILABLE.into_response(); };
     {
         let Ok(mut attempts) = state.auth.attempts.lock() else { return StatusCode::SERVICE_UNAVAILABLE.into_response(); };
         let now = Instant::now();
         attempts.retain(|time| now.duration_since(*time) < Duration::from_secs(60));
         if attempts.len() >= 10 { return StatusCode::TOO_MANY_REQUESTS.into_response(); }
-        if !constant_time_eq(password, &login.password) {
+        if !constant_time_eq(&password, &login.password) {
             attempts.push(now);
             return StatusCode::UNAUTHORIZED.into_response();
         }
@@ -251,6 +273,15 @@ pub(crate) async fn logout(State(state): State<AppState>, headers: HeaderMap, ax
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn initial_password_policy() {
+        assert!(!valid_initial_password(""));
+        assert!(!valid_initial_password("short"));
+        assert!(!valid_initial_password(" leading-space"));
+        assert!(!valid_initial_password("newline\ninside"));
+        assert!(valid_initial_password("my room password"));
+    }
 
     #[test]
     fn multiple_admin_devices_keep_independent_sessions() {

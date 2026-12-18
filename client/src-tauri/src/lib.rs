@@ -263,6 +263,18 @@ fn remote_control_info(remote: tauri::State<'_, RemoteServer>) -> app_core::Remo
 }
 
 #[tauri::command]
+fn host_admin_password_configured(window: tauri::Window) -> Result<bool, String> {
+    if window.label() != "main" { return Err("Host main window required".into()); }
+    Ok(server::admin_password_configured())
+}
+
+#[tauri::command]
+fn host_set_initial_admin_password(window: tauri::Window, password: String) -> Result<(), String> {
+    if window.label() != "main" { return Err("Host main window required".into()); }
+    server::set_initial_admin_password(&password)
+}
+
+#[tauri::command]
 fn frontend_ready(window: tauri::Window) -> Result<(), String> {
     window.show().map_err(|error| error.to_string())
 }
@@ -338,6 +350,8 @@ pub fn run() {
             import_custom_background,
             get_media_endpoint,
             remote_control_info,
+            host_admin_password_configured,
+            host_set_initial_admin_password,
             list_microphones,
             start_mic_capture,
             set_mic_monitoring,

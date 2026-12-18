@@ -799,5 +799,12 @@
   "library.libraryToolbar.filterBySource": "Filtrer par source",
   "library.libraryToolbar.source": "Source",
   "library.libraryToolbar.allSources": "Toutes les sources",
-  "sources.kind.folder": "Dossier"
+  "sources.kind.folder": "Dossier",
+  "remote.adminSetup.title": "Définir le mot de passe administrateur",
+  "remote.adminSetup.description": "Choisissez le mot de passe partagé pour l’administration à distance. Les invités peuvent toujours rejoindre via le code QR.",
+  "remote.adminSetup.password": "Mot de passe (8 caractères minimum)",
+  "remote.adminSetup.confirm": "Confirmer le mot de passe",
+  "remote.adminSetup.save": "Enregistrer",
+  "remote.adminSetup.invalid": "Les mots de passe doivent correspondre et contenir 8 à 256 caractères, sans espaces au début ou à la fin.",
+  "remote.adminSetup.failed": "Impossible d’enregistrer le mot de passe. Vérifiez le dossier de données de l’hôte."
 }

@@ -10,6 +10,7 @@ mod static_files;
 mod ws;
 
 pub use events::EventBus;
+pub use remote::{admin_password_configured, set_initial_admin_password};
 pub use state::{AppState, RemoteAddress};
 
 use axum::{

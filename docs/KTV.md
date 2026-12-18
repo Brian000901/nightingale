@@ -8,11 +8,13 @@ host and does not require a web login.
 
 Set `NIGHTINGALE_ADMIN_PASSWORD` in the host process environment before
 starting it. The previous `NIGHTINGALE_OPERATOR_PASSWORD` is accepted as a
-fallback. If neither is set, the server generates a random password and saves
-it in `admin-password.txt` inside the default Nightingale data directory.
-Read it locally on the host; it is not sent to guest browsers. An empty
-configured password or failed password-file creation disables admin login
-rather than allowing anonymous control. Restart after changing the password.
+fallback. On first desktop startup, if neither an environment password nor a
+local password file is configured, the host prompts you to choose and confirm
+an Admin password (8–256 characters). It is stored in admin-password.txt
+in the default Nightingale data directory. No password is generated automatically.
+Existing passwords remain valid. The headless server requires the environment
+variable or a pre-provisioned password file before it starts. Setup cannot be
+performed from a remote browser. Restart after manually changing the password.
 
 Open `http://HOST:64449/admin` for Tauri or
 `http://HOST:8080/admin` for a default self-hosted deployment. Enter the

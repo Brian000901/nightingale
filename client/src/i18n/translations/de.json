@@ -799,5 +799,12 @@
   "library.libraryToolbar.filterBySource": "Nach Quelle filtern",
   "library.libraryToolbar.source": "Quelle",
   "library.libraryToolbar.allSources": "Alle Quellen",
-  "sources.kind.folder": "Ordner"
+  "sources.kind.folder": "Ordner",
+  "remote.adminSetup.title": "Administratorpasswort festlegen",
+  "remote.adminSetup.description": "Lege das gemeinsame Passwort für die Fernverwaltung fest. Gäste können weiterhin den Raum-QR-Code verwenden.",
+  "remote.adminSetup.password": "Passwort (mindestens 8 Zeichen)",
+  "remote.adminSetup.confirm": "Passwort bestätigen",
+  "remote.adminSetup.save": "Passwort speichern",
+  "remote.adminSetup.invalid": "Die Passwörter müssen übereinstimmen und 8–256 Zeichen ohne Leerzeichen am Anfang oder Ende enthalten.",
+  "remote.adminSetup.failed": "Passwort konnte nicht gespeichert werden. Prüfe den Datenordner des Hosts."
 }

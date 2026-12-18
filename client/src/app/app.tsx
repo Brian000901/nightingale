@@ -4,6 +4,8 @@ import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-quer
 import { useEffect } from 'react';
 import { BrowserRouter, Routes, Route } from 'react-router';
 
+import { isTauri } from '@/bridge/runtime';
+import { HostAdminSetup } from '@/features/remote/host-admin-setup';
 import { UPDATES_SUPPORTED } from '@/bridge/platform';
 import { loadInterfaceLanguage } from '@/bridge/remote-control';
 import { LibraryPage } from '@/features/library/library-page';
@@ -40,6 +42,7 @@ const UpdateAutoCheck = () => {
 
 const InnerWrapper = () => (
   <>
+    {isTauri && window.location.pathname !== '/playback' && <HostAdminSetup />}
     <MenuFocusProvider>
       <BrowserRouter>
         <TauriAppShell>
