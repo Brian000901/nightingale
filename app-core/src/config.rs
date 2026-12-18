@@ -368,7 +368,7 @@ impl Default for AppConfig {
             align_backend: None,
             vocal_detection_threshold_pct: None,
             auto_analyze: None,
-            auto_continue_queue: None,
+            auto_continue_queue: Some(true),
             song_list_view: None,
             playback_hud_view: None,
             song_list_sort: None,
@@ -678,3 +678,4 @@ fn has_plaintext_secret(src: &LibrarySource) -> bool {
     };
     !secret.is_empty() && !secret::is_encrypted(secret)
 }
+

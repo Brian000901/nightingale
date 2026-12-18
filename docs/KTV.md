@@ -129,6 +129,9 @@ page at / retains the existing full host interface.
 
 ## Online queue defaults
 
+* Users can submit queue requests by default. Auto-continue to the next ready
+  song is enabled unless the host/admin explicitly turns it off.
+
 * Online imports/downloads share five concurrent host-wide slots. New requests
   wait when all slots are in use (up to 32 pending requests total).
 * The existing single analysis worker runs only one AI song analysis (including

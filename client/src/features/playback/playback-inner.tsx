@@ -261,7 +261,7 @@ function PlaybackLayout({
         scores={result.scores}
         nextPending={result.nextPending}
         exitLabel={t(playbackExitLabelKey(status))}
-        autoContinue={config?.auto_continue_queue === true}
+        autoContinue={config?.auto_continue_queue !== false}
         onAutoContinueChange={(next) => persistConfig({ auto_continue_queue: next })}
         onBack={result.onBack}
         onNext={result.onNext}
@@ -289,3 +289,4 @@ export function PlaybackInner({
     </PlaybackProviders>
   );
 }
+

@@ -22,7 +22,7 @@ pub(super) fn settings(config: &AppConfig) -> Value {
         "batch_size": config.batch_size(),
         "vocal_detection_threshold_pct": config.vocal_detection_threshold_pct(),
         "auto_analyze": config.auto_analyze(),
-        "auto_continue_queue": config.auto_continue_queue.unwrap_or(false),
+        "auto_continue_queue": config.auto_continue_queue.unwrap_or(true),
         "lyrics_vertical_position": config.lyrics_vertical_position.as_deref().unwrap_or("bottom"),
         "lyrics_horizontal_position": config.lyrics_horizontal_position.as_deref().unwrap_or("center"),
         "lyrics_romanization_mode": config.lyrics_romanization_mode.as_deref().unwrap_or("enabled"),
