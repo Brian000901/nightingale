@@ -38,6 +38,7 @@ import type { Song } from '@/types/Song';
 
 export type PlaybackThemeState = {
   theme: PlaybackTheme;
+  baseTheme: PlaybackTheme;
   themes: readonly PlaybackTheme[];
   videoFlavor: VideoFlavor;
   sourceVideoPath: string | undefined;
@@ -188,12 +189,13 @@ export function PlaybackThemeProvider({ song, config, children }: PlaybackThemeP
   const stateValue = useMemo<PlaybackThemeState>(
     () => ({
       theme,
+      baseTheme,
       themes,
       videoFlavor: FLAVORS[flavorIndex % FLAVORS.length],
       sourceVideoPath,
       sourceVideoTempoRatio: song.tempo,
     }),
-    [theme, themes, flavorIndex, sourceVideoPath, song.tempo],
+    [theme, baseTheme, themes, flavorIndex, sourceVideoPath, song.tempo],
   );
 
   const actionsValue = useMemo<PlaybackThemeActions>(

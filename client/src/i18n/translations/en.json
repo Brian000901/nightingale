@@ -1023,5 +1023,13 @@
   "remote.adminSetup.failed": "Could not save the password. Check the host data directory and try again.",
   "remote.background.temporary": "Temporary background",
   "remote.background.saveTemporary": "Save permanently",
-  "remote.background.clearTemporary": "Clear temporary background"
+  "remote.background.clearTemporary": "Clear temporary background",
+  "remote.onlineQueue.searchOrLink": "Search songs or paste a video link",
+  "remote.onlineQueue.addLink": "Add from link",
+  "remote.onlineQueue.pending": "Preparing songs",
+  "remote.onlineQueue.queued": "Waiting",
+  "remote.onlineQueue.downloading": "Downloading",
+  "remote.onlineQueue.analyzing": "Analyzing",
+  "remote.onlineQueue.failed": "Failed (remove and retry)",
+  "remote.onlineQueue.accepted": "Request accepted; song will be queued when ready"
 }

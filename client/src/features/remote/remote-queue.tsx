@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { PlusIcon, SearchIcon, XIcon } from 'lucide-react';
+import { LinkIcon, PlusIcon, SearchIcon, Trash2Icon, XIcon } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 
@@ -15,6 +15,7 @@ import {
   requestPlaybackCommand,
   requestQueuePlayback,
 } from '@/bridge/playback-status';
+import { invoke } from '@/bridge/runtime';
 import { loadSongs } from '@/bridge/songs';
 import { AlbumArt } from '@/features/library/components/song/album-art';
 import { QueueList } from '@/features/playback-queue/components/queue-list';
@@ -202,10 +203,52 @@ function PlaybackControl({ entryCount }: { entryCount: number }) {
   );
 }
 
+type OnlineRequest = { id: string; url: string; title: string | null; status: 'queued' | 'downloading' | 'analyzing' | 'failed'; canRemove: boolean };
+const ONLINE_REQUESTS = ['online-queue-requests'];
+function OnlineRequests() {
+  const client = useQueryClient();
+  const { data: requests = [] } = useQuery({
+    queryKey: ONLINE_REQUESTS,
+    queryFn: () => invoke<OnlineRequest[]>('load_online_queue_requests'),
+    refetchInterval: 2000,
+  });
+  const remove = useMutation({
+    mutationFn: (id: string) => invoke('remove_online_queue_request', { id }),
+    onSuccess: () => void client.invalidateQueries({ queryKey: ONLINE_REQUESTS }),
+    onError: (error: Error) => toast.error(error.message),
+  });
+  if (requests.length === 0) return null;
+  return (
+    <section className="rounded-lg border p-3">
+      <h2 className="mb-2 text-sm font-medium">{t('remote.onlineQueue.pending')}</h2>
+      {requests.map((request) => (
+        <div key={request.id} className="flex min-w-0 items-center gap-2 border-t py-2">
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-sm">{request.title ?? request.url}</p>
+            <p className="text-xs text-muted-foreground">{t(`remote.onlineQueue.${request.status}`)}</p>
+          </div>
+          {request.canRemove && <Button variant="ghost" size="icon" disabled={remove.isLoading} aria-label={t('common.actions.remove')} onClick={() => remove.mutate(request.id)}><Trash2Icon /></Button>}
+        </div>
+      ))}
+    </section>
+  );
+}
+
 /** Search + add. Owns its term so typing never re-renders the queue. */
 function RemoteSearch() {
   const { mutate: add, isLoading: adding } = useAddPlaybackQueueEntry();
   const [term, setTerm] = useState('');
+  const queryClient = useQueryClient();
+  const isLink = /^(https?:\/\/|(?:www\.)?(?:youtube\.com|youtu\.be|bilibili\.com|b23\.tv)\/)/i.test(term.trim());
+  const link = useMutation({
+    mutationFn: (url: string) => invoke('submit_online_queue_request', { url }),
+    onSuccess: () => {
+      setTerm('');
+      void queryClient.invalidateQueries({ queryKey: ONLINE_REQUESTS });
+      toast.success(t('remote.onlineQueue.accepted'));
+    },
+    onError: (error: Error) => toast.error(error.message),
+  });
   const [search, setSearch] = useState('');
   const [limit, setLimit] = useState(PAGE_SIZE);
   useEffect(() => {
@@ -215,7 +258,7 @@ function RemoteSearch() {
     }, 250);
     return () => clearTimeout(timer);
   }, [term]);
-  const enabled = search.length >= MIN_SEARCH_LENGTH;
+  const enabled = !isLink && search.length >= MIN_SEARCH_LENGTH;
 
   const { data: songs, isFetching, isPreviousData } = useQuery({
     queryKey: [...SONGS, 'remote-queue', search, limit],
@@ -244,10 +287,11 @@ function RemoteSearch() {
         <Input
           value={term}
           onChange={(event) => setTerm(event.target.value)}
-          placeholder={t('remote.queue.searchPlaceholder')}
-          aria-label={t('remote.queue.searchPlaceholder')}
+          placeholder={t('remote.onlineQueue.searchOrLink')}
+          aria-label={t('remote.onlineQueue.searchOrLink')}
           className="h-9 pr-10 pl-8 text-base"
-          type="search"
+          type="text"
+          onKeyDown={(event) => { if (event.key === "Enter" && isLink && !link.isLoading) link.mutate(term.trim()); }}
           autoComplete="off"
         />
         {term === '' ? null : (
@@ -264,6 +308,7 @@ function RemoteSearch() {
         )}
       </div>
 
+      {isLink && <Button className="h-11 w-full" disabled={link.isLoading} onClick={() => link.mutate(term.trim())}><LinkIcon />{t('remote.onlineQueue.addLink')}</Button>}
       {enabled && term.trim() === search ? (
         <div className="max-h-[min(45dvh,24rem)] overflow-y-auto">
           {results.length === 0 ? (
@@ -382,6 +427,7 @@ export function RoomQueue({ admin = false, ownerId, adminHeader }: {
       <div className={`min-h-0 min-w-0 flex-1 space-y-3 overflow-y-auto px-2 py-3 sm:px-4 ${canControl ? 'lg:border-r' : 'lg:col-span-2'}`}>
         <RemoteSearch />
         {canControl ? <RemoteBackgrounds /> : null}
+        <OnlineRequests />
         <QueueList
           entries={entries}
           disabled={reordering || removing}

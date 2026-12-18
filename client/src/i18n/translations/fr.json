@@ -1023,5 +1023,13 @@
   "remote.adminSetup.failed": "Impossible d’enregistrer le mot de passe. Vérifiez le dossier de données de l’hôte.",
   "remote.background.temporary": "Arrière-plan temporaire",
   "remote.background.saveTemporary": "Enregistrer définitivement",
-  "remote.background.clearTemporary": "Effacer le fond temporaire"
+  "remote.background.clearTemporary": "Effacer le fond temporaire",
+  "remote.onlineQueue.searchOrLink": "Rechercher ou coller un lien vidéo",
+  "remote.onlineQueue.addLink": "Ajouter le lien",
+  "remote.onlineQueue.pending": "Préparation des chansons",
+  "remote.onlineQueue.queued": "En attente",
+  "remote.onlineQueue.downloading": "Téléchargement",
+  "remote.onlineQueue.analyzing": "Analyse",
+  "remote.onlineQueue.failed": "Échec (supprimer et réessayer)",
+  "remote.onlineQueue.accepted": "Demande acceptée ; ajout après préparation"
 }

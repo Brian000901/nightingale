@@ -92,3 +92,7 @@ The server rate-limits failed admin logins.
 
 YouTube/Bilibili ingest, AI job integration, durable queue persistence and
 actual multi-device load testing remain follow-up work.
+
+## Remote URL requests and backgrounds
+
+Admin and User may submit a supported YouTube or Bilibili video link using the search field. Requests are tracked in memory, downloaded on the host and analyzed before they enter the playable queue; completion order may differ from submission order. Users may remove their own pending requests. A removed request does not cancel a shared download or analysis already in progress. Quick backgrounds are a session-only overlay, not a saved theme; source videos or the base theme return when it is cleared. Windows may defer removal of locked temporary media files until the next startup.

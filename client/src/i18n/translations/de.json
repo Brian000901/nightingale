@@ -1023,5 +1023,13 @@
   "remote.adminSetup.failed": "Passwort konnte nicht gespeichert werden. Prüfe den Datenordner des Hosts.",
   "remote.background.temporary": "Temporärer Hintergrund",
   "remote.background.saveTemporary": "Dauerhaft speichern",
-  "remote.background.clearTemporary": "Temporären Hintergrund entfernen"
+  "remote.background.clearTemporary": "Temporären Hintergrund entfernen",
+  "remote.onlineQueue.searchOrLink": "Songs suchen oder Videolink einfügen",
+  "remote.onlineQueue.addLink": "Link hinzufügen",
+  "remote.onlineQueue.pending": "Songs vorbereiten",
+  "remote.onlineQueue.queued": "Wartend",
+  "remote.onlineQueue.downloading": "Wird heruntergeladen",
+  "remote.onlineQueue.analyzing": "Analyse läuft",
+  "remote.onlineQueue.failed": "Fehlgeschlagen (entfernen und erneut versuchen)",
+  "remote.onlineQueue.accepted": "Anfrage angenommen; Song wird nach Fertigstellung eingereiht"
 }

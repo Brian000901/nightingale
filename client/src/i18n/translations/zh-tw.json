@@ -1023,5 +1023,13 @@
   "remote.adminSetup.failed": "無法儲存密碼，請檢查主機資料目錄後再試。",
   "remote.background.temporary": "暫存背景",
   "remote.background.saveTemporary": "永久儲存",
-  "remote.background.clearTemporary": "清除暫存背景"
+  "remote.background.clearTemporary": "清除暫存背景",
+  "remote.onlineQueue.searchOrLink": "搜尋歌曲或貼上影片連結",
+  "remote.onlineQueue.addLink": "加入連結歌曲",
+  "remote.onlineQueue.pending": "歌曲準備中",
+  "remote.onlineQueue.queued": "等待中",
+  "remote.onlineQueue.downloading": "下載中",
+  "remote.onlineQueue.analyzing": "分析中",
+  "remote.onlineQueue.failed": "失敗（刪除後重試）",
+  "remote.onlineQueue.accepted": "已接受點歌請求，準備完成後加入佇列"
 }

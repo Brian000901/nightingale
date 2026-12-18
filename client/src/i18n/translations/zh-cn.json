@@ -1023,5 +1023,13 @@
   "remote.adminSetup.failed": "无法保存密码，请检查主机数据目录后重试。",
   "remote.background.temporary": "临时背景",
   "remote.background.saveTemporary": "永久保存",
-  "remote.background.clearTemporary": "清除临时背景"
+  "remote.background.clearTemporary": "清除临时背景",
+  "remote.onlineQueue.searchOrLink": "搜索歌曲或粘贴视频链接",
+  "remote.onlineQueue.addLink": "添加链接歌曲",
+  "remote.onlineQueue.pending": "正在准备的歌曲",
+  "remote.onlineQueue.queued": "等待中",
+  "remote.onlineQueue.downloading": "下载中",
+  "remote.onlineQueue.analyzing": "分析中",
+  "remote.onlineQueue.failed": "失败（删除后重试）",
+  "remote.onlineQueue.accepted": "已接受点歌请求，准备完成后加入队列"
 }

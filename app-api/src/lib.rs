@@ -1,4 +1,5 @@
 mod vendor;
+mod online_queue;
 
 use std::{
     io::{Read, Seek, SeekFrom},
@@ -52,6 +53,7 @@ pub struct CommandState {
     playback_progress: Arc<Mutex<PlaybackProgress>>,
     playback_options: Arc<Mutex<PlaybackOptions>>,
     remote_microphones: Arc<Mutex<Vec<RemoteMicrophone>>>,
+    online_queue: Arc<online_queue::OnlineQueue>,
 }
 
 /// Bridges tool manager progress events into `state` (Tauri IPC or server WS)
@@ -84,6 +86,7 @@ impl CommandState {
             playback_progress: Arc::new(Mutex::new(PlaybackProgress::default())),
             playback_options: Arc::new(Mutex::new(PlaybackOptions::default())),
             remote_microphones: Arc::new(Mutex::new(Vec::new())),
+            online_queue: Arc::new(online_queue::OnlineQueue::default()),
         }
     }
 
@@ -370,7 +373,8 @@ pub fn notify_temporary_background_changed(state: &CommandState) {
 }
 pub fn user_command_allowed(name: &str) -> bool {
     matches!(name, "load_playback_queue" | "add_playback_queue_entry" | "remove_playback_queue_entry" |
-        "load_songs" | "load_interface_language" | "load_playback_status" | "load_playback_progress")
+        "load_songs" | "load_interface_language" | "load_playback_status" | "load_playback_progress" |
+        "submit_online_queue_request" | "load_online_queue_requests" | "remove_online_queue_request")
 }
 
 pub async fn dispatch_for_user(state: CommandState, name: &str, payload: Value, owner: &str) -> CmdResult {
@@ -502,6 +506,9 @@ async fn dispatch_inner(state: CommandState, name: &str, payload: Value, owner: 
         }
 
         // ── Playback queue ───────────────────────────────────────────────
+        "submit_online_queue_request" => online_queue::submit(state, payload, owner),
+        "load_online_queue_requests" => online_queue::load(&state, owner),
+        "remove_online_queue_request" => online_queue::remove(&state, payload, owner),
         "load_playback_queue" => {
             let entries = state.playback_queue.entries().map_err(ApiError::internal)?;
             Ok(serde_json::to_value(entries).map_err(serde_err)?)
@@ -564,6 +571,7 @@ async fn dispatch_inner(state: CommandState, name: &str, payload: Value, owner: 
             Ok(serde_json::to_value(entries).map_err(serde_err)?)
         }
         "clear_playback_queue" => {
+            online_queue::clear(&state)?;
             let entries = state.playback_queue.clear().map_err(ApiError::internal)?;
             events.emit("playback-queue-changed", &entries);
             Ok(serde_json::to_value(entries).map_err(serde_err)?)
