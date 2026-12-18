@@ -6,7 +6,9 @@ import {
   MicIcon,
   PackageIcon,
   PencilLineIcon,
+  QrCodeIcon,
   RefreshCwIcon,
+  RotateCcwIcon,
   ScrollTextIcon,
   Trash2Icon,
   XCircleIcon,
@@ -53,12 +55,45 @@ type BuildActionGroupsParams = {
   onChangeLanguage: () => void;
   onExport: () => void;
   onViewLyrics: () => void;
+  onOpenRemoteBg: () => void;
+  onRevertBackground: () => void;
   run: (
     message: string,
     action: () => void | boolean | undefined | Promise<void | boolean | undefined>,
     onFalse?: string,
   ) => () => Promise<void>;
 };
+
+function buildBackgroundGroup(
+  song: Song,
+  onOpenRemoteBg: () => void,
+  onRevertBackground: () => void,
+): ActionItemProps[] {
+  const hasCustomOverride =
+    song.custom_background_id !== null &&
+    song.custom_background_id !== undefined &&
+    song.custom_background_id !== '';
+
+  const items: ActionItemProps[] = [
+    {
+      icon: QrCodeIcon,
+      title: 'library.songDetails.songActions.phoneBackgroundQr',
+      description: 'library.songDetails.songActions.phoneBackgroundQrDescription',
+      onClick: onOpenRemoteBg,
+    },
+  ];
+
+  if (song.is_video && hasCustomOverride) {
+    items.push({
+      icon: RotateCcwIcon,
+      title: 'library.songDetails.songActions.revertOriginalVideo',
+      description: 'library.songDetails.songActions.revertOriginalVideoDescription',
+      onClick: onRevertBackground,
+    });
+  }
+
+  return items;
+}
 
 export function buildActionGroups({
   song,
@@ -70,6 +105,8 @@ export function buildActionGroups({
   onChangeLanguage,
   onExport,
   onViewLyrics,
+  onOpenRemoteBg,
+  onRevertBackground,
   run,
 }: BuildActionGroupsParams): ActionItemProps[][] {
   const groups: ActionItemProps[][] = [];
@@ -120,6 +157,8 @@ export function buildActionGroups({
       },
     ]);
   }
+
+  groups.push(buildBackgroundGroup(song, onOpenRemoteBg, onRevertBackground));
 
   if (supportsAnalysisActions) {
     // LRC-provided songs have no AI-generated stems/timing to rebuild, so the

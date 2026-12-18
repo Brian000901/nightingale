@@ -110,7 +110,7 @@ impl AppState {
             })
     }
 
-    fn remote_base(&self, headers: &HeaderMap) -> Option<String> {
+    pub fn remote_base(&self, headers: &HeaderMap) -> Option<String> {
         if let Some(base) = self.address.base.clone() {
             return Some(base);
         }

@@ -1,4 +1,4 @@
-import { Disc3Icon, FolderIcon, MusicIcon } from 'lucide-react';
+import { Disc3Icon, FolderIcon, LinkIcon, MusicIcon } from 'lucide-react';
 
 import { useDialog } from '@/features/menu/hooks/use-dialog';
 import { useLibrarySourceActions } from '@/features/sources/hooks/use-library-source-actions';
@@ -49,19 +49,43 @@ export const EmptyLibrary = () => {
         </EmptyDescription>
       </EmptyHeader>
       <EmptyContent className="max-w-lg flex-col justify-center gap-2 sm:flex-row sm:flex-wrap">
-        <Button variant="outline" onClick={() => setMode('plex-connect')} disabled={isPending}>
+        <Button
+          type="button"
+          variant="outline"
+          onClick={() => setMode('online-import')}
+          disabled={isPending}
+        >
+          <LinkIcon />
+          {t('onlineImport.importUrl')}
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          onClick={() => setMode('plex-connect')}
+          disabled={isPending}
+        >
           <PlexIcon />
           {t('library.emptyLibrary.connectPlex')}
         </Button>
-        <Button variant="outline" onClick={() => setMode('navidrome-connect')} disabled={isPending}>
+        <Button
+          type="button"
+          variant="outline"
+          onClick={() => setMode('navidrome-connect')}
+          disabled={isPending}
+        >
           <Disc3Icon />
           {t('library.emptyLibrary.connectNavidrome')}
         </Button>
-        <Button variant="outline" onClick={() => setMode('jellyfin-connect')} disabled={isPending}>
+        <Button
+          type="button"
+          variant="outline"
+          onClick={() => setMode('jellyfin-connect')}
+          disabled={isPending}
+        >
           <JellyfinIcon />
           {t('library.emptyLibrary.connectJellyfin')}
         </Button>
-        <Button variant="outline" onClick={() => selectFolder()} disabled={isPending}>
+        <Button type="button" variant="outline" onClick={() => selectFolder()} disabled={isPending}>
           <FolderIcon />
           {t('library.emptyLibrary.selectFolder')}
         </Button>

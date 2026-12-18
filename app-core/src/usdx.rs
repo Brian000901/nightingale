@@ -545,6 +545,7 @@ pub(crate) fn build_usdx_song(path: &Path, cache: &CacheDir) -> Result<Song, Nig
         usdx: Some(bundle),
         origin: crate::song::SongOrigin::LocalFile,
         no_stems: false,
+        custom_background_id: None,
     };
 
     Ok(song)

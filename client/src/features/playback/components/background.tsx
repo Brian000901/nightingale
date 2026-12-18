@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
+import { resolveErrorFallbackKind } from '@/features/playback/lib/background-precedence';
 import { usePlaybackMicActions } from '@/features/playback/providers/playback-mic-context';
 import { usePlaybackStartupActions } from '@/features/playback/providers/playback-startup-context';
 import { usePlaybackThemeState } from '@/features/playback/providers/playback-theme-context';
@@ -63,9 +64,19 @@ function CustomBranch({ isPlaying }: { isPlaying: boolean }) {
   );
 }
 
-function FallbackBackground({ isPlaying }: { isPlaying: boolean }) {
+function FallbackBackground({
+  fallbackKind,
+  isPlaying,
+}: {
+  fallbackKind: 'source' | 'shader';
+  isPlaying: boolean;
+}) {
   const { reactiveRef } = usePlaybackMicActions();
   const { ready } = useBackgroundLifecycle();
+
+  if (fallbackKind === 'source') {
+    return <SourceVideo isActive />;
+  }
 
   return (
     <ShaderVisualizer
@@ -86,6 +97,12 @@ function ActiveBackground() {
   const failedRef = useRef(false);
   const [settled, setSettled] = useState(false);
   const [fallback, setFallback] = useState(false);
+
+  const hasSourceVideo = typeof sourceVideoPath === 'string' && sourceVideoPath !== '';
+  const fallbackKind = resolveErrorFallbackKind({
+    failedThemeKind: theme.kind,
+    hasSourceVideo,
+  });
 
   const ready = useCallback(() => {
     if (readyRef.current || (failedRef.current && !fallback)) {
@@ -122,12 +139,10 @@ function ActiveBackground() {
     <BackgroundLifecycleContext.Provider value={lifecycle}>
       <div className="fixed inset-0">
         {fallback ? (
-          <FallbackBackground isPlaying={isPlaying} />
+          <FallbackBackground fallbackKind={fallbackKind} isPlaying={isPlaying} />
         ) : (
           <>
-            {typeof sourceVideoPath === 'string' && sourceVideoPath !== '' && (
-              <SourceVideo isActive={theme.kind === 'source'} />
-            )}
+            {hasSourceVideo && <SourceVideo isActive={theme.kind === 'source'} />}
             {theme.kind === 'shader' && (
               <ShaderBranch id={theme.id} shaderIndex={theme.shaderIndex} isPlaying={isPlaying} />
             )}

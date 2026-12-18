@@ -205,6 +205,10 @@ pub(crate) fn source_for_song_from_config(
         SongOrigin::Jellyfin { .. } => "jellyfin",
         SongOrigin::Navidrome { .. } => "navidrome",
         SongOrigin::Plex { .. } => "plex",
+        SongOrigin::OnlineVideo { platform, .. } => match platform {
+            crate::online_import::OnlineVideoPlatform::YouTube => "online-youtube",
+            crate::online_import::OnlineVideoPlatform::Bilibili => "online-bilibili",
+        },
     };
     let mut matching = config
         .library_sources
@@ -216,14 +220,15 @@ pub(crate) fn source_for_song_from_config(
         return source_from_entry(entry);
     }
 
-    if matches!(song.origin, SongOrigin::LocalFile)
-        && let Some(entry) = config.library_sources.iter().find(|entry| {
-            matches!(
-                &entry.source,
-                LibrarySource::Folder { path } if song.path.starts_with(path)
-            )
-        })
-    {
+    if matches!(
+        song.origin,
+        SongOrigin::LocalFile | SongOrigin::OnlineVideo { .. }
+    ) && let Some(entry) = config.library_sources.iter().find(|entry| {
+        matches!(
+            &entry.source,
+            LibrarySource::Folder { path } if song.path.starts_with(path)
+        )
+    }) {
         return source_from_entry(entry);
     }
 

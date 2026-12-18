@@ -226,6 +226,13 @@ const songOriginSchema: z.ZodType<SongOrigin> = z.discriminatedUnion('kind', [
     container: nullableString,
     cover_tag: nullableString,
   }),
+  z.object({
+    kind: z.literal('online_video'),
+    platform: z.enum(['youtube', 'bilibili']),
+    video_id: z.string(),
+    source_url: z.string(),
+    page: z.number().int().nullable().optional(),
+  }),
 ]);
 
 export const songSchema: z.ZodType<Song> = z.object({
@@ -249,6 +256,7 @@ export const songSchema: z.ZodType<Song> = z.object({
   usdx: usdxBundleSchema.nullable(),
   origin: songOriginSchema,
   no_stems: z.boolean(),
+  custom_background_id: z.string().nullable().optional(),
 });
 
 export const webBootstrapSchema = z.object({

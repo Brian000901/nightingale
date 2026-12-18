@@ -17,6 +17,7 @@ export type DialogMode =
   | 'jellyfin-connect'
   | 'navidrome-connect'
   | 'plex-connect'
+  | 'online-import'
   | { mode: 'language'; song: Song }
   | { mode: 'edit-lyrics'; song: Song }
   | { mode: 'view-lyrics'; song: Song }

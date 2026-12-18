@@ -126,7 +126,10 @@ fn resolve_transcript_path(cache: &CacheDir, file_hash: &str) -> PathBuf {
 /// Resolve the on-disk original media for a song, materializing remote sources
 /// on demand. Used for LRC-provided songs played without stem separation.
 fn resolve_original_media(song: &Song, cache: &CacheDir) -> String {
-    if matches!(song.origin, SongOrigin::LocalFile) {
+    if matches!(
+        song.origin,
+        SongOrigin::LocalFile | SongOrigin::OnlineVideo { .. }
+    ) {
         return song.path.to_string_lossy().into_owned();
     }
     match crate::source::source_for_song(song) {
@@ -343,7 +346,10 @@ pub fn ensure_playable_source_video(file_hash: &str) -> Result<Option<String>, N
     // file before we can decide whether it needs ffmpeg transcoding. Folder
     // file before we can decide whether it needs ffmpeg transcoding. Folder
     // sources are no-ops here (the trait just hands `song.path` back).
-    let materialised = if matches!(song.origin, SongOrigin::LocalFile) {
+    let materialised = if matches!(
+        song.origin,
+        SongOrigin::LocalFile | SongOrigin::OnlineVideo { .. }
+    ) {
         None
     } else {
         let source = crate::source::source_for_song(&song)?;

@@ -245,6 +245,7 @@ impl PlexSource {
                 cover_tag,
             },
             no_stems: false,
+            custom_background_id: None,
         })
     }
 

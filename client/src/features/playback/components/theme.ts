@@ -1,3 +1,4 @@
+import { resolveInitialBackgroundKey } from '@/features/playback/lib/background-precedence';
 import { videoFlavorLabel, type VideoFlavor } from '@/features/playback/lib/video-flavor';
 import { t } from '@/i18n';
 import type { BackgroundSelection } from '@/types/BackgroundSelection';
@@ -80,26 +81,19 @@ export function initialThemeKey(input: {
   hasSourceVideo: boolean;
   selection: BackgroundSelection | null | undefined;
   legacyIndex: number;
+  customBackgroundId?: string | null;
 }): string {
-  if (input.hasSourceVideo) {
-    return 'source';
-  }
-  if (input.selection !== null && input.selection !== undefined) {
-    const selected = selectionKey(input.selection);
-    if (input.themes.some((theme) => themeKey(theme) === selected)) {
-      return selected;
-    }
-  }
-  const pitchGuideIndex = shaders.findIndex((shader) => shader.id === PITCH_GUIDE_SHADER_ID);
-  const legacyIndex =
-    input.legacyIndex >= pitchGuideIndex ? input.legacyIndex + 1 : input.legacyIndex;
-  if (legacyIndex >= 0 && legacyIndex < input.themes.length) {
-    const legacy = input.themes[legacyIndex];
-    if (legacy.kind !== 'source') {
-      return themeKey(legacy);
-    }
-  }
-  return themeKey(input.themes[0]);
+  return resolveInitialBackgroundKey({
+    themes: input.themes,
+    config: {
+      last_background: input.selection ?? null,
+      last_theme: input.legacyIndex,
+    },
+    song: {
+      is_video: input.hasSourceVideo,
+      custom_background_id: input.customBackgroundId ?? null,
+    },
+  });
 }
 
 export function selectionForTheme(theme: PlaybackTheme): BackgroundSelection | null {

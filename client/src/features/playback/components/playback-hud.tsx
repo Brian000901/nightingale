@@ -3,6 +3,8 @@ import {
   EarIcon,
   ImageIcon,
   MicIcon,
+  QrCodeIcon,
+  RotateCcwIcon,
   SlidersHorizontalIcon,
   VideoIcon,
 } from 'lucide-react';
@@ -10,6 +12,10 @@ import { forwardRef, memo, useEffect, useRef, useState, type ReactNode } from 'r
 
 import type { MicDevice } from '@/features/microphone/queries/use-mic-devices';
 import { usePlaybackConfigPersist } from '@/features/playback/hooks/use-playback-config-persist';
+import {
+  describeBackgroundSource,
+  type BackgroundSourceKind,
+} from '@/features/playback/lib/background-precedence';
 import { FLAVORS, videoFlavorLabel, type VideoFlavor } from '@/features/playback/lib/video-flavor';
 import {
   usePlaybackMicActions,
@@ -24,7 +30,8 @@ import {
 } from '@/features/playback/providers';
 import { computeLyricGapCaption, findCurrentSegment } from '@/features/playback/utils/lyrics-gap';
 import { playerDisplayName } from '@/features/playback/utils/player-display-name';
-import { t, useTranslation } from '@/i18n';
+import { RemoteBgUploadDialog } from '@/features/settings/components/remote-bg-upload-dialog';
+import { t, useTranslation, type TranslationKey } from '@/i18n';
 import { Checkbox } from '@/shared/components/ui/checkbox';
 import {
   Select,
@@ -62,6 +69,19 @@ const HUD_SELECT_CLASS =
   'w-full border-white/25 bg-white/10 text-white/80 hover:bg-white/15 [&_svg]:text-white/50';
 const OFF_MIC = 'off';
 const TOUCH_QUERIES = ['(pointer: coarse)', '(any-pointer: coarse)'];
+
+const BACKGROUND_SOURCE_KEYS: Record<BackgroundSourceKind, TranslationKey> = {
+  original_video: 'playback.background.sourceOriginalVideo',
+  custom_image: 'playback.background.sourceCustomImage',
+  custom_video: 'playback.background.sourceCustomVideo',
+  custom_shader: 'playback.background.sourceCustomShader',
+  pixabay: 'playback.background.sourceStockVideo',
+  built_in_shader: 'playback.background.sourceShader',
+};
+
+function backgroundSourceLabel(kind: BackgroundSourceKind): string {
+  return t(BACKGROUND_SOURCE_KEYS[kind]);
+}
 
 function hasTouchInput(): boolean {
   return (
@@ -258,6 +278,49 @@ function FlavorSetting({
   );
 }
 
+function BackgroundQuickControls({
+  theme,
+  songIsVideo,
+  songCustomBackgroundId,
+  onOpenRemoteBg,
+  onRevertToOriginalVideo,
+}: {
+  theme: PlaybackTheme;
+  songIsVideo: boolean;
+  songCustomBackgroundId: string | null;
+  onOpenRemoteBg: () => void;
+  onRevertToOriginalVideo: () => void;
+}) {
+  const sourceDesc = describeBackgroundSource(theme, { is_video: songIsVideo });
+  const showRevert = songIsVideo && (theme.kind !== 'source' || songCustomBackgroundId !== null);
+
+  return (
+    <div className="flex flex-wrap items-center justify-end gap-1.5 pt-0.5">
+      <span className="inline-flex items-center rounded-full border border-white/20 bg-black/35 px-2 py-0.5 text-[0.65rem] font-medium text-white/80">
+        {backgroundSourceLabel(sourceDesc.kind)}
+      </span>
+      <button
+        type="button"
+        onClick={onOpenRemoteBg}
+        className="inline-flex items-center gap-1 rounded-sm border border-white/25 bg-white/10 px-2 py-0.5 text-[0.68rem] text-white/85 transition-colors hover:bg-white/20 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f3ead7]"
+      >
+        <QrCodeIcon className="size-3" aria-hidden="true" />
+        <span>{t('playback.background.phonePhotoQr')}</span>
+      </button>
+      {showRevert && (
+        <button
+          type="button"
+          onClick={onRevertToOriginalVideo}
+          className="inline-flex items-center gap-1 rounded-sm border border-white/30 bg-white/15 px-2 py-0.5 text-[0.68rem] text-white transition-colors hover:bg-white/25 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f3ead7]"
+        >
+          <RotateCcwIcon className="size-3" aria-hidden="true" />
+          <span>{t('playback.background.revertToOriginalVideo')}</span>
+        </button>
+      )}
+    </div>
+  );
+}
+
 function SettingsInfo({
   devices,
   selectedMicId,
@@ -268,8 +331,11 @@ function SettingsInfo({
   themes,
   theme,
   videoFlavor,
+  songIsVideo,
+  songCustomBackgroundId,
   showShortcuts,
   expanded,
+  onOpenRemoteBg,
 }: {
   devices: readonly MicDevice[];
   selectedMicId: string | null;
@@ -280,11 +346,14 @@ function SettingsInfo({
   themes: readonly PlaybackTheme[];
   theme: PlaybackTheme;
   videoFlavor: VideoFlavor;
+  songIsVideo: boolean;
+  songCustomBackgroundId: string | null;
   showShortcuts: boolean;
   expanded: boolean;
+  onOpenRemoteBg: () => void;
 }) {
   const { handleToggleMic, handleToggleMicMonitor, selectMic } = usePlaybackMicActions();
-  const { selectFlavor, selectTheme } = usePlaybackThemeActions();
+  const { selectFlavor, selectTheme, revertToOriginalVideo } = usePlaybackThemeActions();
 
   const changeMic = (value: string) => {
     if (value !== OFF_MIC) {
@@ -328,6 +397,14 @@ function SettingsInfo({
         onSelectFlavor={selectFlavor}
         shortcut={showShortcuts ? <ShortcutKeys keys={['T']} /> : undefined}
         showShortcuts={showShortcuts}
+      />
+
+      <BackgroundQuickControls
+        theme={theme}
+        songIsVideo={songIsVideo}
+        songCustomBackgroundId={songCustomBackgroundId}
+        onOpenRemoteBg={onOpenRemoteBg}
+        onRevertToOriginalVideo={() => void revertToOriginalVideo()}
       />
     </>
   );
@@ -378,15 +455,18 @@ function SettingsToggle({ view, onToggle }: { view: SettingsView; onToggle: () =
 function HudSettings({
   config,
   showShortcuts,
+  onOpenRemoteBg,
 }: {
   config: AppConfig | null;
   showShortcuts: boolean;
+  onOpenRemoteBg: () => void;
 }) {
   const view = parseSettingsView(config?.playback_hud_view);
   const persistConfig = usePlaybackConfigPersist(config);
   const { devices, selectedMicId, micUserEnabled, micName, micMonitorUserEnabled, multiplayer } =
     usePlaybackMicState();
-  const { theme, themes, videoFlavor } = usePlaybackThemeState();
+  const { theme, themes, videoFlavor, songIsVideo, songCustomBackgroundId } =
+    usePlaybackThemeState();
 
   return (
     <div className="mt-2 hidden flex-col sm:flex">
@@ -413,8 +493,11 @@ function HudSettings({
             themes={themes}
             theme={theme}
             videoFlavor={videoFlavor}
+            songIsVideo={songIsVideo}
+            songCustomBackgroundId={songCustomBackgroundId}
             showShortcuts={showShortcuts}
             expanded={view === 'expanded'}
+            onOpenRemoteBg={onOpenRemoteBg}
           />
         </div>
       )}
@@ -559,7 +642,15 @@ function PlaybackHudImpl({
   useTranslation();
   const { duration, guideAvailable, paused } = usePlaybackTransportState();
   const { subscribe, getCurrentTime, handlePause, handleContinue } = usePlaybackTransportActions();
-  const { theme, themes, videoFlavor } = usePlaybackThemeState();
+  const {
+    theme,
+    themes,
+    videoFlavor,
+    songFileHash,
+    songTitle,
+    songIsVideo,
+    songCustomBackgroundId,
+  } = usePlaybackThemeState();
   const { firstSegmentStart, lastSegmentEnd, introSkipLeadSec, segments, transcriptSource } =
     usePlaybackTranscriptState();
   const { handleSkipIntro, handleSkipOutro } = usePlaybackTranscriptActions();
@@ -573,6 +664,8 @@ function PlaybackHudImpl({
     multiplayer,
     players,
   } = usePlaybackMicState();
+
+  const [remoteBgOpen, setRemoteBgOpen] = useState(false);
 
   const skipIntroRef = useRef<HTMLButtonElement>(null);
   const skipOutroRef = useRef<HTMLButtonElement>(null);
@@ -675,7 +768,11 @@ function PlaybackHudImpl({
             )}
             <div className="my-1.5 hidden h-px w-full bg-white/20 sm:block" aria-hidden="true" />
           </div>
-          <HudSettings config={config} showShortcuts={showShortcuts} />
+          <HudSettings
+            config={config}
+            showShortcuts={showShortcuts}
+            onOpenRemoteBg={() => setRemoteBgOpen(true)}
+          />
           <div className="mt-2 flex w-[min(14rem,80vw)] flex-col gap-2 sm:hidden">
             <PlaybackVolumeControl config={config} showShortcuts={false} expanded />
             <SettingsInfo
@@ -688,8 +785,11 @@ function PlaybackHudImpl({
               themes={themes}
               theme={theme}
               videoFlavor={videoFlavor}
+              songIsVideo={songIsVideo}
+              songCustomBackgroundId={songCustomBackgroundId}
               showShortcuts={false}
               expanded
+              onOpenRemoteBg={() => setRemoteBgOpen(true)}
             />
           </div>
         </div>
@@ -708,6 +808,13 @@ function PlaybackHudImpl({
         position={position}
         noStems={!guideAvailable}
         micActive={micUserEnabled}
+      />
+
+      <RemoteBgUploadDialog
+        open={remoteBgOpen}
+        onOpenChange={setRemoteBgOpen}
+        fileHash={songFileHash}
+        songTitle={songTitle}
       />
     </>
   );

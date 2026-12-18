@@ -21,6 +21,7 @@ import { useShouldRunSetup } from '@/features/setup/hooks/use-should-run-setup';
 import { FolderConnectDialog } from '@/features/sources/components/folder-connect';
 import { JellyfinConnectDialog } from '@/features/sources/components/jellyfin-connect';
 import { NavidromeConnectDialog } from '@/features/sources/components/navidrome-connect';
+import { OnlineImportDialog } from '@/features/sources/components/online-import-dialog';
 import { PlexConnectDialog } from '@/features/sources/components/plex-connect';
 import { UpdateDialog } from '@/features/updates/components';
 import { SidebarInset } from '@/shared/components/ui/sidebar';
@@ -31,6 +32,7 @@ const SourceDialogs = ({ mode }: { mode: DialogMode }) => (
     {mode === 'jellyfin-connect' && <JellyfinConnectDialog />}
     {mode === 'navidrome-connect' && <NavidromeConnectDialog />}
     {mode === 'plex-connect' && <PlexConnectDialog />}
+    {mode === 'online-import' && <OnlineImportDialog />}
   </>
 );
 

@@ -10,10 +10,13 @@ mod lrc;
 mod lyrics;
 pub mod media_server;
 pub mod nge_format;
+pub mod online_auth;
+pub mod online_import;
 mod playback;
 mod playback_queue;
 mod playback_session;
 mod profile;
+pub mod remote_bg_upload;
 mod remote_control;
 mod scanner;
 mod secret;
@@ -32,7 +35,8 @@ pub use backgrounds::{
     BackgroundSelection, CustomBackground, CustomBackgroundKind, CustomBackgroundSource,
     MAX_BACKGROUND_UPLOAD_BYTES, add_custom_background_url, custom_background_kind_for_name,
     custom_background_max_bytes, import_custom_background_file, load_custom_background_shader,
-    remove_custom_background, resolve_custom_background_path,
+    register_sanitized_image_background, remove_custom_background, resolve_custom_background_path,
+    resolve_managed_image_file,
 };
 pub use cache::{
     CacheDir, CachePaths, CacheStats, cache_roots, change_app_data_path, clear_models,
@@ -52,6 +56,16 @@ pub use lyrics::{
     search_lrclib_for_hash,
 };
 pub use media_server::{MediaEndpoint, local_media_roots};
+pub use online_auth::{
+    BilibiliQrPollResult, BilibiliQrPollStatus, BilibiliQrStart, DetectedBrowser,
+    DetectedBrowserProfile, OnlineAuthCapabilities, OnlineAuthMethod, OnlineAuthOverview,
+    OnlineAuthStatus, OnlineAuthTestResult, PlatformAuthRecord,
+};
+pub use online_import::{
+    DetectedJsRuntime, ImportLimits, JsRuntimeKind, JsRuntimeStatus, OnlineImportError,
+    OnlineImportProgress, OnlineVideoMetadata, OnlineVideoPlatform, ParsedOnlineUrl,
+    detect_js_runtime, parse_online_url,
+};
 pub use playback::{
     AudioPaths, PixabayVideoDownloaded, ShiftDone, ShiftResult, StemsReady,
     download_pixabay_videos, ensure_mp3_stems, ensure_mp3_stems_ready_payload,
@@ -62,6 +76,10 @@ pub use playback::{
 pub use playback_queue::{PlaybackQueue, PlaybackQueueEntry};
 pub use playback_session::{PlaybackPlayer, PlaybackSession, PlaybackSessionStore};
 pub use profile::ProfileStore;
+pub use remote_bg_upload::{
+    CreatedUploadToken, MAX_REMOTE_IMAGE_BYTES, TokenAuthError, UploadScope, UploadTokenManager,
+    UploadTokenSessionInfo, configured_token_ttl, global_upload_token_manager,
+};
 pub use remote_control::{REMOTE_PORT, RemoteControl, RemoteInfo, lan_base, lan_ip};
 pub use scanner::{CacheReconcileSummary, reconcile_cache, start_scan};
 pub use song::{Song, SongOrigin};
@@ -206,4 +224,241 @@ pub fn startup() -> Result<(), String> {
     }
 
     Ok(())
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export)]
+pub struct OnlineImportResult {
+    pub song: Song,
+    pub already_existed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_count: Option<u32>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export)]
+pub struct RemoteBackgroundUploadResult {
+    pub background: CustomBackground,
+    pub config: AppConfig,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub song: Option<Song>,
+}
+
+/// Imports a YouTube or Bilibili video URL into the local Nightingale library
+/// via yt-dlp, reusing the existing video playback and ML analysis pipeline.
+pub fn import_online_song(
+    raw_url: &str,
+    auto_analyze: bool,
+    on_progress: impl Fn(OnlineImportProgress),
+) -> Result<OnlineImportResult, OnlineImportError> {
+    let mut parsed = parse_online_url(raw_url)?;
+    on_progress(OnlineImportProgress {
+        stage: "validating".to_string(),
+        message: "Validating URL".to_string(),
+        url: parsed.canonical_url.clone(),
+        percent: Some(5),
+    });
+
+    if parsed.is_short_link {
+        parsed = online_import::resolve_b23_short_link(&parsed)?;
+    }
+
+    if let Ok(Some(existing)) =
+        library_db::find_online_video_song(parsed.platform, &parsed.video_id, parsed.page)
+        && existing.path.is_file()
+    {
+        return Ok(OnlineImportResult {
+            song: existing,
+            already_existed: true,
+            page_count: None,
+            warnings: Vec::new(),
+        });
+    }
+
+    let cache = CacheDir::new();
+    let songs_cache = cache::songs_cache_dir();
+    let imports_dir = songs_cache.join("imports");
+    let limits = ImportLimits::from_env();
+    let completed = match online_import::execute_import_pipeline(
+        &online_import::RealYtDlpRunner,
+        &parsed,
+        &limits,
+        &imports_dir,
+        &songs_cache,
+        &on_progress,
+    ) {
+        Ok(completed) => completed,
+        Err(err) => {
+            if matches!(
+                err,
+                OnlineImportError::LoginRequired(_)
+                    | OnlineImportError::AgeRestricted(_)
+                    | OnlineImportError::MembershipRequired(_)
+                    | OnlineImportError::AuthExpired(_)
+            ) {
+                let was_configured = online_auth::mark_platform_expired_if_configured(
+                    parsed.platform,
+                    err.code(),
+                    &err.to_string(),
+                );
+                if was_configured && let OnlineImportError::LoginRequired(msg) = err {
+                    return Err(OnlineImportError::AuthExpired(msg));
+                }
+            }
+            return Err(err);
+        }
+    };
+
+    let album_art_path = completed
+        .album_art_path
+        .or_else(|| song::extract_video_thumbnail_to_cache(&completed.final_path, &cache));
+
+    let source_id = match parsed.platform {
+        OnlineVideoPlatform::YouTube => "online-youtube",
+        OnlineVideoPlatform::Bilibili => "online-bilibili",
+    };
+    let album = match parsed.platform {
+        OnlineVideoPlatform::YouTube => "YouTube",
+        OnlineVideoPlatform::Bilibili => "Bilibili",
+    };
+
+    let song = Song {
+        path: completed.final_path,
+        file_hash: completed.file_hash,
+        source_id: Some(source_id.to_string()),
+        title: completed.metadata.title,
+        artist: completed.metadata.artist,
+        album: album.to_string(),
+        genre: None,
+        duration_secs: completed.metadata.duration_secs,
+        album_art_path,
+        is_analyzed: false,
+        language: None,
+        transcript_source: None,
+        key: None,
+        override_key: None,
+        tempo: 1.0,
+        key_offset: 0,
+        is_video: true,
+        usdx: None,
+        origin: SongOrigin::OnlineVideo {
+            platform: parsed.platform,
+            video_id: parsed.video_id,
+            source_url: parsed.canonical_url,
+            page: parsed.page,
+        },
+        no_stems: false,
+        custom_background_id: None,
+    };
+
+    if let Err(error) = library_db::upsert_imported_song(&song) {
+        let _ = std::fs::remove_file(&song.path);
+        return Err(OnlineImportError::DownloadFailed(format!(
+            "failed saving song: {error}"
+        )));
+    }
+
+    if auto_analyze && is_ready() {
+        let _ = enqueue(SongTarget::Hashes {
+            hashes: vec![song.file_hash.clone()],
+        });
+    }
+
+    on_progress(OnlineImportProgress {
+        stage: "done".to_string(),
+        message: "Import complete".to_string(),
+        url: match &song.origin {
+            SongOrigin::OnlineVideo { source_url, .. } => source_url.clone(),
+            _ => String::new(),
+        },
+        percent: Some(100),
+    });
+
+    let mut warnings = Vec::new();
+    for warning in completed.warnings {
+        if !warning.trim().is_empty() && !warnings.iter().any(|existing| existing == &warning) {
+            warnings.push(warning);
+        }
+    }
+
+    Ok(OnlineImportResult {
+        song,
+        already_existed: false,
+        page_count: completed.metadata.page_count,
+        warnings,
+    })
+}
+
+/// Persists (or clears when `None`) a per-song custom background override.
+pub fn set_song_custom_background(
+    file_hash: &str,
+    background_id: Option<&str>,
+) -> Result<Song, String> {
+    let mut song = library_db::load_song_by_hash(file_hash)
+        .map_err(|error| format!("failed loading song: {error}"))?
+        .ok_or_else(|| "song not found".to_string())?;
+
+    if let Some(bg_id) = background_id {
+        let config = AppConfig::load();
+        let bg = config
+            .custom_backgrounds
+            .iter()
+            .find(|item| item.id == bg_id)
+            .ok_or_else(|| "custom background not found".to_string())?;
+        if matches!(bg.source, CustomBackgroundSource::Managed { .. }) {
+            let _ = resolve_custom_background_path(bg_id)?;
+        }
+        song.custom_background_id = Some(bg_id.to_string());
+    } else {
+        song.custom_background_id = None;
+    }
+
+    library_db::update_song_fields(file_hash, &song)
+        .map_err(|error| format!("failed saving song background: {error}"))?;
+    Ok(song)
+}
+
+/// Validates, re-encodes (stripping EXIF), persists, and optionally applies a
+/// remotely uploaded image background.
+pub fn import_sanitized_remote_background(
+    temp_path: &std::path::Path,
+    display_name: &str,
+    scope: &UploadScope,
+) -> Result<RemoteBackgroundUploadResult, String> {
+    let ffmpeg = online_import::find_ffmpeg()
+        .ok_or_else(|| "ffmpeg is required to validate and sanitize uploaded images".to_string())?;
+    let sanitized = remote_bg_upload::sanitize_and_reencode_image(
+        temp_path,
+        &backgrounds::backgrounds_dir(),
+        &ffmpeg,
+    )
+    .map_err(|error| error.to_string())?;
+
+    let (background, config) =
+        register_sanitized_image_background(display_name.to_string(), &sanitized)?;
+
+    let song = match scope {
+        UploadScope::Song { file_hash } => {
+            match set_song_custom_background(file_hash, Some(&background.id)) {
+                Ok(song) => Some(song),
+                Err(error) => {
+                    let _ = remove_custom_background(&background.id);
+                    return Err(error);
+                }
+            }
+        }
+        UploadScope::Library => None,
+    };
+
+    Ok(RemoteBackgroundUploadResult {
+        background,
+        config,
+        song,
+    })
+}
+
+pub fn qr_svg_for_url(url: &str) -> Option<String> {
+    remote_control::qr_svg_public(url)
 }

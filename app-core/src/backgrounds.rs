@@ -49,7 +49,7 @@ pub enum BackgroundSelection {
     Custom { id: String },
 }
 
-fn backgrounds_dir() -> PathBuf {
+pub(crate) fn backgrounds_dir() -> PathBuf {
     nightingale_dir().join("backgrounds")
 }
 
@@ -179,9 +179,18 @@ fn validate_remote_url(value: &str) -> Result<Url, String> {
     if url.scheme() != "https" {
         return Err("background URL must use HTTPS".into());
     }
-    if url.host_str().is_none() || !url.username().is_empty() || url.password().is_some() {
-        return Err("background URL must not contain credentials and must include a host".into());
+    let Some(host) = url.host_str() else {
+        return Err("background URL must include a host".into());
+    };
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("background URL must not contain credentials".into());
     }
+    if url.path().to_ascii_lowercase().ends_with(".svg") {
+        return Err("SVG backgrounds are not permitted".into());
+    }
+    let port = url.port_or_known_default().unwrap_or(443);
+    crate::online_import::verify_public_host(host, port)
+        .map_err(|error| format!("background URL blocked: {error}"))?;
     Ok(url)
 }
 
@@ -261,7 +270,67 @@ pub fn remove_custom_background(id: &str) -> Result<AppConfig, String> {
         config.last_background = None;
     }
     config.save();
+    let _ = crate::library_db::clear_song_background_id(id);
     Ok(config)
+}
+
+static REGISTER_BG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub fn register_sanitized_image_background(
+    name: String,
+    sanitized: &crate::remote_bg_upload::SanitizedImage,
+) -> Result<(CustomBackground, AppConfig), String> {
+    let _guard = REGISTER_BG_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let name = match normalized_name(&name) {
+        Ok(name) => name,
+        Err(error) => {
+            let _ = std::fs::remove_file(&sanitized.path);
+            return Err(error);
+        }
+    };
+    let mut config = AppConfig::load();
+    if config.custom_backgrounds.len() >= crate::remote_bg_upload::MAX_CUSTOM_BACKGROUNDS_QUOTA {
+        let _ = std::fs::remove_file(&sanitized.path);
+        return Err(format!(
+            "custom background limit reached ({})",
+            crate::remote_bg_upload::MAX_CUSTOM_BACKGROUNDS_QUOTA
+        ));
+    }
+    let background = CustomBackground {
+        id: sanitized.id.clone(),
+        name,
+        background_type: CustomBackgroundKind::Image,
+        source: CustomBackgroundSource::Managed {
+            file_name: sanitized.file_name.clone(),
+        },
+    };
+    config.custom_backgrounds.push(background.clone());
+    config.save();
+    Ok((background, config))
+}
+
+pub fn resolve_managed_image_file(id: &str) -> Result<(PathBuf, &'static str), String> {
+    if id.len() != 32 || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return Err("invalid background identifier".into());
+    }
+    let (kind, path) = managed_background(id)?;
+    if kind != CustomBackgroundKind::Image {
+        return Err("custom background is not an image".into());
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    let mime = match ext.as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "webp" => "image/webp",
+        _ => return Err("unsupported managed image format".into()),
+    };
+    Ok((path, mime))
 }
 
 fn managed_background(id: &str) -> Result<(CustomBackgroundKind, PathBuf), String> {

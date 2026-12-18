@@ -8,6 +8,7 @@ import { MultiplayerSetupDialog } from '@/features/playback/components/dialogs/m
 import { usePlaybackLauncher } from '@/features/playback/hooks/use-playback-launcher';
 import { usePreparePlaybackMutation } from '@/features/playback/mutations/use-prepare-playback-mutation';
 import { useBestScoresBySongForActiveProfile } from '@/features/profiles/hooks/use-best-scores-by-song';
+import { RemoteBgUploadDialog } from '@/features/settings/components/remote-bg-upload-dialog';
 import { t } from '@/i18n';
 import { Button } from '@/shared/components/ui/button';
 import { Separator } from '@/shared/components/ui/separator';
@@ -58,6 +59,7 @@ function AddToQueueButton({ song, tempo, keyOffset, ready, preparing }: AddToQue
 
   return (
     <Button
+      type="button"
       variant="outline"
       size="icon-lg"
       disabled={!ready || preparing || isLoading}
@@ -79,6 +81,7 @@ export const SongDetailsSidebar = ({ song, queueStatus, onClose }: SongDetailsSi
   const [tempo, setTempo] = useState(song.tempo);
   const [keyOffset, setKeyOffset] = useState(song.key_offset);
   const [multiplayerOpen, setMultiplayerOpen] = useState(false);
+  const [remoteBgOpen, setRemoteBgOpen] = useState(false);
 
   const status = getSongStatusInfo(song.is_analyzed, queueStatus);
   const analysisBusy = queueStatus === 'Queued' || Boolean(status.isAnalyzing);
@@ -160,6 +163,7 @@ export const SongDetailsSidebar = ({ song, queueStatus, onClose }: SongDetailsSi
           status={status}
           analysisBusy={analysisBusy}
           supportsAnalysisActions={supportsAnalysisActions}
+          onOpenRemoteBg={() => setRemoteBgOpen(true)}
         />
       </div>
 
@@ -168,6 +172,7 @@ export const SongDetailsSidebar = ({ song, queueStatus, onClose }: SongDetailsSi
         data-song-details-nav-group
       >
         <Button
+          type="button"
           size="lg"
           className="h-8 flex-1 disabled:bg-primary/50 disabled:text-primary-foreground/45 disabled:opacity-100"
           disabled={playbackDisabled}
@@ -187,6 +192,7 @@ export const SongDetailsSidebar = ({ song, queueStatus, onClose }: SongDetailsSi
           )}
         </Button>
         <Button
+          type="button"
           variant="outline"
           size="icon-lg"
           disabled={playbackDisabled}
@@ -209,6 +215,13 @@ export const SongDetailsSidebar = ({ song, queueStatus, onClose }: SongDetailsSi
         open={multiplayerOpen}
         onOpenChange={setMultiplayerOpen}
         onStart={handlePlay}
+      />
+
+      <RemoteBgUploadDialog
+        open={remoteBgOpen}
+        onOpenChange={setRemoteBgOpen}
+        fileHash={song.file_hash}
+        songTitle={song.title}
       />
     </aside>
   );

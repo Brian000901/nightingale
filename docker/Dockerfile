@@ -20,6 +20,10 @@
 
 # Declared globally so it is usable in the runtime stage's FROM instruction.
 ARG RUNTIME_BASE=debian:bookworm-slim
+# Official Deno binary bundled as yt-dlp's JavaScript runtime for full YouTube
+# EJS format extraction (can be overridden at runtime via NIGHTINGALE_DENO_PATH
+# or NIGHTINGALE_NODE_PATH).
+ARG DENO_VERSION=2.3.5
 
 # ── Stage 1: frontend bundle ──────────────────────────────────────────────
 # rust-embed slurps client/dist/ at compile time, so the React bundle must be
@@ -64,6 +68,9 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo build --release --locked -p server \
     && cp target/release/server /usr/local/bin/nightingale
 
+# ── Stage 2b: Deno binary for yt-dlp YouTube JS challenges ────────────────
+FROM denoland/deno:bin-${DENO_VERSION} AS deno
+
 # ── Stage 3: runtime ──────────────────────────────────────────────────────
 FROM ${RUNTIME_BASE} AS runtime
 
@@ -78,6 +85,9 @@ RUN apt-get update \
 RUN useradd --system --create-home --home-dir /data --shell /usr/sbin/nologin nightingale
 
 COPY --from=builder /usr/local/bin/nightingale /usr/local/bin/nightingale
+# Supplies yt-dlp's JS runtime for full YouTube format extraction; overrideable
+# via NIGHTINGALE_DENO_PATH / NIGHTINGALE_NODE_PATH / NIGHTINGALE_JS_RUNTIME.
+COPY --from=deno /deno /usr/local/bin/deno
 
 # NIGHTINGALE_LIBRARY_PATH defaults to /songs so the library is configured by
 # convention: mount your music at /songs and it just works. Override it to a
