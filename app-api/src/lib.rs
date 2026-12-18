@@ -1428,6 +1428,7 @@ fn map_online_import_error(error: app_core::OnlineImportError) -> ApiError {
         | OnlineImportError::MembershipRequired(_)
         | OnlineImportError::AuthExpired(_)
         | OnlineImportError::BrowserLocked(_)
+        | OnlineImportError::BrowserDecryptionFailed(_)
         | OnlineImportError::BrowserProfileNotFound(_)
         | OnlineImportError::BrowserPermissionDenied(_)
         | OnlineImportError::CookieInvalid(_)

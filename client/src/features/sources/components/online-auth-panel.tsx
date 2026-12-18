@@ -435,6 +435,10 @@ function PlatformStatusAlerts({
   testResult: OnlineAuthTestResult | null;
 }) {
   const parsedTestError = parseTestFailure(testResult, record.platform);
+  const savedError = record.status === 'error' && record.last_error_code !== null
+    ? parseOnlineImportError(`[${record.last_error_code}] ${record.last_error_message ?? ''}`, record.platform)
+    : null;
+  const displayError = parsedTestError ?? (savedError !== null && savedError.code !== 'unknown' ? savedError : null);
 
   return (
     <>
@@ -444,7 +448,7 @@ function PlatformStatusAlerts({
         </p>
       )}
 
-      {record.status === 'error' && record.last_error_message !== null && (
+      {record.status === 'error' && record.last_error_message !== null && displayError?.code !== 'browser_decryption_failed' && (
         <p className="text-xs text-destructive">{record.last_error_message}</p>
       )}
 
@@ -456,11 +460,11 @@ function PlatformStatusAlerts({
         </Alert>
       )}
 
-      {parsedTestError !== null && (
+      {displayError !== null && (
         <Alert variant="destructive" className="py-2">
           <AlertCircleIcon className="size-4" aria-hidden="true" />
-          <AlertTitle>{t(parsedTestError.titleKey)}</AlertTitle>
-          <AlertDescription>{t(parsedTestError.actionableHintKey)}</AlertDescription>
+          <AlertTitle>{t(displayError.titleKey)}</AlertTitle>
+          <AlertDescription>{t(displayError.actionableHintKey)}</AlertDescription>
         </Alert>
       )}
 
@@ -590,7 +594,9 @@ function BrowserItemCard({
       )}
 
       {browser.note !== null && browser.note !== '' && (
-        <p className="text-[11px] text-muted-foreground">{browser.note}</p>
+        <p className="text-[11px] text-muted-foreground">{browser.note.includes('App-Bound Encryption')
+          ? t('onlineAuth.browser.chromiumWindowsHint')
+          : browser.note}</p>
       )}
     </div>
   );

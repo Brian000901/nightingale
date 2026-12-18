@@ -237,6 +237,7 @@ export type OnlineImportErrorCode =
   | 'geo_restricted'
   | 'auth_expired'
   | 'browser_locked'
+  | 'browser_decryption_failed'
   | 'browser_profile_not_found'
   | 'browser_permission_denied'
   | 'cookie_invalid'
@@ -327,6 +328,16 @@ const ERROR_METADATA = new Map<OnlineImportErrorCode, ErrorMetadata>([
       isExpired: false,
       titleKey: 'onlineImport.errors.browserLockedTitle',
       actionableHintKey: 'onlineImport.errors.browserLockedHint',
+    },
+  ],
+  [
+    'browser_decryption_failed',
+    {
+      category: 'browser',
+      requiresAuth: true,
+      isExpired: false,
+      titleKey: 'onlineImport.errors.browserDecryptionFailedTitle',
+      actionableHintKey: 'onlineImport.errors.browserDecryptionFailedHint',
     },
   ],
   [
@@ -566,8 +577,14 @@ export function parseOnlineImportError(
 ): ParsedOnlineImportError {
   const trimmed = rawMessage.trim();
   const match = /^\[([a-z0-9_]+)\]\s*([\s\S]*)$/.exec(trimmed);
-  const code = match !== null ? parseErrorCode(match[1]) : 'unknown';
-  const detail = match !== null && match[2].trim() !== '' ? match[2].trim() : trimmed;
+  let code = match !== null ? parseErrorCode(match[1]) : 'unknown';
+  let detail = match !== null && match[2].trim() !== '' ? match[2].trim() : trimmed;
+  // Versions before browser_decryption_failed stored DPAPI failures as
+  // browser_locked. Repair the presentation of saved errors on upgrade.
+  if (code === 'browser_locked' && /(?:failed to decrypt|cannot decrypt|unable to decrypt|decryption failed)[\s\S]*dpapi/i.test(detail)) {
+    code = 'browser_decryption_failed';
+    detail = detail.replace(/^Browser cookie database is locked:\s*/i, '');
+  }
   const meta = ERROR_METADATA.get(code) ?? UNKNOWN_ERROR_METADATA;
 
   return {
