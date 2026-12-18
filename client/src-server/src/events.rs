@@ -32,6 +32,14 @@ impl app_api::CommandRuntime for EventBus {
         }
         Ok(app_core::exports_dir())
     }
+
+    fn supports_local_browser_cookies(&self) -> bool {
+        false
+    }
+
+    fn allows_tool_path_override(&self) -> bool {
+        false
+    }
 }
 
 impl Default for EventBus {

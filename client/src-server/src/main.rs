@@ -65,6 +65,7 @@ async fn main() -> Result<(), String> {
 
     let events = Arc::new(EventBus::new());
     let commands = app_api::CommandState::new(events.clone());
+    app_api::start_tool_bootstrap(commands.clone());
     let state = AppState::new(
         commands,
         events,

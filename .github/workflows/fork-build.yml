@@ -3,7 +3,7 @@ name: Fork build
 on:
   workflow_dispatch:
   push:
-    branches: [master]
+    branches: [master, integration/online-platforms]
     paths:
       - 'app-core/**'
       - 'app-api/**'

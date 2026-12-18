@@ -1,6 +1,7 @@
-import { Grid2X2Icon, ListIcon, ListMusicIcon, XIcon } from 'lucide-react';
+import { Grid2X2Icon, LinkIcon, ListIcon, ListMusicIcon, XIcon } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 
+import { useDialog } from '@/features/menu/hooks/use-dialog';
 import { useLibraryFilter } from '@/features/menu/hooks/use-library-filter';
 import { useSearch } from '@/features/menu/hooks/use-search';
 import { useMenuFocus } from '@/features/menu/providers/menu-focus-context';
@@ -45,6 +46,7 @@ export const LibraryToolbar = ({
   const { search, setSearch } = useSearch();
   const { status, transcript_source, setLibraryFilter } = useLibraryFilter();
   const { focus } = useMenuFocus();
+  const { setMode } = useDialog();
   const isActionFocused = (index: number) =>
     focus.active &&
     focus.panel === 'songList' &&
@@ -89,6 +91,7 @@ export const LibraryToolbar = ({
             aria-label={t('library.libraryToolbar.searchSongs')}
           />
           <Button
+            type="button"
             variant="ghost"
             size="icon-xs"
             className="absolute top-1/2 right-1 -translate-y-1/2 peer-placeholder-shown:invisible"
@@ -155,6 +158,17 @@ export const LibraryToolbar = ({
       </Select>
       <div className="col-span-2 flex items-center justify-end gap-2 sm:col-span-1">
         <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => setMode('online-import')}
+          title={t('onlineImport.importUrl')}
+        >
+          <LinkIcon aria-hidden="true" />
+          <span className="hidden sm:inline">{t('onlineImport.importUrl')}</span>
+        </Button>
+        <Button
+          type="button"
           variant="outline"
           size="icon"
           className={cn('relative', isActionFocused(0) && 'ring-2 ring-primary')}
@@ -176,6 +190,7 @@ export const LibraryToolbar = ({
           aria-label={t('library.libraryToolbar.songListView')}
         >
           <Button
+            type="button"
             variant={view === 'table' ? 'secondary' : 'ghost'}
             size="icon-sm"
             className={cn(isActionFocused(2) && 'ring-2 ring-primary')}
@@ -189,6 +204,7 @@ export const LibraryToolbar = ({
             <ListIcon />
           </Button>
           <Button
+            type="button"
             variant={view === 'grid' ? 'secondary' : 'ghost'}
             size="icon-sm"
             className={cn(isActionFocused(3) && 'ring-2 ring-primary')}

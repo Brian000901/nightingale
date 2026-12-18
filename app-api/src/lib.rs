@@ -30,6 +30,17 @@ pub trait CommandRuntime: Send + Sync + 'static {
             .map(Path::to_path_buf)
             .ok_or_else(|| "export destination required".to_string())
     }
+
+    fn supports_local_browser_cookies(&self) -> bool {
+        false
+    }
+
+    /// Whether clients are allowed to set local filesystem override paths for
+    /// managed tools. Enabled on desktop (Tauri) and disabled on web/LAN servers
+    /// so remote clients cannot supply arbitrary host paths.
+    fn allows_tool_path_override(&self) -> bool {
+        true
+    }
 }
 
 #[derive(Clone)]
@@ -41,6 +52,26 @@ pub struct CommandState {
     playback_progress: Arc<Mutex<PlaybackProgress>>,
     playback_options: Arc<Mutex<PlaybackOptions>>,
     remote_microphones: Arc<Mutex<Vec<RemoteMicrophone>>>,
+}
+
+/// Bridges tool manager progress events into `state` (Tauri IPC or server WS)
+/// without downloading dependencies until requested.
+pub fn start_tool_bootstrap(state: CommandState) {
+    let runtime = state.runtime.clone();
+    app_core::register_progress_listener(move |event| {
+        if let Ok(val) = serde_json::to_value(&event) {
+            runtime.emit("tool-progress", val);
+        }
+        if matches!(
+            event.state,
+            app_core::ToolState::Ready
+                | app_core::ToolState::Failed
+                | app_core::ToolState::Cancelled
+        ) && let Ok(overview) = serde_json::to_value(app_core::get_tools_overview())
+        {
+            runtime.emit("tools-status-changed", overview);
+        }
+    });
 }
 
 impl CommandState {
@@ -368,6 +399,41 @@ async fn dispatch_inner(state: CommandState, name: &str, payload: Value, owner: 
         "remove_custom_background" => remove_custom_background_cmd(payload),
         "resolve_custom_background_path" => resolve_custom_background_path_cmd(payload),
         "load_custom_background_shader" => load_custom_background_shader_cmd(payload),
+
+        // ── Online import & auth ────────────────────────────────────────
+        "import_online_song" => import_online_song_cmd(state, payload).await,
+        "online_auth_get_overview" => {
+            let overview =
+                app_core::online_auth::get_overview(state.runtime.supports_local_browser_cookies());
+            Ok(serde_json::to_value(overview).map_err(serde_err)?)
+        }
+        "online_auth_detect_browsers" => {
+            if !state.runtime.supports_local_browser_cookies() {
+                return Ok(json!([]));
+            }
+            let browsers = tokio::task::spawn_blocking(app_core::online_auth::detect_browsers)
+                .await
+                .map_err(blocking_task_err)?;
+            Ok(serde_json::to_value(browsers).map_err(serde_err)?)
+        }
+        "online_auth_set_browser" => online_auth_set_browser_cmd(state, payload),
+        "online_auth_import_cookies_text" => {
+            if !state.runtime.supports_local_browser_cookies() {
+                return Err(ApiError::bad_request("Use the protected cookie upload endpoint in web mode"));
+            }
+            online_auth_import_cookies_text_cmd(payload)
+        }
+        "online_auth_test" => online_auth_test_cmd(payload).await,
+        "online_auth_clear" => online_auth_clear_cmd(payload),
+        "online_auth_bilibili_qr_start" => {
+            let start = tokio::task::spawn_blocking(app_core::online_auth::start_bilibili_qr_login)
+                .await
+                .map_err(blocking_task_err)?
+                .map_err(map_online_import_error)?;
+            Ok(serde_json::to_value(start).map_err(serde_err)?)
+        }
+        "online_auth_bilibili_qr_poll" => online_auth_bilibili_qr_poll_cmd(payload).await,
+        "online_auth_bilibili_qr_cancel" => online_auth_bilibili_qr_cancel_cmd(payload),
 
         // ── Cache ────────────────────────────────────────────────────────
         "calculate_cache_stats" => {
@@ -905,9 +971,114 @@ async fn dispatch_inner(state: CommandState, name: &str, payload: Value, owner: 
         }
         "fetch_pixabay_videos" => fetch_pixabay_videos_cmd(events, payload),
 
-        // ── Vendor ───────────────────────────────────────────────────────
+        // ── Vendor & Managed Tools ───────────────────────────────────────
         "is_ready" => Ok(Value::Bool(app_core::is_ready())),
         "trigger_setup" => vendor::trigger_setup(events, payload),
+        "get_tools_status" => {
+            let overview = tokio::task::spawn_blocking(app_core::get_tools_overview)
+                .await
+                .map_err(blocking_task_err)?;
+            Ok(serde_json::to_value(overview).map_err(serde_err)?)
+        }
+        "ensure_tool" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Args {
+                tool: app_core::ToolKind,
+                #[serde(default = "default_true")]
+                blocking: bool,
+            }
+            let args: Args = deserialize(payload)?;
+            let events_after = events.clone();
+            let status = tokio::task::spawn_blocking(move || {
+                app_core::ensure_tool(args.tool, args.blocking)?;
+                Ok::<app_core::ToolStatusInfo, app_core::ToolError>(app_core::get_tool_status(
+                    args.tool,
+                ))
+            })
+            .await
+            .map_err(blocking_task_err)?
+            .map_err(|err| ApiError::internal(err.message))?;
+            events_after.emit("tools-status-changed", &app_core::get_tools_overview());
+            Ok(serde_json::to_value(status).map_err(serde_err)?)
+        }
+        "cancel_tool_download" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Args {
+                tool: app_core::ToolKind,
+            }
+            let args: Args = deserialize(payload)?;
+            let cancelled = app_core::cancel_tool_download(args.tool);
+            Ok(json!({ "cancelled": cancelled }))
+        }
+        "check_tool_updates" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Args {
+                #[serde(default)]
+                force: bool,
+            }
+            let args: Args = if payload.is_null() {
+                Args { force: true }
+            } else {
+                deserialize(payload)?
+            };
+            let overview =
+                tokio::task::spawn_blocking(move || app_core::check_tool_updates(args.force))
+                    .await
+                    .map_err(blocking_task_err)?
+                    .map_err(ApiError::internal)?;
+            events.emit("tools-status-changed", &overview);
+            Ok(serde_json::to_value(overview).map_err(serde_err)?)
+        }
+        "update_tool" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Args {
+                tool: app_core::ToolKind,
+            }
+            let args: Args = deserialize(payload)?;
+            let status = tokio::task::spawn_blocking(move || app_core::update_tool(args.tool))
+                .await
+                .map_err(blocking_task_err)?
+                .map_err(|err| ApiError::internal(err.message))?;
+            events.emit("tools-status-changed", &app_core::get_tools_overview());
+            Ok(serde_json::to_value(status).map_err(serde_err)?)
+        }
+        "redownload_tool" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Args {
+                tool: app_core::ToolKind,
+            }
+            let args: Args = deserialize(payload)?;
+            let status = tokio::task::spawn_blocking(move || app_core::redownload_tool(args.tool))
+                .await
+                .map_err(blocking_task_err)?
+                .map_err(|err| ApiError::internal(err.message))?;
+            events.emit("tools-status-changed", &app_core::get_tools_overview());
+            Ok(serde_json::to_value(status).map_err(serde_err)?)
+        }
+        "set_tool_override_path" => {
+            if !state.runtime.allows_tool_path_override() {
+                return Err(ApiError::bad_request(
+                    "Tool path overrides cannot be changed from remote web clients",
+                ));
+            }
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Args {
+                tool: app_core::ToolKind,
+                #[serde(default)]
+                path: Option<String>,
+            }
+            let args: Args = deserialize(payload)?;
+            let status = app_core::set_tool_override_path(args.tool, args.path.as_deref())
+                .map_err(ApiError::bad_request)?;
+            events.emit("tools-status-changed", &app_core::get_tools_overview());
+            Ok(serde_json::to_value(status).map_err(serde_err)?)
+        }
 
         _ => Err(CommandError {
             status: 404,
@@ -992,6 +1163,8 @@ fn save_config_cmd(events: EventEmitter, payload: Value) -> CmdResult {
     let SaveConfigArgs { mut config } = deserialize(payload)?;
     let current = AppConfig::load();
     let was_auto_analyze = current.auto_analyze();
+    // Tool executables are configured only through the dedicated host-only command.
+    config.tool_paths = current.tool_paths.clone();
     config.desktop_window = current.desktop_window;
     config.playback_window = current.playback_window;
     config.save();
@@ -1157,8 +1330,153 @@ mod room_permission_tests {
         assert!(user_command_allowed("add_playback_queue_entry"));
         assert!(user_command_allowed("remove_playback_queue_entry"));
         assert!(user_command_allowed("load_playback_progress"));
-        for command in ["clear_playback_queue", "move_playback_queue_entry", "request_playback_control", "save_config", "select_remote_background", "load_config"] {
+        for command in ["clear_playback_queue", "move_playback_queue_entry", "request_playback_control", "save_config", "select_remote_background", "load_config", "import_online_song", "online_auth_get_overview", "online_auth_set_browser", "online_auth_import_cookies_text", "online_auth_bilibili_qr_start", "ensure_tool", "set_tool_override_path"] {
             assert!(!user_command_allowed(command));
         }
     }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn map_online_import_error(error: app_core::OnlineImportError) -> ApiError {
+    use app_core::OnlineImportError;
+
+    let message = format!("[{}] {error}", error.code());
+    match error {
+        OnlineImportError::InvalidUrl(_)
+        | OnlineImportError::UnsupportedHost(_)
+        | OnlineImportError::SsrfBlocked(_)
+        | OnlineImportError::PrivateOrDeleted(_)
+        | OnlineImportError::GeoRestricted(_)
+        | OnlineImportError::AgeRestricted(_)
+        | OnlineImportError::LoginRequired(_)
+        | OnlineImportError::MembershipRequired(_)
+        | OnlineImportError::AuthExpired(_)
+        | OnlineImportError::BrowserLocked(_)
+        | OnlineImportError::BrowserProfileNotFound(_)
+        | OnlineImportError::BrowserPermissionDenied(_)
+        | OnlineImportError::CookieInvalid(_)
+        | OnlineImportError::LiveStreamUnsupported
+        | OnlineImportError::DurationExceeded { .. }
+        | OnlineImportError::FileSizeExceeded { .. }
+        | OnlineImportError::FormatUnavailable(_)
+        | OnlineImportError::AlreadyImporting(_) => ApiError::bad_request(message),
+        OnlineImportError::ToolMissing { .. }
+        | OnlineImportError::NetworkOrTimeout(_)
+        | OnlineImportError::DownloadFailed(_)
+        | OnlineImportError::Io(_) => ApiError::internal(message),
+    }
+}
+
+async fn import_online_song_cmd(state: CommandState, payload: Value) -> CmdResult {
+    #[derive(Deserialize)]
+    struct Args {
+        url: String,
+        #[serde(default = "default_true", alias = "autoAnalyze")]
+        auto_analyze: bool,
+    }
+    let args: Args = deserialize(payload)?;
+    let runtime = state.runtime.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        app_core::import_online_song(&args.url, args.auto_analyze, |progress| {
+            runtime.emit(
+                "online-import-progress",
+                serde_json::to_value(progress).unwrap_or_default(),
+            );
+        })
+    })
+    .await
+    .map_err(blocking_task_err)?
+    .map_err(map_online_import_error)?;
+    serde_json::to_value(result).map_err(serde_err)
+}
+
+fn online_auth_set_browser_cmd(state: CommandState, payload: Value) -> CmdResult {
+    if !state.runtime.supports_local_browser_cookies() {
+        return Err(ApiError::bad_request(
+            "Local browser cookie import is not available on this server",
+        ));
+    }
+    #[derive(Deserialize)]
+    struct Args {
+        platform: app_core::OnlineVideoPlatform,
+        browser: String,
+        #[serde(default)]
+        profile: Option<String>,
+    }
+    let args: Args = deserialize(payload)?;
+    let record = app_core::online_auth::set_browser_cookies(
+        args.platform,
+        &args.browser,
+        args.profile.as_deref(),
+    )
+    .map_err(map_online_import_error)?;
+    serde_json::to_value(record).map_err(serde_err)
+}
+
+fn online_auth_import_cookies_text_cmd(payload: Value) -> CmdResult {
+    #[derive(Deserialize)]
+    struct Args {
+        platform: app_core::OnlineVideoPlatform,
+        content: String,
+    }
+    let args: Args = deserialize(payload)?;
+    let record = app_core::online_auth::import_cookies_text(args.platform, &args.content)
+        .map_err(map_online_import_error)?;
+    serde_json::to_value(record).map_err(serde_err)
+}
+
+async fn online_auth_test_cmd(payload: Value) -> CmdResult {
+    #[derive(Deserialize)]
+    struct Args {
+        platform: app_core::OnlineVideoPlatform,
+    }
+    let args: Args = deserialize(payload)?;
+    let result = tokio::task::spawn_blocking(move || {
+        app_core::online_auth::test_platform_auth(args.platform)
+    })
+    .await
+    .map_err(blocking_task_err)?
+    .map_err(map_online_import_error)?;
+    serde_json::to_value(result).map_err(serde_err)
+}
+
+fn online_auth_clear_cmd(payload: Value) -> CmdResult {
+    #[derive(Deserialize)]
+    struct Args {
+        platform: app_core::OnlineVideoPlatform,
+    }
+    let args: Args = deserialize(payload)?;
+    let record = app_core::online_auth::clear_platform_auth(args.platform)
+        .map_err(map_online_import_error)?;
+    serde_json::to_value(record).map_err(serde_err)
+}
+
+async fn online_auth_bilibili_qr_poll_cmd(payload: Value) -> CmdResult {
+    #[derive(Deserialize)]
+    struct Args {
+        #[serde(alias = "sessionId")]
+        session_id: String,
+    }
+    let args: Args = deserialize(payload)?;
+    let result = tokio::task::spawn_blocking(move || {
+        app_core::online_auth::poll_bilibili_qr_login(&args.session_id)
+    })
+    .await
+    .map_err(blocking_task_err)?
+    .map_err(map_online_import_error)?;
+    serde_json::to_value(result).map_err(serde_err)
+}
+
+fn online_auth_bilibili_qr_cancel_cmd(payload: Value) -> CmdResult {
+    #[derive(Deserialize)]
+    struct Args {
+        #[serde(alias = "sessionId")]
+        session_id: String,
+    }
+    let args: Args = deserialize(payload)?;
+    let cancelled = app_core::online_auth::cancel_bilibili_qr_login(&args.session_id);
+    Ok(json!({ "cancelled": cancelled }))
 }
