@@ -16,7 +16,7 @@ use axum::{
     extract::DefaultBodyLimit,
     middleware,
     routing::{any, get, post},
-    Json, Router,
+    Extension, Json, Router,
 };
 
 /// Full self-hosted surface: every command, media, and the embedded frontend.
@@ -30,15 +30,30 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/api/bootstrap", get(bootstrap::handle))
         .route("/api/remote", get(handle_remote_info))
+        .route("/api/room-role", get(handle_room_role))
         .route("/api/cmd/:name", post(commands::handle_cmd))
         .route(
             "/api/backgrounds/upload",
             post(backgrounds::handle_upload).layer(DefaultBodyLimit::max(body_limit)),
         )
+        .route(
+            "/api/remote-backgrounds/upload",
+            post(backgrounds::handle_remote_upload)
+                .layer(DefaultBodyLimit::max(body_limit))
+                .layer(middleware::from_fn_with_state(state.clone(), remote::require_token)),
+        )
+        .route(
+            "/q",
+            get(static_files::handle).layer(middleware::from_fn_with_state(
+                state.clone(),
+                remote::require_token,
+            )),
+        )
         .route("/api/asset", get(media::handle_asset))
         .route("/media/:hash/:kind", get(media::handle_hashed))
         .route("/ws", any(ws::handle_upgrade))
         .fallback(static_files::handle)
+        .layer(middleware::from_fn_with_state(state.clone(), remote::protected_room))
         .with_state(state)
 }
 
@@ -48,6 +63,13 @@ pub fn remote_router(state: AppState) -> Router {
     Router::new()
         .route("/", get(|| async { axum::response::Redirect::to("/q") }))
         .route("/api/cmd/:name", post(commands::handle_remote_cmd))
+        .route("/api/room-role", get(handle_room_role))
+        .route(
+            "/api/remote-backgrounds/upload",
+            post(backgrounds::handle_remote_upload).layer(DefaultBodyLimit::max(
+                app_core::MAX_BACKGROUND_UPLOAD_BYTES as usize + 64 * 1024,
+            )),
+        )
         .route("/api/asset", get(media::handle_remote_asset))
         .route("/ws", any(ws::handle_upgrade))
         .fallback(static_files::handle)
@@ -65,4 +87,12 @@ async fn handle_remote_info(
     headers: axum::http::HeaderMap,
 ) -> Json<app_core::RemoteInfo> {
     Json(state.remote_info_for(&headers))
+}
+
+async fn handle_room_role(role: Option<Extension<remote::RoomRole>>) -> Json<&'static str> {
+    Json(if role.is_some_and(|Extension(role)| role == remote::RoomRole::Guest) {
+        "guest"
+    } else {
+        "operator"
+    })
 }

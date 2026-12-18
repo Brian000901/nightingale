@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use axum::{
     body::{Body, Bytes},
+    Extension,
     extract::{Path as AxumPath, Query, State},
     http::{header, HeaderMap, HeaderValue, Request, Response, StatusCode},
 };
@@ -46,11 +47,15 @@ pub(crate) struct AssetQuery {
 /// bundles. Files are canonicalised against the allowed roots; bundle entries
 /// are resolved by their library hash and validated manifest name.
 pub(crate) async fn handle_asset(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
+    role: Option<Extension<crate::remote::RoomRole>>,
     Query(query): Query<AssetQuery>,
     headers: HeaderMap,
     request: Request<Body>,
 ) -> Response<Body> {
+    if role.is_some_and(|Extension(role)| role == crate::remote::RoomRole::Guest) {
+        return handle_remote_asset(State(state), Query(query), headers, request).await;
+    }
     // Self-hosted exports are written to the server before they are handed to
     // the browser, so serve and delete in one request instead of leaving a copy
     // of every exported bundle on disk.

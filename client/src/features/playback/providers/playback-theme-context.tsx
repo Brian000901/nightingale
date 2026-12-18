@@ -13,11 +13,13 @@ import {
 } from 'react';
 
 import { ensurePlayableSourceVideo } from '@/bridge/playback';
+import { listen } from '@/bridge/runtime';
 import {
   createPlaybackThemes,
   initialThemeKey,
   nextThemeKey,
   selectionForTheme,
+  selectionKey,
   themeKey,
   type PlaybackTheme,
 } from '@/features/playback/components/theme';
@@ -29,6 +31,7 @@ import {
   type VideoFlavor,
 } from '@/features/playback/lib/video-flavor';
 import type { AppConfig } from '@/types/AppConfig';
+import type { BackgroundSelection } from '@/types/BackgroundSelection';
 import type { Song } from '@/types/Song';
 
 export type PlaybackThemeState = {
@@ -107,6 +110,26 @@ export function PlaybackThemeProvider({ song, config, children }: PlaybackThemeP
 
   const theme = themes.find((candidate) => themeKey(candidate) === currentThemeKey) ?? themes[0];
   const sourceVideoPath = resolveSourceVideoPath(song, playableVideo);
+
+  // The host config is refreshed after a remote selection. Apply that choice
+  // in-place without remounting the audio engine or resetting the song timing.
+  useEffect(() => {
+    let cancelled = false;
+    let stop: (() => void) | undefined;
+    void listen<BackgroundSelection>('remote-background-selected', ({ payload }) => {
+      setCurrentThemeKey(selectionKey(payload));
+    }).then((unlisten) => {
+      if (cancelled) {
+        unlisten();
+      } else {
+        stop = unlisten;
+      }
+    });
+    return () => {
+      cancelled = true;
+      stop?.();
+    };
+  }, []);
 
   const selectTheme = useCallback(
     (key: string) => {

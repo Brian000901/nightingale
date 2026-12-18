@@ -5,7 +5,79 @@ use axum::{
     response::Response,
 };
 
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+
 use crate::state::AppState;
+
+/// Optional protected self-hosted room. The host and authorized DJ use HTTP
+/// Basic authentication; paired guests may only append songs and read status.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RoomRole {
+    Operator,
+    Guest,
+}
+
+pub(crate) const GUEST_COMMANDS: &[&str] = &[
+    "load_playback_queue",
+    "add_playback_queue_entry",
+    "load_songs",
+    "load_interface_language",
+    "load_playback_status",
+    "load_playback_progress",
+];
+
+pub(crate) async fn protected_room(
+    State(state): State<AppState>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let Ok(password) = std::env::var("NIGHTINGALE_OPERATOR_PASSWORD") else {
+        return next.run(request).await;
+    };
+    if password.is_empty() {
+        return Response::builder().status(StatusCode::SERVICE_UNAVAILABLE)
+            .body("operator password cannot be empty".into()).unwrap_or_default();
+    }
+    let operator = request.headers().get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Basic "))
+        .and_then(|value| STANDARD.decode(value).ok())
+        .and_then(|value| String::from_utf8(value).ok())
+        .is_some_and(|value| constant_time_eq(&value, &format!("operator:{password}")));
+    if operator {
+        // Browser Basic credentials may be sent automatically. Do not accept
+        // state-changing cross-site requests or cross-site WebSocket upgrades.
+        let sensitive = request.method() != axum::http::Method::GET || request.uri().path() == "/ws";
+        let cross_site = request.headers().get("sec-fetch-site")
+            .is_some_and(|site| site == "cross-site" || site == "same-site");
+        if sensitive && cross_site {
+            return Response::builder().status(StatusCode::FORBIDDEN)
+                .body("cross-site request rejected".into()).unwrap_or_default();
+        }
+        request.extensions_mut().insert(RoomRole::Operator);
+        return next.run(request).await;
+    }
+    let path = request.uri().path();
+    // The embedded frontend assets contain no room data.
+    if path.starts_with("/assets/") || PUBLIC_PATHS.contains(&path) {
+        return next.run(request).await;
+    }
+    let guest_path = matches!(path, "/q" | "/ws" | "/api/asset" | "/api/room-role")
+        || path.strip_prefix("/api/cmd/").is_some_and(|name| GUEST_COMMANDS.contains(&name));
+    if guest_path {
+        request.extensions_mut().insert(RoomRole::Guest);
+        return require_token(State(state), request, next).await;
+    }
+    // A paired guest must not receive an accidental elevation/login prompt
+    // when trying a privileged API. Interactive navigation to / does prompt.
+    if path.starts_with("/api/") || path.starts_with("/media/") {
+        return Response::builder().status(StatusCode::FORBIDDEN)
+            .body("operator authentication required".into()).unwrap_or_default();
+    }
+    Response::builder().status(StatusCode::UNAUTHORIZED)
+        .header(header::WWW_AUTHENTICATE, "Basic realm=\"Nightingale operator\"")
+        .body("Sign in as operator".into()).unwrap_or_default()
+}
 
 /// Cookie the phone receives after a valid `?t=` link, so assets, XHR, and the
 /// WebSocket handshake are authorised without repeating the token in URLs.
@@ -16,6 +88,8 @@ pub(crate) const COOKIE: &str = "nightingale_remote";
 /// other command, and the self-hosted server rejects them outright here.
 pub(crate) const REMOTE_COMMANDS: &[&str] = &[
     "load_playback_queue",
+    "load_remote_backgrounds",
+    "select_remote_background",
     "add_playback_queue_entry",
     "move_playback_queue_entry",
     "remove_playback_queue_entry",
@@ -42,7 +116,8 @@ pub(crate) async fn require_token(
     request: Request,
     next: Next,
 ) -> Response {
-    if PUBLIC_PATHS.contains(&request.uri().path()) {
+    if request.extensions().get::<RoomRole>() == Some(&RoomRole::Operator)
+        || PUBLIC_PATHS.contains(&request.uri().path()) {
         return next.run(request).await;
     }
 

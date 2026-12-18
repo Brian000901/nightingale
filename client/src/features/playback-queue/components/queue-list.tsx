@@ -34,6 +34,7 @@ type QueueListProps = {
    * desktop sidebar keeps a dedicated handle instead.
    */
   dragFromRow?: boolean;
+  readOnly?: boolean;
 };
 
 type QueueItemProps = {
@@ -42,14 +43,15 @@ type QueueItemProps = {
   disabled: boolean;
   onRemove: (id: string) => void;
   dragFromRow: boolean;
+  readOnly: boolean;
 };
 
-function QueueItem({ entry, index, disabled, onRemove, dragFromRow }: QueueItemProps) {
+function QueueItem({ entry, index, disabled, onRemove, dragFromRow, readOnly }: QueueItemProps) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: entry.id,
     disabled,
   });
-  const rowDrag = dragFromRow
+  const rowDrag = dragFromRow && !readOnly
     ? {
         ...listeners,
         tabIndex: disabled ? undefined : 0,
@@ -70,7 +72,7 @@ function QueueItem({ entry, index, disabled, onRemove, dragFromRow }: QueueItemP
       )}
       {...rowDrag}
     >
-      {dragFromRow ? null : (
+      {dragFromRow || readOnly ? null : (
         <button
           type="button"
           disabled={disabled}
@@ -95,15 +97,17 @@ function QueueItem({ entry, index, disabled, onRemove, dragFromRow }: QueueItemP
         </div>
         <p className="truncate text-xs text-muted-foreground">{entry.song.artist || '—'}</p>
       </div>
-      <Button
-        variant="ghost"
-        size="icon-lg"
-        disabled={disabled}
-        onClick={() => onRemove(entry.id)}
-        aria-label={t('playbackQueue.removeLabel', { title: entry.song.title })}
-      >
-        <Trash2Icon />
-      </Button>
+      {readOnly ? null : (
+        <Button
+          variant="ghost"
+          size="icon-lg"
+          disabled={disabled}
+          onClick={() => onRemove(entry.id)}
+          aria-label={t('playbackQueue.removeLabel', { title: entry.song.title })}
+        >
+          <Trash2Icon />
+        </Button>
+      )}
     </li>
   );
 }
@@ -114,6 +118,7 @@ export function QueueList({
   onMove,
   onRemove,
   dragFromRow = false,
+  readOnly = false,
 }: QueueListProps) {
   const pointerSensor = useSensor(PointerSensor, { activationConstraint: { distance: 6 } });
   const mouseSensor = useSensor(MouseSensor, { activationConstraint: { distance: 6 } });
@@ -129,7 +134,7 @@ export function QueueList({
     keyboardSensor,
   );
   const finishDrag = ({ active, over }: DragEndEvent) => {
-    if (over === null || active.id === over.id) {
+    if (readOnly || disabled || over === null || active.id === over.id) {
       return;
     }
     const targetIndex = entries.findIndex((entry) => entry.id === over.id);
@@ -158,7 +163,8 @@ export function QueueList({
               key={entry.id}
               entry={entry}
               index={index}
-              disabled={disabled}
+              disabled={disabled || readOnly}
+              readOnly={readOnly}
               onRemove={onRemove}
               dragFromRow={dragFromRow}
             />

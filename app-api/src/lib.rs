@@ -346,6 +346,8 @@ pub async fn dispatch(state: CommandState, name: &str, payload: Value) -> CmdRes
         )),
 
         // ── Backgrounds ─────────────────────────────────────────────────
+        "load_remote_backgrounds" => Ok(remote_backgrounds(&AppConfig::load())),
+        "select_remote_background" => select_remote_background_cmd(events, payload),
         "add_custom_background_url" => add_custom_background_url_cmd(payload),
         "remove_custom_background" => remove_custom_background_cmd(payload),
         "resolve_custom_background_path" => resolve_custom_background_path_cmd(payload),
@@ -987,6 +989,46 @@ fn save_config_cmd(events: EventEmitter, payload: Value) -> CmdResult {
 struct AddCustomBackgroundUrlArgs {
     name: String,
     url: String,
+}
+
+// Only expose labels, IDs and the selected background to phones, never AppConfig
+// (which can include library credentials and local paths).
+fn remote_backgrounds(config: &AppConfig) -> Value {
+    let backgrounds: Vec<Value> = config
+        .custom_backgrounds
+        .iter()
+        .map(|background| {
+            json!({
+                "id": background.id,
+                "name": background.name,
+                "kind": background.background_type,
+            })
+        })
+        .collect();
+    json!({ "backgrounds": backgrounds, "selected": config.last_background })
+}
+
+fn select_remote_background_cmd(events: EventEmitter, payload: Value) -> CmdResult {
+    let selection: app_core::BackgroundSelection = deserialize(payload)?;
+    let mut config = AppConfig::load();
+    let valid = match &selection {
+        app_core::BackgroundSelection::BuiltInShader { id } => [
+            "plasma", "waves", "nebula", "starfield", "sonar", "voronoi", "vortex",
+            "metaballs", "spectrum", "oscilloscope", "pitch-guide",
+        ].contains(&id.as_str()),
+        app_core::BackgroundSelection::Pixabay => true,
+        app_core::BackgroundSelection::Custom { id } => config
+            .custom_backgrounds
+            .iter()
+            .any(|background| background.id == *id),
+    };
+    if !valid {
+        return Err(ApiError::bad_request("background not found"));
+    }
+    config.last_background = Some(selection.clone());
+    config.save();
+    events.emit("remote-background-selected", &selection);
+    Ok(remote_backgrounds(&config))
 }
 
 fn add_custom_background_url_cmd(payload: Value) -> CmdResult {

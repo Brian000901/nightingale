@@ -4,6 +4,7 @@ use axum::{
         State,
     },
     response::IntoResponse,
+    Extension,
 };
 use futures_util::{sink::SinkExt, stream::StreamExt};
 use serde::{Deserialize, Serialize};
@@ -14,12 +15,14 @@ use crate::state::AppState;
 
 pub(crate) async fn handle_upgrade(
     State(state): State<AppState>,
+    role: Option<Extension<crate::remote::RoomRole>>,
     upgrade: WebSocketUpgrade,
 ) -> impl IntoResponse {
-    upgrade.on_upgrade(move |socket| run(state, socket))
+    let guest = role.is_some_and(|Extension(role)| role == crate::remote::RoomRole::Guest);
+    upgrade.on_upgrade(move |socket| run(state, socket, guest))
 }
 
-async fn run(state: AppState, socket: WebSocket) {
+async fn run(state: AppState, socket: WebSocket, guest: bool) {
     let client_id = next_client_id();
     tracing::debug!(%client_id, "ws connected");
 
@@ -28,12 +31,14 @@ async fn run(state: AppState, socket: WebSocket) {
 
     // Snapshot the current jukebox state so the new client doesn't have to
     // wait for the next mutation to render its UI.
+    if !guest {
     if let Ok(text) = serde_json::to_string(&EventEnvelope {
         r#type: "jukebox".to_string(),
         payload: serde_json::to_value(state.jukebox.snapshot().await)
             .unwrap_or(serde_json::Value::Null),
     }) {
         let _ = sender.send(Message::Text(text)).await;
+    }
     }
 
     let outbound = {
@@ -42,6 +47,9 @@ async fn run(state: AppState, socket: WebSocket) {
             loop {
                 match events.recv().await {
                     Ok(envelope) => {
+                        if guest && !matches!(envelope.r#type.as_str(), "playback-queue-changed" | "playback-status-changed" | "playback-progress-changed") {
+                            continue;
+                        }
                         let Ok(text) = serde_json::to_string(&envelope) else {
                             continue;
                         };
@@ -66,7 +74,9 @@ async fn run(state: AppState, socket: WebSocket) {
             while let Some(msg) = receiver.next().await {
                 let Ok(msg) = msg else { break };
                 if let Message::Text(text) = msg {
-                    handle_client_message(&state, client_id, &text).await;
+                    if !guest {
+                        handle_client_message(&state, client_id, &text).await;
+                    }
                 } else if let Message::Close(_) = msg {
                     break;
                 }

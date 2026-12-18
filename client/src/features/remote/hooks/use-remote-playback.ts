@@ -34,10 +34,12 @@ export function useRemotePlayback() {
   const { data: progress } = useQuery({
     queryKey: PLAYBACK_PROGRESS,
     queryFn: loadPlaybackProgress,
+    refetchInterval: 5000,
   });
   const { data: options } = useQuery({
     queryKey: PLAYBACK_OPTIONS,
     queryFn: loadPlaybackOptions,
+    refetchInterval: 5000,
   });
 
   useEffect(() => {

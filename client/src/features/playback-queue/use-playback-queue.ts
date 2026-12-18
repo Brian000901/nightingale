@@ -21,9 +21,13 @@ import { t } from '@/i18n';
 import { PLAYBACK_QUEUE } from '@/shared/query-keys';
 import type { Song } from '@/types/Song';
 
-export function usePlaybackQueueQuery() {
+export function usePlaybackQueueQuery(remote = false) {
   const queryClient = useQueryClient();
-  const query = useQuery({ queryKey: PLAYBACK_QUEUE, queryFn: loadPlaybackQueue });
+  const query = useQuery({
+    queryKey: PLAYBACK_QUEUE,
+    queryFn: loadPlaybackQueue,
+    refetchInterval: remote ? 5000 : false,
+  });
 
   useEffect(() => {
     let cancelled = false;

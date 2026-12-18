@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { SearchIcon, XIcon } from 'lucide-react';
+import { PlusIcon, SearchIcon, XIcon } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { toast } from 'sonner';
 
 import {
   requestPlaybackControl,
@@ -28,6 +29,7 @@ import { MultiplayerSetupDialog } from '@/features/playback/components/dialogs/m
 import { PlaybackActionButtons } from '@/features/playback/components/playback-action-buttons';
 import { playbackActions } from '@/features/playback/lib/playback-actions';
 import { useRemotePlayback, useRemoteTransport } from '@/features/remote/hooks/use-remote-playback';
+import { RemoteBackgrounds } from '@/features/remote/remote-backgrounds';
 import { RemotePlaybackSettings } from '@/features/remote/remote-playback-settings';
 import { RemoteTransportBar } from '@/features/remote/remote-transport-bar';
 import { t } from '@/i18n';
@@ -52,7 +54,7 @@ const REMOTE_FILTERS: LibraryMenuFilters = {
   source_id: null,
 };
 const PAGE_SIZE = 25;
-const MIN_SEARCH_LENGTH = 2;
+const MIN_SEARCH_LENGTH = 1;
 
 /**
  * The host only offers these while they apply, so the row simply mirrors the
@@ -107,12 +109,13 @@ function RemoteSkipButtons({
  */
 function PlaybackControl({ entryCount }: { entryCount: number }) {
   const queryClient = useQueryClient();
-  const { data: status } = useQuery({ queryKey: PLAYBACK_STATUS, queryFn: loadPlaybackStatus });
+  const { data: status } = useQuery({ queryKey: PLAYBACK_STATUS, queryFn: loadPlaybackStatus, refetchInterval: 5000 });
   const { progress, options } = useRemotePlayback();
-  const { mutate, isLoading } = useMutation({ mutationFn: requestPlaybackCommand });
-  const { mutate: sendControl } = useMutation({ mutationFn: requestPlaybackControl });
+  const { mutate, isLoading } = useMutation({ mutationFn: requestPlaybackCommand, onError: (error: Error) => toast.error(error.message) });
+  const { mutate: sendControl } = useMutation({ mutationFn: requestPlaybackControl, onError: (error: Error) => toast.error(error.message) });
   const { mutate: startQueue, isLoading: starting } = useMutation({
     mutationFn: requestQueuePlayback,
+    onError: (error: Error) => toast.error(error.message),
   });
   const { mutate: clear, isLoading: clearing } = useClearPlaybackQueue();
   const [multiplayerOpen, setMultiplayerOpen] = useState(false);
@@ -202,18 +205,26 @@ function PlaybackControl({ entryCount }: { entryCount: number }) {
 function RemoteSearch() {
   const { mutate: add, isLoading: adding } = useAddPlaybackQueueEntry();
   const [term, setTerm] = useState('');
-  const search = term.trim();
+  const [search, setSearch] = useState('');
+  const [limit, setLimit] = useState(PAGE_SIZE);
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setSearch(term.trim());
+      setLimit(PAGE_SIZE);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [term]);
   const enabled = search.length >= MIN_SEARCH_LENGTH;
 
-  const { data: songs, isFetching } = useQuery({
-    queryKey: [...SONGS, 'remote-queue', search],
+  const { data: songs, isFetching, isPreviousData } = useQuery({
+    queryKey: [...SONGS, 'remote-queue', search, limit],
     queryFn: () => {
       const params: LoadSongsParams = {
         search,
         filters: REMOTE_FILTERS,
         sort: null,
         skip: 0,
-        take: PAGE_SIZE,
+        take: limit,
       };
       return loadSongs(params);
     },
@@ -252,7 +263,7 @@ function RemoteSearch() {
         )}
       </div>
 
-      {enabled ? (
+      {enabled && term.trim() === search ? (
         <div className="max-h-56 overflow-y-auto">
           {results.length === 0 ? (
             <p className="px-1 py-2 text-sm text-muted-foreground">
@@ -264,7 +275,7 @@ function RemoteSearch() {
                 <li key={song.file_hash}>
                   <button
                     type="button"
-                    disabled={adding}
+                    disabled={adding || isPreviousData}
                     aria-label={t('remote.queue.addLabel', { value1: song.title })}
                     onClick={() =>
                       add(
@@ -274,7 +285,7 @@ function RemoteSearch() {
                           keyOffset: song.key_offset,
                           position: 'bottom',
                         },
-                        { onSuccess: () => setTerm('') },
+                        { onSuccess: () => toast.success(t('remote.queue.added')) },
                       )
                     }
                     className="flex w-full items-center gap-2 rounded-md px-1 py-1 text-left transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none active:bg-accent disabled:pointer-events-none disabled:opacity-50"
@@ -284,11 +295,22 @@ function RemoteSearch() {
                       <p className="truncate text-sm">{song.title}</p>
                       <p className="truncate text-xs text-muted-foreground">{song.artist}</p>
                     </div>
+                    <PlusIcon className="size-5 shrink-0" aria-hidden="true" />
                   </button>
                 </li>
               ))}
             </ul>
           )}
+          {results.length >= limit ? (
+            <Button
+              variant="outline"
+              className="mt-2 w-full"
+              onClick={() => setLimit((value) => value + PAGE_SIZE)}
+              disabled={isFetching}
+            >
+              {t('remote.queue.more')}
+            </Button>
+          ) : null}
         </div>
       ) : null}
     </>
@@ -300,7 +322,20 @@ function RemoteSearch() {
  * request. Nothing here plays audio on the phone itself.
  */
 export const RemoteQueuePage = () => {
-  const { data: entries = [] } = usePlaybackQueueQuery();
+  const { data: role } = useQuery({
+    queryKey: ['room-role'],
+    queryFn: async () => {
+      const response = await fetch('/api/room-role');
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+      const result: unknown = await response.json();
+      return result === 'operator' ? 'operator' : 'guest';
+    },
+    retry: false,
+  });
+  const canControl = role === 'operator';
+  const { data: entries = [] } = usePlaybackQueueQuery(true);
   const { mutate: move, isLoading: reordering } = useMovePlaybackQueueEntry();
   const { mutate: remove, isLoading: removing } = useRemovePlaybackQueueEntry();
 
@@ -325,21 +360,25 @@ export const RemoteQueuePage = () => {
         </header>
 
         <RemoteSearch />
+        {canControl ? <RemoteBackgrounds /> : null}
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
         <QueueList
           entries={entries}
-          disabled={reordering || removing}
+          disabled={!canControl || reordering || removing}
           onMove={move}
           onRemove={remove}
-          dragFromRow
+          dragFromRow={canControl}
+          readOnly={!canControl}
         />
       </div>
 
-      <div className="shrink-0 border-t px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-        <PlaybackControl entryCount={entries.length} />
-      </div>
+      {canControl ? (
+        <div className="shrink-0 border-t px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+          <PlaybackControl entryCount={entries.length} />
+        </div>
+      ) : null}
     </div>
   );
 };

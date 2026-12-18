@@ -2,11 +2,13 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use app_core::AppConfig;
-use axum::extract::{multipart::Field, Multipart};
+use axum::extract::{multipart::Field, Multipart, State};
 use axum::http::{header, HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use tokio::io::AsyncWriteExt;
+
+use crate::state::AppState;
 
 const MAX_TEXT_FIELD_BYTES: usize = 1024;
 static UPLOAD_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -96,8 +98,31 @@ async fn read_small_text(mut field: Field<'_>) -> Result<String, UploadError> {
 
 pub(crate) async fn handle_upload(
     headers: HeaderMap,
-    mut multipart: Multipart,
+    multipart: Multipart,
 ) -> Result<Json<AppConfig>, UploadError> {
+    Ok(Json(import_upload(headers, multipart, false).await?))
+}
+
+pub(crate) async fn handle_remote_upload(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    multipart: Multipart,
+) -> Result<Json<serde_json::Value>, UploadError> {
+    let config = import_upload(headers, multipart, true).await?;
+    let background = config.custom_backgrounds.last()
+        .ok_or_else(|| UploadError::internal("imported background missing"))?;
+    let selection = serde_json::json!({ "kind": "custom", "id": background.id });
+    let result = app_api::dispatch(state.commands, "select_remote_background", selection)
+        .await
+        .map_err(|error| UploadError::bad_request(error.to_string()))?;
+    Ok(Json(result))
+}
+
+async fn import_upload(
+    headers: HeaderMap,
+    mut multipart: Multipart,
+    remote: bool,
+) -> Result<AppConfig, UploadError> {
     require_same_origin(&headers)?;
 
     let mut name = None;
@@ -119,9 +144,12 @@ pub(crate) async fn handle_upload(
                     .file_name()
                     .map(str::to_string)
                     .ok_or_else(|| UploadError::bad_request("uploaded file needs a name"))?;
-                let file_limit = app_core::custom_background_kind_for_name(&file_name)
-                    .map(app_core::custom_background_max_bytes)
+                let kind = app_core::custom_background_kind_for_name(&file_name)
                     .map_err(UploadError::bad_request)?;
+                if remote && kind == app_core::CustomBackgroundKind::Shader {
+                    return Err(UploadError::bad_request("remote uploads must be images or videos"));
+                }
+                let file_limit = app_core::custom_background_max_bytes(kind);
                 let upload = TemporaryUpload::new();
                 let mut output = tokio::fs::OpenOptions::new()
                     .write(true)
@@ -167,5 +195,5 @@ pub(crate) async fn handle_upload(
     .map_err(|error| UploadError::internal(format!("background import task failed: {error}")))?;
     let config = imported.map_err(UploadError::bad_request)?;
 
-    Ok(Json(config))
+    Ok(config)
 }
