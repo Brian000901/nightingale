@@ -8,7 +8,7 @@ import { UPDATER } from '@/shared/query-keys';
 
 /**
  * The `"unsupported"` variant carries the reason so the dialog can render
- * targeted copy (Linux-Tauri vs self-hosted web). Every other variant only
+ * targeted copy (manual desktop vs self-hosted web). Every other variant only
  * matters in the auto-update path and stays byte-identical to the Tauri
  * non-Linux behaviour so the `availableView` / `checkingView` / `errorView`
  * branches keep narrowing the way they do today.
@@ -52,7 +52,7 @@ const buildState = (query: {
     // so anything left over here is necessarily one of the unsupported
     // channels. Narrow explicitly so the dialog can switch on it.
     const channel: UnsupportedChannel =
-      UPDATE_CHANNEL === 'self-hosted-web' ? 'self-hosted-web' : 'linux-tauri';
+      UPDATE_CHANNEL === 'self-hosted-web' ? 'self-hosted-web' : 'manual-tauri';
     return { status: 'unsupported', channel };
   }
 

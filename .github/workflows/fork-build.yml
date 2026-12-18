@@ -1,0 +1,127 @@
+name: Fork build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths:
+      - 'app-core/**'
+      - 'app-api/**'
+      - 'client/**'
+      - 'xtask/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.cargo/**'
+      - '.github/workflows/fork-build.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-desktop:
+    name: Windows x64 desktop
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.2.2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: client/pnpm-lock.yaml
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.94.1
+          targets: x86_64-pc-windows-msvc
+      - uses: swatinem/rust-cache@v2
+        with:
+          key: fork-windows
+      - name: Configure LLVM for ASIO bindings
+        shell: pwsh
+        run: |
+          $llvm = "C:\Program Files\LLVM\bin"
+          if (!(Test-Path "$llvm\libclang.dll")) {
+            choco install llvm --no-progress -y
+          }
+          if (!(Test-Path "$llvm\libclang.dll")) {
+            throw "LLVM libclang.dll was not found"
+          }
+          "LIBCLANG_PATH=$llvm" >> $env:GITHUB_ENV
+      # asio-sys downloads the vendor SDK automatically when CPAL_ASIO_DIR is
+      # unset. Repositories can optionally pin their own SDK URL and checksum.
+      - name: Use pinned ASIO SDK (optional)
+        if: ${{ vars.ASIO_SDK_URL != '' && vars.ASIO_SDK_SHA256 != '' }}
+        shell: pwsh
+        env:
+          ASIO_SDK_URL: ${{ vars.ASIO_SDK_URL }}
+          ASIO_SDK_SHA256: ${{ vars.ASIO_SDK_SHA256 }}
+        run: |
+          Invoke-WebRequest $env:ASIO_SDK_URL -OutFile asio.zip
+          $actual = (Get-FileHash asio.zip -Algorithm SHA256).Hash.ToLower()
+          if ($actual -ne $env:ASIO_SDK_SHA256.ToLower()) { throw "ASIO SDK checksum mismatch" }
+          Expand-Archive asio.zip -DestinationPath "$env:RUNNER_TEMP/asio-sdk"
+          "CPAL_ASIO_DIR=$env:RUNNER_TEMP/asio-sdk/ASIOSDK" >> $env:GITHUB_ENV
+      - name: Install frontend dependencies
+        run: pnpm --dir client install --frozen-lockfile
+      - name: Build unsigned desktop installers
+        run: pnpm --dir client tauri build --bundles nsis,msi
+      - name: Upload Windows installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: Nightingale-Windows-x64
+          path: |
+            target/release/bundle/nsis/*.exe
+            target/release/bundle/msi/*.msi
+          if-no-files-found: error
+          retention-days: 30
+
+  linux-server:
+    name: Linux x64 Web Server
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.2.2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: client/pnpm-lock.yaml
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.94.1
+      - uses: swatinem/rust-cache@v2
+        with:
+          key: fork-server
+      - name: Install frontend dependencies
+        run: pnpm --dir client install --frozen-lockfile
+      - name: Build frontend
+        run: pnpm --dir client build
+      - name: Test permission and session logic
+        run: cargo test --locked -p server -p app-api --lib
+      - name: Build Web Server
+        run: cargo build --release --locked -p server
+      - name: Package server
+        run: |
+          mkdir -p dist
+          cp target/release/server dist/nightingale
+          tar -C dist -czf nightingale-server-linux-x64.tar.gz nightingale
+          sha256sum nightingale-server-linux-x64.tar.gz > nightingale-server-linux-x64.tar.gz.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Nightingale-Linux-Web-Server-x64
+          path: |
+            nightingale-server-linux-x64.tar.gz
+            nightingale-server-linux-x64.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 30

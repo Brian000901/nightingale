@@ -16,8 +16,33 @@ rather than allowing anonymous control. Restart after changing the password.
 
 Open `http://HOST:64449/admin` for Tauri or
 `http://HOST:8080/admin` for a default self-hosted deployment. Enter the
-password. Admin sessions last eight hours. The self-hosted admin can also open
+password. There is no username field or admin account list: one shared Admin password allows multiple phones and computers to sign in independently. Signing out only revokes the current browser session. Admin sessions last eight hours. The self-hosted admin can also open
 the full host library/settings at `/`. Keep the host playback window open.
+
+### Set the password before starting the host
+
+PowerShell (current terminal and its child processes):
+
+```powershell
+$env:NIGHTINGALE_ADMIN_PASSWORD = 'replace-with-your-own-strong-password'
+# launch the desktop EXE or cargo desktop dev from this terminal
+```
+
+For a persistent Windows user environment variable, set NIGHTINGALE_ADMIN_PASSWORD
+in the Windows Environment Variables settings, then launch Nightingale again.
+On Linux, configure the same environment variable for the server process (or a
+systemd EnvironmentFile readable only by the service account). Do not commit
+your real password to Git or a public Compose file. Changes require a host
+restart. When no environment variable is configured, the host can edit its
+local admin-password.txt file and restart.
+
+## Test builds
+
+The Fork build workflow produces unsigned Windows NSIS/MSI installers and a
+Linux x64 server archive in the successful run's Artifacts section. It does
+not use the upstream updater signing key. Desktop updates are manual; do not
+replace this fork with the upstream build. Download from:
+https://github.com/Brian000901/nightingale/actions
 
 ## User pairing
 

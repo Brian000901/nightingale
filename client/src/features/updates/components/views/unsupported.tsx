@@ -16,7 +16,7 @@ type Args = {
 /**
  * Two distinct "manual update" stories share the same dialog layout:
  *
- *  - Tauri Linux build: no bundler-supported auto-update, user downloads
+ *  - Fork desktop build: no signed updater, user downloads
  *    the next release tarball from GitHub.
  *  - Self-hosted web build: nightingale runs as a service on a host the
  *    user controls; updating means SSHing in and re-running the install
@@ -75,9 +75,7 @@ const selfHostedWebView = ({ ctx, onClose, onOpenSelfHostedDocs }: SelfHostedArg
       <InfoLine icon={ServerIcon}>
         {t('updates.unsupported.youReUsingASelfDescription', { value1: CURRENT_VERSION })}
       </InfoLine>
-      <pre className="rounded-md bg-muted px-3 py-2 text-[0.7rem] font-mono leading-relaxed whitespace-pre-wrap break-all">
-        curl -fsSL https://raw.githubusercontent.com/rzru/nightingale/main/scripts/install.sh | bash
-      </pre>
+      <p className="text-sm text-muted-foreground">GitHub → Actions → Fork build → Linux Web Server</p>
     </div>
   ),
   footer: (

@@ -24,13 +24,15 @@
       "csp": "default-src 'self' ipc: http://ipc.localhost; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:* http://localhost:* https:; img-src 'self' asset: http://asset.localhost http://127.0.0.1:* https:; media-src 'self' http://127.0.0.1:* https:; style-src 'self' 'unsafe-inline'",
       "assetProtocol": {
         "enable": true,
-        "scope": ["$HOME/.nightingale/**"]
+        "scope": [
+          "$HOME/.nightingale/**"
+        ]
       }
     }
   },
   "bundle": {
     "active": true,
-    "createUpdaterArtifacts": true,
+    "createUpdaterArtifacts": false,
     "targets": "all",
     "shortDescription": "Nightingale — Karaoke from your music library.",
     "longDescription": "Nightingale — Karaoke from your music library. Synchronized lyrics, immersive backgrounds, and fullscreen playback for your own tracks. Licensed under the GNU General Public License v3.",
@@ -50,7 +52,9 @@
   "plugins": {
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDkwODM4MDM1QjIzNTVGRQpSV1QrVlNOYkF6Z0lDYjRmZzlRR3VWVHFSQllmOVVWMnpxTUlrYlNrTlhXVEQrZjNYY0ttNWIvSgo=",
-      "endpoints": ["https://github.com/rzru/nightingale/releases/latest/download/latest.json"],
+      "endpoints": [
+        "https://github.com/Brian000901/nightingale/releases/latest/download/latest.json"
+      ],
       "windows": {
         "installMode": "passive"
       }

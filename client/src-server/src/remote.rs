@@ -17,8 +17,8 @@ pub(crate) enum RoomRole { Operator, Guest }
 
 #[derive(Clone)]
 pub(crate) struct Principal {
-    pub role: RoomRole,
-    pub owner_id: String,
+    pub(crate) role: RoomRole,
+    pub(crate) owner_id: String,
     token: String,
     expires: Instant,
 }
@@ -83,7 +83,7 @@ fn admin_password() -> Option<String> {
 }
 
 impl AuthStore {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self { password: admin_password(), sessions: Mutex::new(HashMap::new()), attempts: Mutex::new(Vec::new()) }
     }
 
@@ -107,7 +107,7 @@ impl AuthStore {
             .filter(|session| session.role == role && session.expires > Instant::now()).cloned()
     }
 
-    pub fn valid(&self, principal: &Principal) -> bool {
+    pub(crate) fn valid(&self, principal: &Principal) -> bool {
         self.sessions.lock().ok().is_some_and(|sessions| {
             sessions.get(&principal.token).is_some_and(|session| session.expires > Instant::now())
         })
@@ -251,6 +251,27 @@ pub(crate) async fn logout(State(state): State<AppState>, headers: HeaderMap, ax
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn multiple_admin_devices_keep_independent_sessions() {
+        let auth = AuthStore {
+            password: Some("test-only".to_string()),
+            sessions: Mutex::new(HashMap::new()),
+            attempts: Mutex::new(Vec::new()),
+        };
+        let Some(first) = auth.create(RoomRole::Operator) else { panic!("first admin session failed") };
+        let Some(second) = auth.create(RoomRole::Operator) else { panic!("second admin session failed") };
+        let Some(third) = auth.create(RoomRole::Operator) else { panic!("third admin session failed") };
+        assert_ne!(first.token, second.token);
+        assert_ne!(second.token, third.token);
+        assert!(auth.valid(&first));
+        assert!(auth.valid(&second));
+        assert!(auth.valid(&third));
+        auth.revoke(&second);
+        assert!(!auth.valid(&second));
+        assert!(auth.valid(&first));
+        assert!(auth.valid(&third));
+    }
 
     #[test]
     fn separate_user_sessions_and_admin_cookie() {

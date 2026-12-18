@@ -9,8 +9,8 @@ import { cn } from '@/shared/utils/cn';
 import { version as currentVersion } from '../../../../package.json';
 
 export const CURRENT_VERSION = currentVersion;
-export const RELEASES_URL = 'https://github.com/rzru/nightingale/releases/latest';
-export const SELF_HOSTED_DOCS_URL = 'https://nightingale.cafe/docs/self-hosted.html#updating';
+export const RELEASES_URL = 'https://github.com/Brian000901/nightingale/actions';
+export const SELF_HOSTED_DOCS_URL = 'https://github.com/Brian000901/nightingale/blob/master/docs/KTV.md';
 export const GENERIC_DESCRIPTION: TranslationKey = 'updates.main.description';
 
 const RING = 'ring-2 ring-primary';
