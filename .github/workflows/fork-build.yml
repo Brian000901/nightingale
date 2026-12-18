@@ -2,6 +2,12 @@ name: Fork build
 
 on:
   workflow_dispatch:
+    inputs:
+      beta_tag:
+        description: 'Optional beta tag (e.g. v1.5.0-beta.2); leave blank for build only'
+        type: string
+        required: false
+        default: ''
   push:
     branches: [master, integration/online-platforms]
     paths:
@@ -115,27 +121,51 @@ jobs:
         run: pnpm --dir client tauri build --no-bundle
       - name: Test Windows fullscreen geometry
         run: cargo test --locked --release -p Nightingale --lib windows_fullscreen::tests
-      - name: Include title normalization data license
-        run: Copy-Item app-core/data/OPENCC-LICENSE.txt target/release/OPENCC-LICENSE.txt
+      - name: Stage standalone executable and license
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path release-assets -Force | Out-Null
+          Copy-Item target/release/Nightingale.exe release-assets/Nightingale-Windows-x64-standalone.exe
+          Copy-Item app-core/data/OPENCC-LICENSE.txt release-assets/OPENCC-LICENSE.txt
       # Keep the executable even if a later WiX/NSIS packaging step fails.
       - name: Upload standalone Windows executable
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: Nightingale-Windows-x64-standalone
-          path: |
-            target/release/Nightingale.exe
-            target/release/OPENCC-LICENSE.txt
+          path: release-assets/Nightingale-Windows-x64-standalone.exe
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
+      - name: Upload OpenCC license
+        uses: actions/upload-artifact@v7
+        with:
+          path: release-assets/OPENCC-LICENSE.txt
+          archive: false
           if-no-files-found: error
           retention-days: 30
       - name: Bundle unsigned Windows installers
         run: pnpm --dir client tauri bundle --bundles nsis,msi
-      - name: Upload Windows installers
-        uses: actions/upload-artifact@v4
+      - name: Stage Windows installers
+        shell: pwsh
+        run: |
+          $nsis = @(Get-ChildItem target/release/bundle/nsis/*.exe -File)
+          $msi = @(Get-ChildItem target/release/bundle/msi/*.msi -File)
+          if ($nsis.Count -ne 1 -or $msi.Count -ne 1) {
+            throw "Expected exactly one NSIS and one MSI installer"
+          }
+          Copy-Item $nsis[0].FullName release-assets/Nightingale-Windows-x64-setup.exe
+          Copy-Item $msi[0].FullName release-assets/Nightingale-Windows-x64.msi
+      - name: Upload NSIS installer
+        uses: actions/upload-artifact@v7
         with:
-          name: Nightingale-Windows-x64
-          path: |
-            target/release/bundle/nsis/*.exe
-            target/release/bundle/msi/*.msi
+          path: release-assets/Nightingale-Windows-x64-setup.exe
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
+      - name: Upload MSI installer
+        uses: actions/upload-artifact@v7
+        with:
+          path: release-assets/Nightingale-Windows-x64.msi
+          archive: false
           if-no-files-found: error
           retention-days: 30
 
@@ -189,12 +219,94 @@ jobs:
           cp app-core/data/OPENCC-LICENSE.txt dist/OPENCC-LICENSE.txt
           tar -C dist -czf nightingale-server-linux-x64.tar.gz nightingale OPENCC-LICENSE.txt
           sha256sum nightingale-server-linux-x64.tar.gz > nightingale-server-linux-x64.tar.gz.sha256
-      - uses: actions/upload-artifact@v4
+      - name: Upload Linux server archive
+        uses: actions/upload-artifact@v7
         with:
-          name: Nightingale-Linux-Web-Server-x64
-          path: |
-            nightingale-server-linux-x64.tar.gz
-            nightingale-server-linux-x64.tar.gz.sha256
+          path: nightingale-server-linux-x64.tar.gz
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
+      - name: Upload Linux checksum
+        uses: actions/upload-artifact@v7
+        with:
+          path: nightingale-server-linux-x64.tar.gz.sha256
+          archive: false
           if-no-files-found: error
           retention-days: 30
 
+  beta-release:
+    name: Publish beta release
+    needs: [windows-desktop, linux-server]
+    # Ordinary pushes only build. A deliberately named release commit or a
+    # manual dispatch with a beta tag opts into publishing from master.
+    if: >-
+      github.ref == 'refs/heads/master' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.beta_tag != '') ||
+       (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'release(beta): ')))
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v8
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Validate and publish prerelease
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BETA_TAG: ${{ inputs.beta_tag }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          set -euo pipefail
+          tag="$BETA_TAG"
+          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+            first_line=${COMMIT_MESSAGE%%$'\n'*}
+            tag=${first_line#release(beta): }
+          fi
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+$ ]]; then
+            echo "Invalid beta tag: $tag" >&2
+            exit 1
+          fi
+          # Never publish binaries under a tag pointing at a different build.
+          existing=$(git ls-remote --tags origin "refs/tags/$tag" "refs/tags/$tag^{}")
+          if [[ -n "$existing" ]]; then
+            tagged_sha=$(awk 'END {print $1}' <<< "$existing")
+            if [[ "$tagged_sha" != "$GITHUB_SHA" ]]; then
+              echo "$tag already points to a different commit" >&2
+              exit 1
+            fi
+          fi
+          cd release-assets
+          assets=(
+            Nightingale-Windows-x64-standalone.exe
+            Nightingale-Windows-x64-setup.exe
+            Nightingale-Windows-x64.msi
+            OPENCC-LICENSE.txt
+            nightingale-server-linux-x64.tar.gz
+            nightingale-server-linux-x64.tar.gz.sha256
+          )
+          for asset in "${assets[@]}"; do
+            test -s "$asset" || { echo "Missing or empty asset: $asset" >&2; exit 1; }
+          done
+          sha256sum --check nightingale-server-linux-x64.tar.gz.sha256
+          # Publish only this run's verified assets. gh creates the tag at the
+          # exact tested SHA and publishes after the asset upload succeeds.
+          notes_file="$RUNNER_TEMP/nightingale-beta-notes.md"
+          {
+            printf 'Beta build of Nightingale. Windows installers are unsigned.\n\n'
+            if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+              printf '%s\n' "$COMMIT_MESSAGE" | tail -n +2
+            fi
+            printf '\n**Downloads**\n'
+            printf -- '- Windows: standalone EXE, NSIS setup EXE, or MSI installer.\n'
+            printf -- '- Linux: tar.gz server archive and SHA-256 checksum.\n'
+            printf -- '- OpenCC license is included separately and in the Linux archive.\n'
+          } > "$notes_file"
+          gh release create "$tag" "${assets[@]}" \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Nightingale ${tag#v}" --notes-file "$notes_file" \
+            --prerelease --latest=false
