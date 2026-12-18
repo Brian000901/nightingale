@@ -1,7 +1,7 @@
 use app_core::online_auth::{PlatformAuthRecord, MAX_COOKIE_FILE_BYTES};
 use app_core::OnlineVideoPlatform;
 use axum::extract::{multipart::Field, Multipart};
-use axum::http::{header, HeaderMap, StatusCode, Uri};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 
@@ -25,7 +25,7 @@ impl IntoResponse for CookieUploadError {
     }
 }
 
-fn require_same_origin(headers: &HeaderMap) -> Result<(), CookieUploadError> {
+fn require_allowed_origin(headers: &HeaderMap) -> Result<(), CookieUploadError> {
     let origin = headers
         .get(header::ORIGIN)
         .and_then(|value| value.to_str().ok())
@@ -34,10 +34,7 @@ fn require_same_origin(headers: &HeaderMap) -> Result<(), CookieUploadError> {
         .get(header::HOST)
         .and_then(|value| value.to_str().ok())
         .ok_or_else(|| CookieUploadError::bad_request("upload request is missing Host"))?;
-    let uri = origin
-        .parse::<Uri>()
-        .map_err(|_| CookieUploadError::bad_request("upload Origin is invalid"))?;
-    if uri.authority().map(|authority| authority.as_str()) != Some(host) {
+    if !crate::cors::is_origin_allowed_for_request(origin, Some(host)) {
         return Err(CookieUploadError::bad_request(
             "cross-origin cookie uploads are not allowed",
         ));
@@ -74,7 +71,7 @@ pub(crate) async fn handle_cookie_upload(
     headers: HeaderMap,
     mut multipart: Multipart,
 ) -> Result<Json<PlatformAuthRecord>, CookieUploadError> {
-    require_same_origin(&headers)?;
+    require_allowed_origin(&headers)?;
 
     let mut platform: Option<OnlineVideoPlatform> = None;
     let mut file_bytes: Option<Vec<u8>> = None;

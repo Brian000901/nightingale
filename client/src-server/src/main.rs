@@ -13,6 +13,16 @@ struct Args {
     #[arg(long, env = "NIGHTINGALE_BIND", default_value = "0.0.0.0:8080")]
     bind: SocketAddr,
 
+    /// Optional IP override for the bind address (e.g. `0.0.0.0` or `192.168.1.10`).
+    /// Equivalent to `NIGHTINGALE_HOST=...`.
+    #[arg(long, env = "NIGHTINGALE_HOST")]
+    host: Option<String>,
+
+    /// Optional port override for the bind address (e.g. `8080`).
+    /// Equivalent to `NIGHTINGALE_PORT=...`.
+    #[arg(long, env = "NIGHTINGALE_PORT")]
+    port: Option<u16>,
+
     /// Override the data folder. Equivalent to `NIGHTINGALE_DATA_PATH=...`.
     #[arg(long, env = "NIGHTINGALE_DATA_PATH")]
     data: Option<String>,
@@ -35,6 +45,7 @@ struct Args {
 #[tokio::main(flavor = "multi_thread")]
 async fn main() -> Result<(), String> {
     let args = Args::parse();
+    let bind = server::resolve_bind_addr(args.bind, args.host.as_deref(), args.port)?;
     let data = args
         .data
         .as_deref()
@@ -69,22 +80,22 @@ async fn main() -> Result<(), String> {
         commands,
         events,
         app_core::RemoteControl::load(),
-        server::RemoteAddress::new(args.bind, args.remote_url.clone()),
+        server::RemoteAddress::new(bind, args.remote_url.clone()),
         data.is_some(),
         library.is_some(),
     );
 
     let app = server::router(state);
 
-    let listener = match tokio::net::TcpListener::bind(args.bind).await {
+    let listener = match tokio::net::TcpListener::bind(bind).await {
         Ok(l) => l,
         Err(e) => {
-            tracing::error!("failed to bind {}: {e}", args.bind);
+            tracing::error!("failed to bind {bind}: {e}");
             std::process::exit(1);
         }
     };
 
-    tracing::info!(addr = %args.bind, "Nightingale self-hosted server listening");
+    tracing::info!(addr = %bind, "Nightingale self-hosted server listening");
 
     let server =
         axum::serve(listener, app.into_make_service()).with_graceful_shutdown(shutdown_signal());

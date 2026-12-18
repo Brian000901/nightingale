@@ -14,6 +14,7 @@ import {
   DialogTitle,
 } from '@/shared/components/ui/dialog';
 import { Spinner } from '@/shared/components/ui/spinner';
+import { copyTextToClipboard } from '@/shared/utils/clipboard';
 
 const REMOTE_INFO = ['remote-control'];
 
@@ -58,12 +59,12 @@ function CopyLinkButton({ url }: { url: string }) {
     return () => clearTimeout(id);
   }, [copied]);
 
-  // Missing clipboard API on insecure origins and denied permission both reject.
+  // Uses Clipboard API when available and falls back to execCommand on plain HTTP LAN origins.
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(url);
+    const ok = await copyTextToClipboard(url);
+    if (ok) {
       setCopied(true);
-    } catch {
+    } else {
       toast.error(t('remote.control.copyFailed'));
     }
   };

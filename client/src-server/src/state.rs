@@ -10,6 +10,26 @@ use axum::http::HeaderMap;
 use crate::events::EventBus;
 use crate::jukebox::JukeboxStore;
 
+/// Resolves the final listener [`SocketAddr`] from `--bind` (`NIGHTINGALE_BIND`)
+/// plus optional `--host` (`NIGHTINGALE_HOST`) and `--port` (`NIGHTINGALE_PORT`)
+/// overrides.
+pub fn resolve_bind_addr(
+    bind: SocketAddr,
+    host: Option<&str>,
+    port: Option<u16>,
+) -> Result<SocketAddr, String> {
+    let ip = match host.map(str::trim).filter(|raw| !raw.is_empty()) {
+        Some(raw) => raw
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<IpAddr>()
+            .map_err(|error| format!("invalid bind host '{raw}': {error}"))?,
+        None => bind.ip(),
+    };
+    let port = port.unwrap_or_else(|| bind.port());
+    Ok(SocketAddr::new(ip, port))
+}
+
 /// Where phones can reach the queue page. Phones resolve plain IP addresses
 /// far more reliably than mDNS names (`*.local` is unsupported on many
 /// Android devices), so a hostname from the request is not reused as-is.
@@ -90,9 +110,9 @@ impl AppState {
 
     /// Builds the QR for the request that asked for it. An IP host is kept
     /// verbatim (that is how the operator reached the server, so a phone on
-    /// the same network can use it too). A hostname such as `nightingale.local`
-    /// is replaced with the machine's LAN address, and the operator pin wins
-    /// over both.
+    /// the same network can use it too). A loopback IP or unfriendly hostname
+    /// such as `localhost` / `nightingale.local` is replaced with the machine's
+    /// LAN address, and the operator pin wins over both.
     pub fn remote_info_for(&self, headers: &HeaderMap) -> RemoteInfo {
         let Some(base) = self.remote_base(headers) else {
             return RemoteInfo {
@@ -110,7 +130,27 @@ impl AppState {
             })
     }
 
+    /// Fallback LAN base URL using this server's actual listening port (when
+    /// bound to a non-loopback address) or the operator-pinned base URL.
+    pub(crate) fn fallback_lan_base(&self) -> Option<String> {
+        if let Some(base) = self.address.base.clone() {
+            return Some(base);
+        }
+        if self.address.loopback_only {
+            return None;
+        }
+        lan_url(Some(self.address.port))
+    }
+
     pub fn remote_base(&self, headers: &HeaderMap) -> Option<String> {
+        self.remote_base_with_lan_ip(headers, app_core::lan_ip())
+    }
+
+    fn remote_base_with_lan_ip(
+        &self,
+        headers: &HeaderMap,
+        detected_lan_ip: Option<IpAddr>,
+    ) -> Option<String> {
         if let Some(base) = self.address.base.clone() {
             return Some(base);
         }
@@ -124,10 +164,20 @@ impl AppState {
             headers.contains_key("x-forwarded-proto") || headers.contains_key("x-forwarded-for");
 
         if is_ip_host(&host) {
-            // A loopback address is what the local browser used; a phone cannot
-            // follow it, and a loopback-only listener has nothing else to offer.
-            if self.address.loopback_only && !proxied && is_loopback_host(&host) {
-                return None;
+            if is_loopback_host(&host) {
+                // A loopback address (127.0.0.1 / [::1]) is unreachable from
+                // phones. Swap it for the LAN IP when reachable, or return None
+                // if the listener only accepts loopback traffic.
+                if proxied {
+                    return lan_url_for_ip(detected_lan_ip, http_port(&scheme, host_port(&host)));
+                }
+                if self.address.loopback_only {
+                    return None;
+                }
+                return lan_url_for_ip(
+                    detected_lan_ip,
+                    host_port(&host).or(Some(self.address.port)),
+                );
             }
             // Behind a proxy, hand the phone the plain-HTTP door: the TLS one
             // uses a local CA most phones flag as insecure.
@@ -143,7 +193,7 @@ impl AppState {
             // phones fail to resolve. Keep the port the client used (that is
             // what a proxy or container publishes) and swap only the name.
             if proxied {
-                return lan_url(http_port(&scheme, host_port(&host)));
+                return lan_url_for_ip(detected_lan_ip, http_port(&scheme, host_port(&host)));
             }
             // No proxy: the LAN address only works when something actually
             // listens on the LAN. Otherwise report nothing instead of handing
@@ -153,7 +203,10 @@ impl AppState {
             }
             // Prefer the port the client used: a container publishes its own
             // port (e.g. 64448 -> 8080), and that is the one phones must hit.
-            return lan_url(host_port(&host).or(Some(self.address.port)));
+            return lan_url_for_ip(
+                detected_lan_ip,
+                host_port(&host).or(Some(self.address.port)),
+            );
         }
 
         Some(format!("{scheme}://{host}"))
@@ -182,15 +235,27 @@ fn plain_http_url(host: &str, scheme: &str) -> String {
 
 /// Swaps the hostname for the machine's LAN address, keeping the given port.
 fn lan_url(port: Option<u16>) -> Option<String> {
-    let ip = app_core::lan_ip()?;
+    lan_url_for_ip(app_core::lan_ip(), port)
+}
+
+fn lan_url_for_ip(ip: Option<IpAddr>, port: Option<u16>) -> Option<String> {
+    let ip = ip?;
+    let host = match ip {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => format!("[{v6}]"),
+    };
 
     Some(match port {
-        Some(port) => format!("http://{ip}:{port}"),
-        None => format!("http://{ip}"),
+        Some(port) => format!("http://{host}:{port}"),
+        None => format!("http://{host}"),
     })
 }
 
 fn host_port(host: &str) -> Option<u16> {
+    if host.starts_with('[') {
+        let (_, rest) = host.split_once(']')?;
+        return rest.strip_prefix(':')?.parse::<u16>().ok();
+    }
     host.rsplit_once(':')
         .and_then(|(_, port)| port.parse::<u16>().ok())
 }
@@ -228,5 +293,114 @@ fn is_phone_unfriendly_name(host: &str) -> bool {
 }
 
 fn hostname(host: &str) -> &str {
+    if host.starts_with('[') {
+        return host
+            .split_once(']')
+            .map_or(host, |(bracketed, _)| bracketed.trim_start_matches('['));
+    }
     host.rsplit_once(':').map_or(host, |(name, _)| name)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::Ipv4Addr;
+
+    use axum::http::HeaderValue;
+
+    use super::*;
+
+    fn state_with(bind: SocketAddr, base: Option<&str>) -> AppState {
+        let events = Arc::new(EventBus::new());
+        let commands = CommandState::new(events.clone());
+        AppState::new(
+            commands,
+            events,
+            RemoteControl {
+                token: "tok".to_string(),
+            },
+            RemoteAddress::new(bind, base.map(str::to_string)),
+            false,
+            false,
+        )
+    }
+
+    #[test]
+    fn resolve_bind_addr_applies_host_and_port_overrides() {
+        let default_bind = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 8080);
+
+        assert_eq!(
+            resolve_bind_addr(default_bind, None, None).expect("default bind"),
+            default_bind
+        );
+        assert_eq!(
+            resolve_bind_addr(default_bind, Some("192.168.1.50"), Some(9090))
+                .expect("override host and port"),
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 50)), 9090)
+        );
+        assert_eq!(
+            resolve_bind_addr(default_bind, None, Some(3000)).expect("override port only"),
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 3000)
+        );
+        assert!(resolve_bind_addr(default_bind, Some("not-an-ip"), None).is_err());
+    }
+
+    #[test]
+    fn remote_base_replaces_loopback_ip_with_lan_ip_over_http() {
+        let state = state_with(
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 8080),
+            None,
+        );
+        let lan_ip = Some(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 88)));
+
+        let mut headers = HeaderMap::new();
+        headers.insert("host", HeaderValue::from_static("127.0.0.1:8080"));
+        assert_eq!(
+            state.remote_base_with_lan_ip(&headers, lan_ip),
+            Some("http://192.168.1.88:8080".to_string())
+        );
+
+        let mut localhost_headers = HeaderMap::new();
+        localhost_headers.insert("host", HeaderValue::from_static("localhost:8080"));
+        assert_eq!(
+            state.remote_base_with_lan_ip(&localhost_headers, lan_ip),
+            Some("http://192.168.1.88:8080".to_string())
+        );
+    }
+
+    #[test]
+    fn remote_base_keeps_lan_ip_and_honors_pin_and_loopback_only() {
+        let lan_ip = Some(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 88)));
+
+        // Direct LAN IP host is kept as-is over HTTP
+        let state = state_with(
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 8080),
+            None,
+        );
+        let mut headers = HeaderMap::new();
+        headers.insert("host", HeaderValue::from_static("192.168.1.50:8080"));
+        assert_eq!(
+            state.remote_base_with_lan_ip(&headers, lan_ip),
+            Some("http://192.168.1.50:8080".to_string())
+        );
+
+        // Loopback-only listener without proxy or pin returns None
+        let loopback_state =
+            state_with(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080), None);
+        let mut loopback_headers = HeaderMap::new();
+        loopback_headers.insert("host", HeaderValue::from_static("127.0.0.1:8080"));
+        assert_eq!(
+            loopback_state.remote_base_with_lan_ip(&loopback_headers, lan_ip),
+            None
+        );
+
+        // Pinned NIGHTINGALE_REMOTE_URL always wins
+        let pinned_state = state_with(
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080),
+            Some("http://192.168.1.99:8080/"),
+        );
+        assert_eq!(
+            pinned_state.remote_base_with_lan_ip(&loopback_headers, lan_ip),
+            Some("http://192.168.1.99:8080".to_string())
+        );
+    }
 }

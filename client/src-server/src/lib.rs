@@ -1,6 +1,7 @@
 mod backgrounds;
 mod bootstrap;
 mod commands;
+mod cors;
 mod events;
 mod jukebox;
 mod media;
@@ -12,7 +13,7 @@ mod static_files;
 mod ws;
 
 pub use events::EventBus;
-pub use state::{AppState, RemoteAddress};
+pub use state::{resolve_bind_addr, AppState, RemoteAddress};
 
 use axum::{
     extract::DefaultBodyLimit,
@@ -57,6 +58,7 @@ pub fn router(state: AppState) -> Router {
         .fallback(static_files::handle)
         .with_state(state.clone())
         .merge(remote_bg::public_upload_router(state))
+        .layer(cors::lan_cors_layer())
 }
 
 /// LAN phone surface: the queue page plus the handful of commands it needs.
@@ -76,6 +78,7 @@ pub fn remote_router(state: AppState) -> Router {
         ))
         .with_state(state.clone())
         .merge(remote_bg::public_upload_router(state))
+        .layer(cors::lan_cors_layer())
 }
 
 /// Self-hosted answers from the request that asked, so a phone gets an address

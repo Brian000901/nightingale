@@ -196,7 +196,7 @@ pub(crate) async fn handle_create_session(
     let req = body.map(|Json(payload)| payload).unwrap_or_default();
     let base = state
         .remote_base(&headers)
-        .or_else(|| app_core::lan_base(app_core::REMOTE_PORT))
+        .or_else(|| state.fallback_lan_base())
         .ok_or_else(|| {
             RemoteBgError::bad_request("no reachable LAN address available for background upload")
         })?;
@@ -816,9 +816,20 @@ const UPLOAD_PAGE_HTML: &str = r#"<!doctype html>
       return;
     }
     pickerTitle.textContent = file.name;
-    previewUrl = URL.createObjectURL(file);
-    previewImg.src = previewUrl;
-    previewWrap.style.display = "block";
+    if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+      previewUrl = URL.createObjectURL(file);
+      previewImg.src = previewUrl;
+      previewWrap.style.display = "block";
+    } else if (typeof FileReader !== "undefined") {
+      var reader = new FileReader();
+      reader.onload = function () {
+        if (typeof reader.result === "string") {
+          previewImg.src = reader.result;
+          previewWrap.style.display = "block";
+        }
+      };
+      reader.readAsDataURL(file);
+    }
     submitBtn.disabled = false;
   });
 

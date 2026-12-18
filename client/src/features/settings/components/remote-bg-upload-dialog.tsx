@@ -22,6 +22,7 @@ import {
 } from '@/shared/components/ui/dialog';
 import { Spinner } from '@/shared/components/ui/spinner';
 import { CONFIG, SONGS } from '@/shared/query-keys';
+import { copyTextToClipboard } from '@/shared/utils/clipboard';
 
 const COPY_FEEDBACK_MS = 1500;
 
@@ -46,10 +47,10 @@ function CopyUploadUrlButton({ url }: { url: string }) {
   }, [copied]);
 
   const copy = async (): Promise<void> => {
-    try {
-      await navigator.clipboard.writeText(url);
+    const ok = await copyTextToClipboard(url);
+    if (ok) {
       setCopied(true);
-    } catch {
+    } else {
       toast.error(t('remote.control.copyFailed'));
     }
   };

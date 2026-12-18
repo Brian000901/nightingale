@@ -13,6 +13,7 @@ import {
   PopoverTrigger,
 } from '@/shared/components/ui/popover';
 import { Separator } from '@/shared/components/ui/separator';
+import { copyTextToClipboard } from '@/shared/utils/clipboard';
 import { cn } from '@/shared/utils/cn';
 import type { QueuedStatus } from '@/types/QueuedStatus';
 import type { Song } from '@/types/Song';
@@ -34,10 +35,10 @@ function FailureLog({ message }: { message: string }) {
   }, [copied]);
 
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(message);
+    const ok = await copyTextToClipboard(message);
+    if (ok) {
       setCopied(true);
-    } catch {
+    } else {
       toast.error(t('library.songStatus.copyFailureLogFailed'));
     }
   };

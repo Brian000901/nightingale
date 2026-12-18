@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use app_core::AppConfig;
 use axum::extract::{multipart::Field, Multipart};
-use axum::http::{header, HeaderMap, StatusCode, Uri};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use tokio::io::AsyncWriteExt;
@@ -59,7 +59,7 @@ fn rand_id() -> u128 {
     nanos ^ (sequence << 64) ^ u128::from(std::process::id())
 }
 
-fn require_same_origin(headers: &HeaderMap) -> Result<(), UploadError> {
+fn require_allowed_origin(headers: &HeaderMap) -> Result<(), UploadError> {
     let origin = headers
         .get(header::ORIGIN)
         .and_then(|value| value.to_str().ok())
@@ -68,10 +68,7 @@ fn require_same_origin(headers: &HeaderMap) -> Result<(), UploadError> {
         .get(header::HOST)
         .and_then(|value| value.to_str().ok())
         .ok_or_else(|| UploadError::bad_request("upload request is missing Host"))?;
-    let uri = origin
-        .parse::<Uri>()
-        .map_err(|_| UploadError::bad_request("upload Origin is invalid"))?;
-    if uri.authority().map(|authority| authority.as_str()) != Some(host) {
+    if !crate::cors::is_origin_allowed_for_request(origin, Some(host)) {
         return Err(UploadError::bad_request(
             "cross-origin background uploads are not allowed",
         ));
@@ -98,7 +95,7 @@ pub(crate) async fn handle_upload(
     headers: HeaderMap,
     mut multipart: Multipart,
 ) -> Result<Json<AppConfig>, UploadError> {
-    require_same_origin(&headers)?;
+    require_allowed_origin(&headers)?;
 
     let mut name = None;
     let mut original_name = None;

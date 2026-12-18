@@ -1,0 +1,112 @@
+name: Windows Fork Build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows:
+    name: Build x86_64-pc-windows-msvc
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.2.2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: client/pnpm-lock.yaml
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.94.1
+          targets: x86_64-pc-windows-msvc
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          key: windows-fork-x86_64-pc-windows-msvc
+
+      - name: Setup Steinberg ASIO SDK
+        shell: pwsh
+        env:
+          ASIO_SDK_URL: ${{ vars.ASIO_SDK_URL || 'https://download.steinberg.net/sdk_downloads/ASIO-SDK_2.3.4_2025-10-15.zip' }}
+          ASIO_SDK_SHA256: ${{ vars.ASIO_SDK_SHA256 || 'd5ebf0c20dd2c5f43771fd0c1418f4b361bf52434ee670097cfa6b3a335e2eca' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+
+          $zipPath = Join-Path $env:RUNNER_TEMP 'asio.zip'
+          $extractDir = Join-Path $env:RUNNER_TEMP 'asio-sdk'
+
+          Invoke-WebRequest -Uri $env:ASIO_SDK_URL -OutFile $zipPath
+
+          $actual = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $expected = $env:ASIO_SDK_SHA256.Trim().ToLowerInvariant()
+          if ($actual -ne $expected) {
+            throw "ASIO SDK checksum mismatch: expected $expected, got $actual"
+          }
+
+          Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
+
+          $sdkDir = Join-Path $extractDir 'ASIOSDK'
+          $asioHeader = Join-Path $sdkDir 'common\asio.h'
+          if (-not (Test-Path -LiteralPath $asioHeader)) {
+            throw "Expected ASIO SDK header not found at $asioHeader"
+          }
+
+          "CPAL_ASIO_DIR=$sdkDir" >> $env:GITHUB_ENV
+
+          if (-not $env:LIBCLANG_PATH -and (Test-Path -LiteralPath 'C:\Program Files\LLVM\bin\libclang.dll')) {
+            'LIBCLANG_PATH=C:\Program Files\LLVM\bin' >> $env:GITHUB_ENV
+          }
+
+      - name: Install frontend dependencies
+        working-directory: client
+        run: pnpm install --frozen-lockfile
+
+      - name: Build Windows installers (NSIS and MSI)
+        working-directory: client
+        env:
+          # Optional: if PIXABAY_API_KEY is not configured in fork secrets,
+          # GitHub Actions passes an empty string, which app-core/build.rs skips
+          # cleanly so the build succeeds without Pixabay video backgrounds.
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+        run: pnpm tauri build --target x86_64-pc-windows-msvc --bundles nsis,msi --config src-tauri/tauri.fork.conf.json
+
+      - name: Verify installer artifacts exist
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $nsis = @(Get-ChildItem -Path 'target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe' -ErrorAction SilentlyContinue)
+          $msi  = @(Get-ChildItem -Path 'target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi' -ErrorAction SilentlyContinue)
+
+          if ($nsis.Count -eq 0) {
+            throw 'No NSIS installer (.exe) found under target/x86_64-pc-windows-msvc/release/bundle/nsis/'
+          }
+          if ($msi.Count -eq 0) {
+            throw 'No MSI installer (.msi) found under target/x86_64-pc-windows-msvc/release/bundle/msi/'
+          }
+
+          Write-Host 'Found NSIS installers:'
+          $nsis | ForEach-Object { Write-Host "  $($_.FullName)" }
+          Write-Host 'Found MSI installers:'
+          $msi | ForEach-Object { Write-Host "  $($_.FullName)" }
+
+      - name: Upload Windows installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightingale-windows-x86_64-installers
+          path: |
+            target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+            target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi
+          if-no-files-found: error
