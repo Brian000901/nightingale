@@ -8,7 +8,7 @@ import type { AppConfig } from '@/types/AppConfig';
 
 export { PLAYBACK_SCALE_MAX, PLAYBACK_SCALE_MIN } from '@/features/playback/lib/display-scale';
 
-export type SettingsTab = 'general' | 'playback' | 'analysis' | 'log';
+export type SettingsTab = 'general' | 'playback' | 'analysis' | 'tools' | 'log';
 export type SettingsOption = {
   value: string;
   label: TranslationKey;
@@ -19,6 +19,7 @@ export const SETTINGS_TABS: { value: SettingsTab; label: TranslationKey }[] = [
   { value: 'general', label: 'settings.constants.general' },
   { value: 'playback', label: 'settings.constants.playback' },
   { value: 'analysis', label: 'settings.constants.analysis' },
+  { value: 'tools', label: 'settings.constants.tools' },
   { value: 'log', label: 'settings.constants.log' },
 ];
 
@@ -169,6 +170,7 @@ export const NAV = {
     micMonitorGain: 4,
     micLatency: 5,
     micTest: 6,
+    onlineAuth: 7,
   },
   playback: {
     background: 1,
@@ -218,12 +220,12 @@ export function getSettingsStops(
   const tabs = SETTINGS_TABS.length;
 
   if (tab === 'general') {
-    return [tabs, 2, 2, hasMultiChannelInput ? 2 : 1, 1, 2, 2, 2];
+    return [tabs, 2, 2, hasMultiChannelInput ? 2 : 1, 1, 2, 2, 1, 2];
   }
   if (tab === 'playback') {
     return [tabs, 2, 1, 1, 1, 1, 1, 1, 2, 2];
   }
-  if (tab === 'log') {
+  if (tab === 'tools' || tab === 'log') {
     return [tabs, 2];
   }
 

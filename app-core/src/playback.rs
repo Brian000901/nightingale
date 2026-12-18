@@ -126,7 +126,10 @@ fn resolve_transcript_path(cache: &CacheDir, file_hash: &str) -> PathBuf {
 /// Resolve the on-disk original media for a song, materializing remote sources
 /// on demand. Used for LRC-provided songs played without stem separation.
 fn resolve_original_media(song: &Song, cache: &CacheDir) -> String {
-    if matches!(song.origin, SongOrigin::LocalFile) {
+    if matches!(
+        song.origin,
+        SongOrigin::LocalFile | SongOrigin::OnlineVideo { .. }
+    ) {
         return song.path.to_string_lossy().into_owned();
     }
     match crate::source::source_for_song(song) {
@@ -277,7 +280,10 @@ fn is_mp4_compatible_source(path: &Path) -> bool {
 }
 
 fn convert_video_to_mp4(source: &Path, target: &Path, tmp: &Path) -> Result<(), NightingaleError> {
-    let status = silent_command(ffmpeg_path())
+    let ffmpeg = crate::tools::ensure_tool(crate::tools::ToolKind::Ffmpeg, true)
+        .map(|r| r.path)
+        .unwrap_or_else(|_| ffmpeg_path());
+    let status = silent_command(&ffmpeg)
         .args(["-y", "-i"])
         .arg(source)
         .args([
@@ -343,7 +349,10 @@ pub fn ensure_playable_source_video(file_hash: &str) -> Result<Option<String>, N
     // file before we can decide whether it needs ffmpeg transcoding. Folder
     // file before we can decide whether it needs ffmpeg transcoding. Folder
     // sources are no-ops here (the trait just hands `song.path` back).
-    let materialised = if matches!(song.origin, SongOrigin::LocalFile) {
+    let materialised = if matches!(
+        song.origin,
+        SongOrigin::LocalFile | SongOrigin::OnlineVideo { .. }
+    ) {
         None
     } else {
         let source = crate::source::source_for_song(&song)?;
@@ -406,7 +415,10 @@ pub fn ensure_playable_source_video(file_hash: &str) -> Result<Option<String>, N
 }
 
 fn convert_ogg_to_mp3(ogg: &PathBuf, mp3: &PathBuf) -> Result<(), NightingaleError> {
-    let status = silent_command(ffmpeg_path())
+    let ffmpeg = crate::tools::ensure_tool(crate::tools::ToolKind::Ffmpeg, true)
+        .map(|r| r.path)
+        .unwrap_or_else(|_| ffmpeg_path());
+    let status = silent_command(&ffmpeg)
         .args(["-y", "-i"])
         .arg(ogg)
         .args(["-c:a", "libmp3lame", "-q:a", "2", "-v", "error"])
@@ -431,7 +443,10 @@ fn run_rubberband_filter(
     tempo_ratio: f64,
 ) -> Result<(), NightingaleError> {
     let filter = format!("rubberband=pitch={pitch_ratio}:tempo={tempo_ratio}");
-    let status = silent_command(ffmpeg_path())
+    let ffmpeg = crate::tools::ensure_tool(crate::tools::ToolKind::Ffmpeg, true)
+        .map(|r| r.path)
+        .unwrap_or_else(|_| ffmpeg_path());
+    let status = silent_command(&ffmpeg)
         .args(["-y", "-i"])
         .arg(input)
         .args([

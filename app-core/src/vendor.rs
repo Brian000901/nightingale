@@ -57,10 +57,26 @@ pub fn clear_vendor_dir() -> Result<(), String> {
 }
 
 pub(crate) fn ffmpeg_path() -> PathBuf {
+    if let Some(resolved) = crate::tools::resolve_tool_path(crate::tools::ToolKind::Ffmpeg) {
+        return resolved;
+    }
     let name = if cfg!(windows) {
         "ffmpeg.exe"
     } else {
         "ffmpeg"
+    };
+
+    vendor_dir().join(name)
+}
+
+pub(crate) fn ffprobe_path() -> PathBuf {
+    if let Some(resolved) = crate::tools::resolve_tool_path(crate::tools::ToolKind::Ffprobe) {
+        return resolved;
+    }
+    let name = if cfg!(windows) {
+        "ffprobe.exe"
+    } else {
+        "ffprobe"
     };
 
     vendor_dir().join(name)
@@ -89,7 +105,7 @@ fn ready_marker() -> PathBuf {
 
 pub fn is_ready() -> bool {
     ready_marker().is_file()
-        && ffmpeg_path().is_file()
+        && crate::tools::resolve_tool_path(crate::tools::ToolKind::Ffmpeg).is_some()
         && python_path().is_file()
         && analyzer_dir().join("analyze.py").is_file()
 }

@@ -4,6 +4,7 @@ import de from './translations/de.json';
 import en from './translations/en.json';
 import fr from './translations/fr.json';
 import zhCn from './translations/zh-cn.json';
+import zhTw from './translations/zh-tw.json';
 
 const RTL_LANGUAGES = new Set<string>(['ar', 'fa', 'he', 'ur']);
 
@@ -18,7 +19,7 @@ type PluralKeyOf<Key extends string> = Key extends `${infer Base}.other`
   : never;
 export type PluralKey = PluralKeyOf<TranslationKey>;
 
-const catalogs = { en, de, fr, 'zh-cn': zhCn } satisfies Record<
+const catalogs = { en, de, fr, 'zh-cn': zhCn, 'zh-tw': zhTw } satisfies Record<
   string,
   Record<TranslationKey, string>
 >;
@@ -36,6 +37,7 @@ const languageLabels = {
   en: 'languages.english',
   fr: 'languages.french',
   'zh-cn': 'languages.simplifiedChinese',
+  'zh-tw': 'languages.traditionalChinese',
 } satisfies Record<Locale, TranslationKey>;
 
 export const LANGUAGE_OPTIONS: { value: LanguagePreference; label: TranslationKey }[] = [
@@ -69,6 +71,9 @@ const interpolate = (template: string, values: Record<string, unknown>): string 
 
 const matchLocale = (requested: string): Locale | undefined => {
   const tag = requested.toLowerCase();
+  // Match Chinese script/locales before the generic language prefix.
+  if (/^zh-(hant(?:-|$)|tw(?:-|$)|hk(?:-|$)|mo(?:-|$))/.test(tag)) return 'zh-tw';
+  if (/^zh-(hans(?:-|$)|cn(?:-|$)|sg(?:-|$))/.test(tag)) return 'zh-cn';
 
   return locales.find((candidate) => {
     const code = candidate.toLowerCase();

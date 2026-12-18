@@ -22,7 +22,10 @@ url = "2"
 chacha20poly1305 = "0.10"
 base64 = "0.22"
 md-5 = "0.10"
-zip = { version = "4", default-features = false }
+sha2 = "0.10"
+flate2 = "1"
+tar = "0.4"
+zip = { version = "4", default-features = false, features = ["deflate"] }
 unicode-normalization = "0.1"
 qrcode = { version = "0.14", default-features = false }
 

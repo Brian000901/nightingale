@@ -68,6 +68,14 @@ pub enum SongOrigin {
         #[serde(default)]
         cover_tag: Option<String>,
     },
+    /// Downloaded locally via yt-dlp from an allowlisted YouTube or Bilibili URL.
+    OnlineVideo {
+        platform: crate::online_import::OnlineVideoPlatform,
+        video_id: String,
+        source_url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        page: Option<u32>,
+    },
 }
 
 pub(crate) fn default_origin() -> SongOrigin {
@@ -81,7 +89,7 @@ impl SongOrigin {
     /// know which remote source it's dealing with.
     pub fn cover_tag_mut(&mut self) -> Option<&mut Option<String>> {
         match self {
-            Self::LocalFile => None,
+            Self::LocalFile | Self::OnlineVideo { .. } => None,
             Self::Jellyfin { cover_tag, .. }
             | Self::Navidrome { cover_tag, .. }
             | Self::Plex { cover_tag, .. } => Some(cover_tag),
@@ -589,6 +597,20 @@ fn read_video_metadata(path: &Path) -> Result<MediaMetadata, NightingaleError> {
     let album_art = extract_video_thumbnail(&ffmpeg, path);
 
     Ok((title, artist, album, genre, duration_secs, album_art))
+}
+
+pub(crate) fn extract_video_thumbnail_to_cache(
+    video_path: &Path,
+    cache: &CacheDir,
+) -> Option<PathBuf> {
+    let ffmpeg = crate::online_import::find_ffmpeg()?;
+    let bytes = extract_video_thumbnail(&ffmpeg, video_path)?;
+    let cover_hash = blake3::hash(&bytes).to_hex()[..32].to_string();
+    let cover_path = cache.cover_path(&cover_hash);
+    if !cover_path.exists() {
+        let _ = std::fs::write(&cover_path, &bytes);
+    }
+    Some(cover_path)
 }
 
 fn extract_video_thumbnail(ffmpeg: &Path, video_path: &Path) -> Option<Vec<u8>> {

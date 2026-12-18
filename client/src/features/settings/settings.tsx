@@ -25,6 +25,7 @@ import {
   type SettingsTab,
 } from '@/features/settings/components/constants';
 import { LogViewer } from '@/features/settings/components/log-viewer';
+import { ToolsSettings } from '@/features/settings/components/tools-settings';
 import { MicrophoneSettings } from '@/features/settings/components/microphone-settings';
 import { PlaybackPreview } from '@/features/settings/components/playback-preview';
 import {
@@ -35,6 +36,7 @@ import {
   SettingsSelect,
 } from '@/features/settings/components/settings-controls';
 import { useSettingsNavigation } from '@/features/settings/hooks/use-settings-navigation';
+import { OnlineAuthDialog } from '@/features/sources/components/online-auth-panel';
 import { LANGUAGE_OPTIONS, t, useTranslation } from '@/i18n';
 import { Button } from '@/shared/components/ui/button';
 import { ButtonGroup } from '@/shared/components/ui/button-group';
@@ -134,6 +136,7 @@ export const SettingsPage = () => {
   const containerRef = useRef<HTMLDivElement>(null);
   const [tab, setTab] = useState<SettingsTab>('general');
   const [backgroundDialogOpen, setBackgroundDialogOpen] = useState(false);
+  const [onlineAuthDialogOpen, setOnlineAuthDialogOpen] = useState(false);
   const [hasMultiChannelInput, setHasMultiChannelInput] = useState(false);
   const general = generalSettings(config);
   const playback = playbackSettings(config);
@@ -240,7 +243,7 @@ export const SettingsPage = () => {
 
   const { footerSegment, getFocusClassName, syncFocusFromElement } = useSettingsNavigation({
     containerRef,
-    enabled: !backgroundDialogOpen,
+    enabled: !backgroundDialogOpen && !onlineAuthDialogOpen,
     tab,
     isParakeet,
     hasMultiChannelInput,
@@ -355,6 +358,21 @@ export const SettingsPage = () => {
                 onMonitorGainChange={updateMicMonitorGain}
                 onLatencyChange={updateMicLatency}
               />
+
+              <Field>
+                <Label>{t('settings.onlineAuth.label')}</Label>
+                <Hint>{t('settings.onlineAuth.description')}</Hint>
+                <div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className={getFocusClassName(NAV.general.onlineAuth)}
+                    onClick={() => setOnlineAuthDialogOpen(true)}
+                  >
+                    {t('settings.onlineAuth.manage')}
+                  </Button>
+                </div>
+              </Field>
             </FieldGroup>
           </TabsContent>
 
@@ -619,6 +637,10 @@ export const SettingsPage = () => {
             </FieldGroup>
           </TabsContent>
 
+          <TabsContent value="tools" className="mt-4">
+            <ToolsSettings />
+          </TabsContent>
+
           <TabsContent value="log" className="mt-4">
             <LogViewer />
           </TabsContent>
@@ -637,6 +659,8 @@ export const SettingsPage = () => {
           </Button>
         </div>
       </div>
+
+      <OnlineAuthDialog open={onlineAuthDialogOpen} onOpenChange={setOnlineAuthDialogOpen} />
     </div>
   );
 };

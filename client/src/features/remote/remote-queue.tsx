@@ -340,7 +340,7 @@ export function useRoomSession(user: boolean) {
 export const RemoteQueuePage = () => {
   const { data, isLoading } = useRoomSession(true);
   if (data?.role !== 'user' || !data.ownerId) {
-    return <div className="mx-auto max-w-xl p-6 text-center">{isLoading ? t('common.loading') : 'Scan the room QR code to join.'}</div>;
+    return <div className="mx-auto max-w-xl p-6 text-center">{isLoading ? t('common.loading') : t('remote.room.joinQr')}</div>;
   }
   return <RoomQueue ownerId={data.ownerId} />;
 };
@@ -370,14 +370,14 @@ export function RoomQueue({ admin = false, ownerId, adminHeader }: {
     <div className="mx-auto flex h-dvh max-w-xl flex-col overflow-x-hidden">
       <div className="flex flex-col gap-2 border-b px-4 py-3">
         <header className="flex items-center justify-between gap-3">
-          <h1 className="text-lg font-semibold">{admin ? 'Admin' : t('remote.queue.title')}</h1>
+          <h1 className="text-lg font-semibold">{admin ? t('remote.room.title') : t('remote.queue.title')}</h1>
           <span className="text-xs text-muted-foreground">
             {t('remote.queue.count', { value1: entries.length })}
           </span>
         </header>
 
         {adminHeader}
-        {!admin && status?.active && <p className="text-sm text-muted-foreground">{status.paused ? 'Paused' : 'Playing'}{progress?.active ? ` · ${clock(progress.positionMs)} / ${clock(progress.durationMs)}` : ''}</p>}
+        {!admin && status?.active && <p className="text-sm text-muted-foreground">{status.paused ? t('remote.room.paused') : t('remote.room.playing')}{progress?.active ? ` · ${clock(progress.positionMs)} / ${clock(progress.durationMs)}` : ''}</p>}
         <RemoteSearch />
         {canControl ? <RemoteBackgrounds /> : null}
       </div>

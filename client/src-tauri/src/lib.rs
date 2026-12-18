@@ -239,6 +239,10 @@ impl CommandRuntime for DesktopRuntime {
             .allow_directory(path, true)
             .map_err(|error| format!("failed to allow asset protocol for {path:?}: {error}"))
     }
+
+    fn supports_local_browser_cookies(&self) -> bool {
+        true
+    }
 }
 
 #[tauri::command]
@@ -365,6 +369,7 @@ pub fn run() {
                 events: events.clone(),
             }));
             app.manage(commands.clone());
+            app_api::start_tool_bootstrap(commands.clone());
             app.manage(RemoteServer::new(commands, events));
             app.manage(WindowStates::default());
             app.handle()

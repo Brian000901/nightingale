@@ -4,6 +4,7 @@ mod commands;
 mod events;
 mod jukebox;
 mod media;
+mod online_auth;
 mod remote;
 mod state;
 mod static_files;
@@ -35,6 +36,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/admin/login", post(remote::login))
         .route("/api/admin/logout", post(remote::logout))
         .route("/api/cmd/:name", post(commands::handle_cmd))
+        .route(
+            "/api/online-auth/cookies/upload",
+            post(online_auth::handle_cookie_upload).layer(DefaultBodyLimit::max(app_core::online_auth::MAX_COOKIE_FILE_BYTES + 64 * 1024)),
+        )
         .route(
             "/api/backgrounds/upload",
             post(backgrounds::handle_upload).layer(DefaultBodyLimit::max(body_limit)),
