@@ -1,5 +1,6 @@
 import { ANALYSIS_STATUS_STYLES } from '@/features/library/lib/analysis-status-styles';
 import { t } from '@/i18n';
+import type { AnalysisProgressSnapshot } from '@/types/AnalysisProgressSnapshot';
 import type { QueuedStatus } from '@/types/QueuedStatus';
 import type { Song } from '@/types/Song';
 
@@ -25,7 +26,11 @@ export function formatTranscriptSource(source: Song['transcript_source']): strin
   return t('library.songStatus.aiTranscribed');
 }
 
-export function getSongStatusInfo(isAnalyzed: boolean, queueStatus?: QueuedStatus): SongStatusInfo {
+export function getSongStatusInfo(
+  isAnalyzed: boolean,
+  queueStatus?: QueuedStatus,
+  progress?: AnalysisProgressSnapshot,
+): SongStatusInfo {
   if (queueStatus === 'Queued') {
     return {
       label: t('library.songStatus.queued'),
@@ -36,8 +41,19 @@ export function getSongStatusInfo(isAnalyzed: boolean, queueStatus?: QueuedStatu
 
   if (typeof queueStatus === 'object') {
     if ('Analyzing' in queueStatus) {
+      const measuredPct =
+        progress && progress.status === 'running'
+          ? progress.overall_pct
+          : queueStatus.Analyzing;
+      const isIndeterminate =
+        progress?.status === 'running' &&
+        (progress.indeterminate || progress.overall_pct === null);
+      const label =
+        isIndeterminate && measuredPct === null
+          ? t('library.songStatus.analyzingIndeterminate')
+          : t('library.songStatus.analyzing', { progress: measuredPct ?? queueStatus.Analyzing });
       return {
-        label: t('library.songStatus.analyzing', { progress: queueStatus.Analyzing }),
+        label,
         variant: 'default',
         className: `${ANALYSIS_STATUS_STYLES.analysing} animate-pulse`,
         isAnalyzing: true,

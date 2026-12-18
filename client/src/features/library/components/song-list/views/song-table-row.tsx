@@ -15,6 +15,7 @@ export const SongTableRow = memo(
   ({
     song,
     queueStatus,
+    analysisProgress,
     index,
     isFocused,
     isSelected,
@@ -45,7 +46,7 @@ export const SongTableRow = memo(
       >
         {columns.map((column) => (
           <td key={column.id} className={column.tdClassName}>
-            {column.cell(song, queueStatus, bestScore, actions)}
+            {column.cell(song, queueStatus, bestScore, actions, analysisProgress)}
           </td>
         ))}
       </tr>

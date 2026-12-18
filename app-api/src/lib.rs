@@ -60,6 +60,12 @@ pub struct CommandState {
 /// Bridges tool manager progress events into `state` (Tauri IPC or server WS)
 /// without downloading dependencies until requested.
 pub fn start_tool_bootstrap(state: CommandState) {
+    let analysis_runtime = state.runtime.clone();
+    app_core::register_analysis_progress_listener(move |snapshot| {
+        if let Ok(val) = serde_json::to_value(&snapshot) {
+            analysis_runtime.emit("analysis-progress", val);
+        }
+    });
     let runtime = state.runtime.clone();
     app_core::register_progress_listener(move |event| {
         if let Ok(val) = serde_json::to_value(&event) {
@@ -846,6 +852,9 @@ async fn dispatch_inner(state: CommandState, name: &str, payload: Value, owner: 
         "load_analysis_queue" => {
             Ok(serde_json::to_value(AnalysisQueue::load()).map_err(serde_err)?)
         }
+        "get_analysis_progress" => {
+            Ok(serde_json::to_value(app_core::get_analysis_progress()).map_err(serde_err)?)
+        }
         "load_library_menu_items" => {
             let items: LibraryMenuItems = app_core::load_library_menu_items()
                 .map_err(|e| ApiError::internal(e.to_string()))?;
@@ -863,6 +872,12 @@ async fn dispatch_inner(state: CommandState, name: &str, payload: Value, owner: 
             let args: SongTargetArgs = deserialize(payload)?;
             Ok(Value::from(
                 app_core::cancel_analysis(args.target).map_err(ApiError::internal)?,
+            ))
+        }
+        "retry_analysis" => {
+            let args: SongTargetArgs = deserialize(payload)?;
+            Ok(Value::from(
+                app_core::retry_analysis(args.target).map_err(ApiError::internal)?,
             ))
         }
         "delete_song_cache" => {

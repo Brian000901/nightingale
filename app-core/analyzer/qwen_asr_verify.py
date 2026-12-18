@@ -17,7 +17,8 @@ from typing import Any, Callable
 
 import numpy as np
 
-from models import ModelManager, ModelUnavailableError
+from models import ModelDownloadCancelledError, ModelManager, ModelUnavailableError
+from progress_tracker import compute_percent, emit_model_loading, emit_stage_progress
 
 ASR_MODEL_ID = "qwen3_asr"
 ASR_DISPLAY_NAME = "qwen3-asr-1.7b"
@@ -199,9 +200,13 @@ def _default_qwen_transcriber(
     if model_manager is None:
         return None
     try:
-        model_dir = model_manager.ensure_model(ASR_MODEL_ID)
+        model_dir = model_manager.ensure_model(ASR_MODEL_ID, stage="lyrics")
+    except ModelDownloadCancelledError:
+        raise
     except (ModelUnavailableError, Exception):
         return None
+    spec = model_manager.get_spec(ASR_MODEL_ID)
+    emit_model_loading(spec.id, spec.name, stage="lyrics")
 
     # Attempt qwen_asr package first (matches Miyoria), then native transformers.
     try:
@@ -299,7 +304,19 @@ def verify_provider_lyrics(
 
     line_results: list[dict[str, Any]] = []
     statuses: list[str] = []
-    for i in non_empty_indices:
+    total_verify = len(non_empty_indices)
+    emit_stage_progress(
+        "lyrics",
+        f"Verifying lyrics (0/{total_verify} lines)...",
+        stage_pct=0.0,
+        indeterminate=False,
+        items_done=0,
+        items_total=total_verify,
+        substage="processing",
+    )
+    for done_idx, i in enumerate(non_empty_indices):
+        if model_manager is not None and model_manager.default_cancel_event is not None and model_manager.default_cancel_event.is_set():
+            raise ModelDownloadCancelledError(ASR_MODEL_ID)
         text = lines[i]
         start_s, end_s = line_windows[i]
         s_idx = max(0, int(round(start_s * sr)))
@@ -332,6 +349,15 @@ def verify_provider_lyrics(
                 "similarity": round(sim, 4),
                 "status": status,
             }
+        )
+        emit_stage_progress(
+            "lyrics",
+            f"Verifying lyrics ({done_idx + 1}/{total_verify} lines)...",
+            stage_pct=compute_percent(done_idx + 1, total_verify),
+            indeterminate=False,
+            items_done=done_idx + 1,
+            items_total=total_verify,
+            substage="processing",
         )
 
     verdict = classify_song_verdict(statuses)
@@ -377,7 +403,19 @@ def transcribe_quiet_chunks(
         return None
 
     segments: list[dict[str, Any]] = []
-    for start_s, end_s in chunks:
+    total_chunks = len(chunks)
+    emit_stage_progress(
+        "lyrics",
+        f"Transcribing lyrics (0/{total_chunks} chunks)...",
+        stage_pct=0.0,
+        indeterminate=False,
+        items_done=0,
+        items_total=total_chunks,
+        substage="processing",
+    )
+    for chunk_idx, (start_s, end_s) in enumerate(chunks):
+        if model_manager is not None and model_manager.default_cancel_event is not None and model_manager.default_cancel_event.is_set():
+            raise ModelDownloadCancelledError(ASR_MODEL_ID)
         s_idx = max(0, int(round(start_s * sr)))
         e_idx = min(samples.shape[0], int(round(end_s * sr)))
         chunk = samples[s_idx:e_idx]
@@ -385,8 +423,19 @@ def transcribe_quiet_chunks(
             continue
         try:
             text = str(runner(chunk, sr, language) or "").strip()
+        except ModelDownloadCancelledError:
+            raise
         except Exception:
             return None
+        emit_stage_progress(
+            "lyrics",
+            f"Transcribing lyrics ({chunk_idx + 1}/{total_chunks} chunks)...",
+            stage_pct=compute_percent(chunk_idx + 1, total_chunks),
+            indeterminate=False,
+            items_done=chunk_idx + 1,
+            items_total=total_chunks,
+            substage="processing",
+        )
         if not text:
             continue
         segments.append(

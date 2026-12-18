@@ -18,7 +18,8 @@ from typing import Any, Callable
 
 import numpy as np
 
-from models import ModelManager, ModelUnavailableError
+from models import ModelDownloadCancelledError, ModelManager, ModelUnavailableError
+from progress_tracker import compute_percent, emit_model_loading, emit_stage_progress
 
 MMS_MODEL_ID = "mms_300m"
 WAV2VEC2_MODELS_BY_LANG = {
@@ -471,7 +472,8 @@ def _run_hf_ctc_backend(
     else:
         model_id = WAV2VEC2_MODELS_BY_LANG.get(language, "wav2vec2_en")
 
-    model_dir = model_manager.ensure_model(model_id)
+    model_dir = model_manager.ensure_model(model_id, stage="alignment")
+    spec = model_manager.get_spec(model_id)
 
     try:
         import torch  # type: ignore[import-not-found]
@@ -479,6 +481,7 @@ def _run_hf_ctc_backend(
     except ImportError as exc:
         raise ModelUnavailableError(model_id, f"missing_runtime: {exc}") from exc
 
+    emit_model_loading(spec.id, spec.name, stage="alignment")
     run_device = device if device == "cuda" and torch.cuda.is_available() else "cpu"
     processor = AutoProcessor.from_pretrained(str(model_dir), local_files_only=True)
     model = AutoModelForCTC.from_pretrained(str(model_dir), local_files_only=True).to(run_device)
@@ -489,7 +492,19 @@ def _run_hf_ctc_backend(
     samples = np.asarray(audio_16k, dtype=np.float32).reshape(-1)
 
     all_line_chars: list[list[dict[str, Any]]] = []
-    for line, (win_start, win_end) in zip(lines, windows):
+    total_lines = len(lines)
+    emit_stage_progress(
+        "alignment",
+        f"Aligning lyrics (0/{total_lines} lines)...",
+        stage_pct=0.0 if total_lines > 0 else 100.0,
+        indeterminate=False,
+        items_done=0,
+        items_total=total_lines,
+        substage="processing",
+    )
+    for line_idx, (line, (win_start, win_end)) in enumerate(zip(lines, windows)):
+        if model_manager.default_cancel_event is not None and model_manager.default_cancel_event.is_set():
+            raise ModelDownloadCancelledError(model_id)
         s_idx = max(0, int(round(win_start * sr)))
         e_idx = min(samples.shape[0], int(round(win_end * sr)))
         seg_audio = samples[s_idx:e_idx]
@@ -541,6 +556,16 @@ def _run_hf_ctc_backend(
                     }
                 )
         all_line_chars.append(chars)
+        done_lines = line_idx + 1
+        emit_stage_progress(
+            "alignment",
+            f"Aligning lyrics ({done_lines}/{total_lines} lines)...",
+            stage_pct=compute_percent(done_lines, total_lines),
+            indeterminate=False,
+            items_done=done_lines,
+            items_total=total_lines,
+            substage="processing",
+        )
     return all_line_chars
 
 
@@ -625,6 +650,8 @@ def align_lines_with_fallback(
                     ]
                 backend_used = "ctc"
                 break
+        except ModelDownloadCancelledError:
+            raise
         except Exception as exc:
             warnings.append(f"{candidate}_failed: {exc}")
 

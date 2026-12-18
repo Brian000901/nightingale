@@ -34,10 +34,11 @@ mod vendor;
 mod vendor_scripts;
 
 pub use analyzer::{
-    AnalysisQueue, QueuedStatus, cancel_analysis, delete_cache, download_karaoke_model, enqueue,
-    list_karaoke_models, load_pitch_reference, realign, reanalyze_force_transcribe, reanalyze_full,
-    reanalyze_transcript, refresh_metadata, score_voice_recording, score_voice_stream_chunk,
-    shutdown_server,
+    AnalysisJobState, AnalysisProgressSnapshot, AnalysisQueue, QueuedStatus, cancel_analysis,
+    delete_cache, download_karaoke_model, enqueue, get_analysis_progress, list_karaoke_models,
+    load_pitch_reference, realign, reanalyze_force_transcribe, reanalyze_full,
+    reanalyze_transcript, refresh_metadata, register_analysis_progress_listener, retry_analysis,
+    score_voice_recording, score_voice_stream_chunk, shutdown_server,
 };
 pub use backgrounds::{
     BackgroundSelection, CustomBackground, CustomBackgroundKind, CustomBackgroundSource,

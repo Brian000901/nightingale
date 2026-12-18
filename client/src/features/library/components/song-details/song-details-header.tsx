@@ -1,3 +1,4 @@
+import type { AnalysisProgressSnapshot } from '@/types/AnalysisProgressSnapshot';
 import { XIcon } from 'lucide-react';
 
 import { t } from '@/i18n';
@@ -14,6 +15,7 @@ import { StatusBadge } from '../song/status-badge';
 type SongDetailsHeaderProps = {
   song: Song;
   queueStatus?: QueuedStatus;
+  analysisProgress?: AnalysisProgressSnapshot;
   bestScore?: number;
   onClose: () => void;
 };
@@ -21,6 +23,7 @@ type SongDetailsHeaderProps = {
 export const SongDetailsHeader = ({
   song,
   queueStatus,
+  analysisProgress,
   bestScore,
   onClose,
 }: SongDetailsHeaderProps) => (
@@ -58,7 +61,7 @@ export const SongDetailsHeader = ({
     </div>
 
     <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-      <StatusBadge song={song} queueStatus={queueStatus} />
+      <StatusBadge song={song} queueStatus={queueStatus} progress={analysisProgress} />
       {isDisplayableLanguage(song.language) ? (
         <>
           <span aria-hidden="true">·</span>

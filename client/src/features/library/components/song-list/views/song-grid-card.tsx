@@ -21,6 +21,7 @@ export const SongGridCard = memo(
   ({
     song,
     queueStatus,
+  analysisProgress,
     index,
     isFocused,
     isSelected,
@@ -75,7 +76,7 @@ export const SongGridCard = memo(
             <div className="flex items-center gap-1">
               <LanguageBadge language={song.language} />
               <NgeBadge song={song} />
-              <StatusBadge song={song} queueStatus={queueStatus} />
+              <StatusBadge song={song} queueStatus={queueStatus} progress={analysisProgress} />
             </div>
           </div>
         </div>

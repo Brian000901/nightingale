@@ -1,3 +1,4 @@
+import type { AnalysisProgressSnapshot } from '@/types/AnalysisProgressSnapshot';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { PlaybackQueueEntry } from '@/bridge/playback-queue';
@@ -53,6 +54,7 @@ type SongSidePanelProps = {
   playbackQueue: PlaybackQueueEntry[];
   song: Song | null;
   queueEntries?: Record<string, QueuedStatus>;
+  progressEntries?: Record<string, AnalysisProgressSnapshot>;
   onCloseQueue: () => void;
   onCloseSong: () => void;
 };
@@ -62,6 +64,7 @@ function SongSidePanel({
   playbackQueue,
   song,
   queueEntries,
+  progressEntries,
   onCloseQueue,
   onCloseSong,
 }: SongSidePanelProps) {
@@ -74,6 +77,7 @@ function SongSidePanel({
         key={songKey(song)}
         song={song}
         queueStatus={queueEntries?.[song.file_hash]}
+        analysisProgress={progressEntries?.[song.file_hash]}
         onClose={onCloseSong}
       />
     );
@@ -197,6 +201,7 @@ export const Library = () => {
   const getItemProps = (song: (typeof songs)[number], index: number): SongItemProps => ({
     song,
     queueStatus: queue?.entries[song.file_hash],
+    analysisProgress: queue?.progress?.[song.file_hash],
     index,
     isSelected: selectedKey === songKey(song),
     isFocused: isSongListActive && !focus.actionsFocused && focus.songIndex === index,
@@ -247,6 +252,7 @@ export const Library = () => {
         playbackQueue={playbackQueue}
         song={currentSelectedSong}
         queueEntries={queue?.entries}
+        progressEntries={queue?.progress}
         onCloseQueue={() => setQueueOpen(false)}
         onCloseSong={() => setSelectedSong(null)}
       />

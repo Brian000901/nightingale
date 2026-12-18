@@ -1,3 +1,4 @@
+import type { AnalysisProgressSnapshot } from '@/types/AnalysisProgressSnapshot';
 import type { ReactNode } from 'react';
 
 import { type TranslationKey } from '@/i18n';
@@ -26,6 +27,7 @@ export type SongColumn = {
     queueStatus?: QueuedStatus,
     bestScore?: number,
     actions?: SongListActions,
+    analysisProgress?: AnalysisProgressSnapshot,
   ) => ReactNode;
 };
 
@@ -101,7 +103,7 @@ export const SONG_COLUMNS: SongColumn[] = [
     sortColumn: 'status',
     thClassName: 'song-table-status px-2 py-2 text-right font-medium',
     tdClassName: 'song-table-status px-2 py-2 text-right',
-    cell: (song, queueStatus) => <StatusBadge song={song} queueStatus={queueStatus} />,
+    cell: (song, queueStatus, _bestScore, _actions, analysisProgress) => <StatusBadge song={song} queueStatus={queueStatus} progress={analysisProgress} />,
   },
   {
     id: 'actions',

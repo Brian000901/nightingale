@@ -58,6 +58,8 @@ pub(crate) const REMOTE_COMMANDS: &[&str] = &[
     "patch_remote_admin_settings",
     "remove_remote_background",
     "load_analysis_queue",
+    "get_analysis_progress",
+    "retry_analysis",
     "enqueue",
     "cancel_analysis",
     "reanalyze_full",

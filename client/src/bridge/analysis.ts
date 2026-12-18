@@ -1,3 +1,4 @@
+import type { AnalysisProgressSnapshot } from '@/types/AnalysisProgressSnapshot';
 import type { LibraryMenuFilters } from '@/types/LibraryMenuFilters';
 import type {
   KaraokeModelInfo,
@@ -22,6 +23,20 @@ export const enqueue = async (target: SongTarget): Promise<number> => {
 
 export const cancelAnalysis = async (target: SongTarget): Promise<number> => {
   return await invoke<number>('cancel_analysis', { target });
+};
+
+export const retryAnalysis = async (target: SongTarget): Promise<number> => {
+  return await invoke<number>('retry_analysis', { target });
+};
+
+export const getAnalysisProgress = async (): Promise<Record<string, AnalysisProgressSnapshot>> => {
+  return await invoke<Record<string, AnalysisProgressSnapshot>>('get_analysis_progress');
+};
+
+export const onAnalysisProgress = async (
+  cb: (payload: AnalysisProgressSnapshot) => void,
+): Promise<() => void> => {
+  return await listen<AnalysisProgressSnapshot>('analysis-progress', ({ payload }) => cb(payload));
 };
 
 export const deleteSongCache = async (target: SongTarget): Promise<number> => {

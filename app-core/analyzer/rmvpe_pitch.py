@@ -20,7 +20,8 @@ from scipy.io import wavfile
 from scipy.signal import resample_poly
 
 from audio import run_ffmpeg
-from models import ModelManager, ModelUnavailableError
+from models import ModelDownloadCancelledError, ModelManager, ModelUnavailableError
+from progress_tracker import compute_percent, emit_model_loading, emit_stage_progress
 
 INTERNAL_HZ = 100
 CURVE_HZ = 50
@@ -511,10 +512,14 @@ def extract_f0_100hz(
 
     try:
         if model_manager is not None:
-            model_dir = model_manager.ensure_model("rmvpe")
+            model_dir = model_manager.ensure_model("rmvpe", stage="pitch")
+            spec = model_manager.get_spec("rmvpe")
             ckpt_path = model_dir / "rmvpe.pt"
             if ckpt_path.is_file():
+                emit_model_loading(spec.id, spec.name, stage="pitch")
                 return _run_rmvpe_torch(audio, ckpt_path, device)
+    except ModelDownloadCancelledError:
+        raise
     except (ImportError, ModelUnavailableError, Exception):
         pass
 
@@ -574,19 +579,93 @@ def extract_pitch_reference(
     lead_split: bool = True,
     separator_used: str = "roformer_2stage",
     rmvpe_fn: Callable[..., Any] | None = None,
+    model_manager: ModelManager | None = None,
 ) -> dict[str, Any]:
     """Extract the ``nightingale.pitch.reference`` v1 JSON payload from a lead stem."""
+    emit_stage_progress(
+        "pitch",
+        "Decoding vocals for pitch extraction...",
+        stage_pct=0.0,
+        indeterminate=False,
+        items_done=0,
+        items_total=5,
+        substage="processing",
+    )
     audio_16k = _load_audio_16k_mono(lead_audio_path)
     duration_s = round(len(audio_16k) / float(SAMPLE_RATE), 3)
-    mgr = ModelManager(models_dir) if models_dir is not None else None
+    mgr = model_manager if model_manager is not None else (ModelManager(models_dir) if models_dir is not None else None)
 
+    emit_stage_progress(
+        "pitch",
+        "Running 100 Hz F0 pitch inference...",
+        stage_pct=20.0,
+        indeterminate=False,
+        items_done=1,
+        items_total=5,
+        substage="processing",
+    )
     f0_raw, conf_raw, backend = extract_f0_100hz(
         audio_16k, device=device, model_manager=mgr, rmvpe_fn=rmvpe_fn
     )
+    emit_stage_progress(
+        "pitch",
+        "Applying loudness gate to pitch contour...",
+        stage_pct=40.0,
+        indeterminate=False,
+        items_done=2,
+        items_total=5,
+        substage="processing",
+    )
     f0_gated, level_db, floor_db = gate_by_loudness(f0_raw, audio_16k)
+    emit_stage_progress(
+        "pitch",
+        "Cleaning octave jumps and pitch spikes...",
+        stage_pct=60.0,
+        indeterminate=False,
+        items_done=3,
+        items_total=5,
+        substage="processing",
+    )
     f0_clean = clean_f0(f0_gated)
+    emit_stage_progress(
+        "pitch",
+        "Downsampling pitch reference to 50 Hz...",
+        stage_pct=80.0,
+        indeterminate=False,
+        items_done=4,
+        items_total=5,
+        substage="processing",
+    )
     pitch = downsample_to_50hz(f0_clean, conf_raw)
+    emit_stage_progress(
+        "pitch",
+        "Pitch extraction complete",
+        stage_status="completed",
+        stage_pct=100.0,
+        indeterminate=False,
+        items_done=5,
+        items_total=5,
+        substage="processing",
+    )
+    emit_stage_progress(
+        "scoring",
+        "Slicing pitch reference notes for scoring...",
+        stage_pct=0.0,
+        indeterminate=False,
+        items_done=0,
+        items_total=2,
+        substage="processing",
+    )
     notes = slice_pitch_runs(pitch["midi"], hz=CURVE_HZ)
+    emit_stage_progress(
+        "scoring",
+        f"Prepared {len(notes)} pitch scoring notes",
+        stage_pct=50.0,
+        indeterminate=False,
+        items_done=1,
+        items_total=2,
+        substage="processing",
+    )
 
     n_frames = len(pitch["voiced"])
     voiced_ratio = (

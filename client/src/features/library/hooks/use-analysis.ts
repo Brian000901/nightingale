@@ -11,6 +11,7 @@ import {
   reanalyzeFull,
   reanalyzeTranscript,
   refreshMetadata,
+  retryAnalysis,
   songsByFilter,
   songsByHashes,
 } from '@/bridge/analysis';
@@ -18,6 +19,8 @@ import { useLibraryFilter } from '@/features/menu/hooks/use-library-filter';
 import { useSearch } from '@/features/menu/hooks/use-search';
 import { t, tp, type TranslationKey } from '@/i18n';
 import { ANALYSIS_QUEUE, MENU, SONGS, SONGS_META } from '@/shared/query-keys';
+import { clearErrorForRetry, persistAnalysisProgress } from '@/features/library/lib/analysis-progress';
+import type { AnalysisQueue } from '@/types/AnalysisQueue';
 import type { LibraryMenuFilters } from '@/types/LibraryMenuFilters';
 import type { Song } from '@/types/Song';
 import type { SongsStore } from '@/types/SongsStore';
@@ -136,9 +139,24 @@ export const useAnalysis = () => {
     const filtered = () => songsByFilter(currentFilters());
 
     return {
-      enqueueOne: wrap((fileHash: string) => enqueue(one(fileHash)), invalidateQueue),
+      enqueueOne: wrap(async (fileHash: string) => {
+        queryClient.setQueryData<AnalysisQueue>(ANALYSIS_QUEUE, (previous) => {
+          const next = clearErrorForRetry(previous, fileHash);
+          persistAnalysisProgress(next.progress);
+          return next;
+        });
+        return await enqueue(one(fileHash));
+      }, invalidateQueue),
       enqueueAll: wrap(() => enqueue(filtered()), invalidateQueue),
       cancelAnalysisOne: wrap((fileHash: string) => cancelAnalysis(one(fileHash)), invalidateSongs),
+      retryAnalysisOne: wrap(async (fileHash: string) => {
+        queryClient.setQueryData<AnalysisQueue>(ANALYSIS_QUEUE, (previous) => {
+          const next = clearErrorForRetry(previous, fileHash);
+          persistAnalysisProgress(next.progress);
+          return next;
+        });
+        return await retryAnalysis(one(fileHash));
+      }, invalidateSongs),
       cancelAnalysisAll: wrapBulk(
         BulkActionKind.Immediate,
         'library.analysis.actions.cancelled',

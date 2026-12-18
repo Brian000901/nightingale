@@ -1,9 +1,11 @@
+import type { AnalysisProgressSnapshot } from '@/types/AnalysisProgressSnapshot';
 import type { QueuedStatus } from '@/types/QueuedStatus';
 import type { Song } from '@/types/Song';
 
 export type SongItemProps = {
   song: Song;
   queueStatus?: QueuedStatus;
+  analysisProgress?: AnalysisProgressSnapshot;
   index: number;
   isFocused: boolean;
   isSelected: boolean;

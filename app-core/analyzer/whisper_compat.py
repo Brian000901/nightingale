@@ -28,6 +28,12 @@ def set_progress_sink(fn):
 
 
 def progress(pct: int, msg: str):
+    from progress_tracker import get_active_progress_context
+
+    ctx = get_active_progress_context()
+    if ctx is not None:
+        ctx.emit(status="running", pct=int(pct), msg=str(msg), indeterminate=False)
+        return
     _progress_sink(pct, msg)
 
 

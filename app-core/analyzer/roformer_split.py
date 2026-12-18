@@ -21,7 +21,8 @@ from scipy.io import wavfile
 from scipy.signal import resample_poly
 
 from audio import run_ffmpeg
-from models import ModelManager, ModelUnavailableError
+from models import ModelDownloadCancelledError, ModelManager, ModelUnavailableError
+from progress_tracker import compute_percent, emit_model_loading, emit_stage_progress
 
 DEFAULT_KARAOKE_SR = 48000
 DEFAULT_KARAOKE_BITRATE = "128k"
@@ -293,7 +294,9 @@ def _run_melband_roformer(
 ) -> tuple[str, str]:
     """Run Stage 1 Mel-Band RoFormer separation using ``audio_separator``."""
     _ = device
-    model_dir = model_manager.ensure_model("melband_roformer")
+    model_dir = model_manager.ensure_model("melband_roformer", stage="separation")
+    spec = model_manager.get_spec("melband_roformer")
+    emit_model_loading(spec.id, spec.name, stage="separation")
     from audio_separator.separator import Separator
 
     stage1_dir = os.path.join(work_dir, "stage1_melband")
@@ -304,6 +307,15 @@ def _run_melband_roformer(
         output_format="WAV",
     )
     separator.load_model("MelBandRoformer.ckpt")
+    emit_stage_progress(
+        "separation",
+        f"Separating vocals/instrumental ({spec.name})...",
+        stage_pct=None,
+        indeterminate=True,
+        substage="processing",
+        model_id=spec.id,
+        model_name=spec.name,
+    )
     outputs = separator.separate(audio_path)
 
     vocals = _resolve_stem_output(outputs, stage1_dir, "vocals")
@@ -321,7 +333,9 @@ def _run_bs_roformer_karaoke(
 ) -> str:
     """Run Stage 2 BS-RoFormer Karaoke on full mix to isolate lead vocals."""
     _ = device
-    model_dir = model_manager.ensure_model("bs_roformer_karaoke")
+    model_dir = model_manager.ensure_model("bs_roformer_karaoke", stage="separation")
+    spec = model_manager.get_spec("bs_roformer_karaoke")
+    emit_model_loading(spec.id, spec.name, stage="separation")
     from audio_separator.separator import Separator
 
     stage2_dir = os.path.join(work_dir, "stage2_bsroformer")
@@ -332,6 +346,15 @@ def _run_bs_roformer_karaoke(
         output_format="WAV",
     )
     separator.load_model("bs_roformer_karaoke_frazer_becruily.ckpt")
+    emit_stage_progress(
+        "separation",
+        f"Isolating lead vocals ({spec.name})...",
+        stage_pct=None,
+        indeterminate=True,
+        substage="processing",
+        model_id=spec.id,
+        model_name=spec.name,
+    )
     outputs = separator.separate(audio_path)
 
     lead = _resolve_stem_output(outputs, stage2_dir, "vocals") or _resolve_stem_output(
@@ -388,6 +411,8 @@ def separate_roformer_2stage(
                 audio_path, work_dir, mgr, device
             )
         separator_used = "melband_roformer"
+    except ModelDownloadCancelledError:
+        raise
     except (ImportError, ModelUnavailableError, Exception) as exc:
         msg = f"Mel-Band RoFormer unavailable ({exc}); trying Demucs fallback."
         warnings.append(msg)
@@ -452,6 +477,8 @@ def separate_roformer_2stage(
             final_vocals_path = candidate_lead
             lead_split_used = True
             separator_used = f"{separator_used}+bs_roformer_karaoke"
+        except ModelDownloadCancelledError:
+            raise
         except (ImportError, ModelUnavailableError, Exception) as exc:
             warnings.append(
                 f"Stage 2 BS-RoFormer lead split failed ({exc}); preserving Stage 1 stems."
@@ -461,8 +488,28 @@ def separate_roformer_2stage(
             lead_split_used = False
             final_vocals_path = stage1_vocals
 
+    total_steps = 3 if enable_lead_split else 2
+    emit_stage_progress(
+        "separation",
+        "Encoding karaoke mix...",
+        stage_pct=compute_percent(total_steps - 1, total_steps),
+        indeterminate=False,
+        items_done=total_steps - 1,
+        items_total=total_steps,
+        substage="processing",
+    )
     karaoke_m4a_path = os.path.join(work_dir, "karaoke.m4a")
     encode_karaoke_m4a(instrumental_path, backing_path, karaoke_m4a_path)
+    emit_stage_progress(
+        "separation",
+        "Stem separation complete",
+        stage_status="completed",
+        stage_pct=100.0,
+        indeterminate=False,
+        items_done=total_steps,
+        items_total=total_steps,
+        substage="processing",
+    )
 
     return SeparationResult(
         vocals_path=final_vocals_path,

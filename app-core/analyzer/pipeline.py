@@ -9,7 +9,8 @@ from audio import run_ffmpeg
 from gpu import hard_free_gpu, log_vram
 from whisper_compat import get_align_backend, progress
 from key_detect import detect_key
-from models import ModelManager
+from models import ModelDownloadCancelledError, ModelManager
+from progress_tracker import emit_stage_progress
 from stems import separate_stems, separate_stems_uvr
 from transcribe import transcribe_vocals
 from align import align_lyrics
@@ -62,6 +63,11 @@ def copy_stem(src, dest):
     run_ffmpeg(["-y", "-i", src, "-c:a", "copy", dest], "Stem copy")
 
 
+def _check_cancelled(cancel_event, context="pipeline"):
+    if cancel_event is not None and cancel_event.is_set():
+        raise ModelDownloadCancelledError(context)
+
+
 def separate_and_cache(
     audio_path,
     output_dir,
@@ -72,6 +78,7 @@ def separate_and_cache(
     tempo,
     free_gpu_fn=None,
     backing_vocals_in_karaoke=True,
+    cancel_event=None,
 ):
     """Run stem separation or reuse cached stems.
 
@@ -85,7 +92,14 @@ def separate_and_cache(
     final_karaoke_m4a = os.path.join(output_dir, f"{file_hash}_karaoke_{key_safe}_{tempo_safe}.m4a")
 
     if os.path.isfile(final_vocals) and os.path.isfile(final_instrumental):
-        progress(50, "Stems already cached, skipping separation")
+        emit_stage_progress(
+            "separation",
+            "Stems already cached, skipping separation",
+            stage_status="completed",
+            stage_pct=100.0,
+            pct=50,
+            indeterminate=False,
+        )
         return final_vocals, {
             "separator_used": separator,
             "lead_split_used": os.path.isfile(final_karaoke_m4a),
@@ -113,14 +127,19 @@ def separate_and_cache(
 
     with tempfile.TemporaryDirectory(prefix="nightingale_") as work_dir:
         if separator == "roformer_2stage":
-            progress(12, "Separating vocals and backing harmonies (RoFormer 2-stage)...")
+            emit_stage_progress(
+                "separation",
+                "Separating vocals and backing harmonies (RoFormer 2-stage)...",
+                stage_pct=None,
+                indeterminate=True,
+            )
             result = roformer_split.separate_roformer_2stage(
                 audio_path,
                 work_dir,
                 models_base,
                 device,
                 enable_lead_split=backing_vocals_in_karaoke,
-                model_manager=ModelManager(models_base),
+                model_manager=ModelManager(models_base, cancel_event=cancel_event),
             )
             vp = result.vocals_path
             ip = result.instrumental_path
@@ -188,9 +207,10 @@ def transcribe_or_align(
     asr_verify_lyrics=True,
     pitch_ref=None,
     models_base=None,
+    cancel_event=None,
 ):
     """Choose between verified lyrics alignment and full transcription."""
-    model_mgr = ModelManager(models_base) if models_base else None
+    model_mgr = ModelManager(models_base, cancel_event=cancel_event) if models_base else None
     verification = None
     audio_16k = None
 
@@ -207,7 +227,12 @@ def transcribe_or_align(
 
         if asr_verify_lyrics and lines and vocals_path and os.path.isfile(vocals_path):
             try:
-                progress(62, "Verifying provider lyrics with Qwen3-ASR...")
+                emit_stage_progress(
+                    "lyrics",
+                    "Verifying provider lyrics with Qwen3-ASR...",
+                    stage_pct=None,
+                    indeterminate=True,
+                )
                 audio_16k = _load_mono_16k(vocals_path)
                 verification = qwen_asr_verify.verify_provider_lyrics(
                     audio_16k,
@@ -217,6 +242,8 @@ def transcribe_or_align(
                     device=device,
                     model_manager=model_mgr,
                 )
+            except ModelDownloadCancelledError:
+                raise
             except Exception as e:
                 print(f"[nightingale:LOG] Qwen3-ASR verification skipped: {e}", flush=True)
                 verification = {"verdict": "unchecked", "should_use_provider": True}
@@ -256,7 +283,12 @@ def transcribe_or_align(
         align_backend = get_align_backend()
         if align_backend in ("mms", "wav2vec2") and lines and vocals_path and os.path.isfile(vocals_path):
             try:
-                progress(72, f"Aligning lyrics ({align_backend}) and slicing pitch...")
+                emit_stage_progress(
+                    "alignment",
+                    f"Aligning lyrics ({align_backend})...",
+                    stage_pct=None,
+                    indeterminate=True,
+                )
                 if audio_16k is None:
                     audio_16k = _load_mono_16k(vocals_path)
                 pitch_midi = None
@@ -272,7 +304,23 @@ def transcribe_or_align(
                     device=device,
                     model_manager=model_mgr,
                 )
+                emit_stage_progress(
+                    "alignment",
+                    f"Lyrics alignment complete ({aligned['backend_used']})",
+                    stage_status="completed",
+                    stage_pct=100.0,
+                    indeterminate=False,
+                )
                 if isinstance(pitch_ref, dict) and aligned.get("notes"):
+                    emit_stage_progress(
+                        "scoring",
+                        f"Finalizing {len(aligned['notes'])} pitch scoring notes...",
+                        stage_status="completed",
+                        stage_pct=100.0,
+                        items_done=len(aligned["notes"]),
+                        items_total=len(aligned["notes"]),
+                        indeterminate=False,
+                    )
                     pitch_ref["notes"] = aligned["notes"]
                     pitch_ref.setdefault("made", {})["aligner"] = aligned["backend_used"]
                 tx = {
@@ -284,6 +332,8 @@ def transcribe_or_align(
                 if verification:
                     tx["verification"] = verification
                 return tx
+            except ModelDownloadCancelledError:
+                raise
             except Exception as e:
                 print(
                     f"[nightingale:LOG] {align_backend} alignment failed ({e}); "
@@ -316,6 +366,8 @@ def transcribe_or_align(
             )
             if qwen_tx is not None:
                 return qwen_tx
+        except ModelDownloadCancelledError:
+            raise
         except Exception as e:
             print(f"[nightingale:LOG] Qwen3-ASR transcription unavailable ({e}); using Whisper/Parakeet", flush=True)
 
@@ -354,6 +406,7 @@ def run_pipeline(
     backing_vocals_in_karaoke=True,
     rmvpe_pitch_enabled=True,
     asr_verify_lyrics=True,
+    cancel_event=None,
 ):
     """Full analysis pipeline: stem separation -> RMVPE pitch -> ASR verify/align -> save."""
     os.makedirs(output_dir, exist_ok=True)
@@ -365,17 +418,26 @@ def run_pipeline(
         progress(100, "Already analyzed, skipping")
         return
 
-    progress(2, f"Using device: {device}")
+    _check_cancelled(cancel_event, "initializing")
+    emit_stage_progress(
+        "initializing",
+        f"Using device: {device}",
+        stage_pct=100.0,
+        pct=2,
+        indeterminate=False,
+    )
     models_base = _models_base_dir(output_dir)
 
     try:
         log_vram("phase:start")
+        _check_cancelled(cancel_event, "initializing")
         detected_key = detect_key(audio_path)
         tempo = 1.0
 
         vocals_path = None
         sep_meta = {"separator_used": separator, "lead_split_used": False}
         if not skip_separation:
+            _check_cancelled(cancel_event, "separation")
             vocals_path, sep_meta = separate_and_cache(
                 audio_path,
                 output_dir,
@@ -386,24 +448,28 @@ def run_pipeline(
                 tempo=tempo,
                 free_gpu_fn=free_gpu_fn,
                 backing_vocals_in_karaoke=backing_vocals_in_karaoke,
+                cancel_event=cancel_event,
             )
             log_vram("phase:after_separation")
 
         pitch_ref = None
         if rmvpe_pitch_enabled and vocals_path and os.path.isfile(vocals_path):
+            _check_cancelled(cancel_event, "pitch")
             try:
-                progress(56, "Extracting 50 Hz RMVPE pitch reference...")
                 pitch_ref = rmvpe_pitch.extract_pitch_reference(
                     vocals_path,
                     device=device,
                     models_dir=models_base,
                     lead_split=bool(sep_meta.get("lead_split_used", False)),
                     separator_used=str(sep_meta.get("separator_used", separator)),
+                    model_manager=ModelManager(models_base, cancel_event=cancel_event),
                 )
                 with open(pitch_ref_path, "w", encoding="utf-8") as pf:
                     json.dump(pitch_ref, pf, ensure_ascii=False)
                 if free_gpu_fn:
                     free_gpu_fn()
+            except ModelDownloadCancelledError:
+                raise
             except Exception as e:
                 print(f"[nightingale:LOG] RMVPE pitch extraction skipped: {e}", flush=True)
                 pitch_ref = None
@@ -418,7 +484,13 @@ def run_pipeline(
                     print(f"[nightingale:LOG] Failed to read provided transcript: {e}", flush=True)
             transcript["key"] = detected_key
             transcript["tempo"] = normalize_tempo(tempo)
-            progress(95, "Writing transcript...")
+            emit_stage_progress(
+            "finalizing",
+            "Writing transcript...",
+            stage_pct=50.0,
+            pct=98,
+            indeterminate=False,
+        )
             with open(transcript_path, "w", encoding="utf-8") as f:
                 json.dump(transcript, f, ensure_ascii=False, indent=2)
             return
@@ -426,6 +498,7 @@ def run_pipeline(
         if callable(whisper_model):
             whisper_model = whisper_model()
 
+        _check_cancelled(cancel_event, "lyrics")
         transcript = transcribe_or_align(
             vocals_path,
             audio_path,
@@ -441,6 +514,7 @@ def run_pipeline(
             asr_verify_lyrics=asr_verify_lyrics,
             pitch_ref=pitch_ref,
             models_base=models_base,
+            cancel_event=cancel_event,
         )
         log_vram("phase:after_transcribe_or_align")
 
