@@ -52,8 +52,9 @@ Scan the existing shared QR code or open its full link once. It creates an
 individual browser session (not an account), redirects to `/q`, and removes
 the pairing token from the URL. Refreshing or reconnecting in the same browser
 preserves ownership while the session is valid. Different browser profiles
-get different owners. Users can search, append analyzed songs, delete their
-own queue entries and read playback status/progress. They cannot reorder,
+get different owners. Users can search local or supported online sources, append analyzed songs,
+request online videos for download and analysis, delete their own queue
+entries and read playback status/progress. They cannot reorder,
 skip, clear, move songs, change settings, upload backgrounds or send control
 WebSocket messages. The user page never offers admin login. Admin and user
 cookies are separate; the user page explicitly chooses the user session.
@@ -90,5 +91,38 @@ The server rate-limits failed admin logins.
    sessions cannot issue commands. Test expiry and restart.
 7. Test invalid upload extensions, corruption and oversized files.
 
-YouTube/Bilibili ingest, AI job integration, durable queue persistence and
-actual multi-device load testing remain follow-up work.
+Actual live-platform search/import, physical multi-device load testing, and
+durable queue persistence remain follow-up verification/work.
+
+## Unified search and online requests
+
+The host library and both remote pages offer one search input with a Library,
+YouTube or Bilibili source selector. Local search is live; online search runs
+when submitted, with a bounded result count and no account credentials used
+for search. Bilibili results require additional metadata extraction, so they
+can be slower. The normal import path revalidates each selected video.
+The host imports to its library; Admin may choose Import or Add to queue.
+User may only request queue additions.
+
+Admin and User may also submit a supported YouTube or Bilibili video link using the search field. Requests are tracked in memory, downloaded on the host and analyzed before they enter the playable queue; completion order may differ from submission order. Users may remove their own pending requests. A removed request does not cancel a shared download or analysis already in progress. Quick backgrounds are a session-only overlay, not a saved theme; source videos or the base theme return when it is cleared. Windows may defer removal of locked temporary media files until the next startup.
+
+
+
+## Remote administration
+
+The Admin panel provides queue/playback controls, background upload/selection/
+removal and a separate Manage host dialog. The dialog includes:
+
+- Library search and analysis-status filters, rescan, analyzing and canceling
+  analysis, reanalysis, lyric editing/realignment, metadata refresh, deleting
+  song analysis caches, and queuing ready songs.
+- Application settings: master volume, monitoring gain and latency, lyrics
+  placement and romanization, auto-continue, AI separation/transcription/
+  alignment models, beam size, batch size, vocal threshold and auto-analysis.
+- Singer profile creation, selection and removal. Profile operations are
+  serialized; remote settings patch only the edited fields.
+
+The desktop LAN router explicitly allowlists remote commands; host filesystem
+paths, tool executable overrides, browser credential access, and native window
+controls remain host-only. The separately authenticated self-hosted full host
+page at / retains the existing full host interface.

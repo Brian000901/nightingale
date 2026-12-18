@@ -81,7 +81,7 @@ function MicControl({
 }) {
   return (
     <ControlRow label={t('settings.microphone.label')}>
-      <div className="flex min-w-0 items-center gap-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
         <Select
           value={options.selectedMicId ?? undefined}
           onValueChange={(deviceId) => onControl({ type: 'select-mic', deviceId })}
@@ -130,7 +130,7 @@ export function RemotePlaybackSettings({ options, onControl }: RemotePlaybackSet
           the thumb reaching for the slider. */}
       {/* Scrolls instead of pushing the seek bar and action row off a short
           screen; the trigger stays put below it. */}
-      <CollapsibleContent className="grid max-h-[45dvh] grid-cols-1 gap-4 overflow-x-hidden overflow-y-auto overscroll-contain pb-3">
+      <CollapsibleContent className="grid max-h-[45dvh] grid-cols-1 gap-4 overflow-x-hidden overflow-y-auto overscroll-contain pb-3 lg:max-h-none">
         {options.guideAvailable ? <GuideControl options={options} onControl={onControl} /> : null}
 
         {options.multiplayer ? null : <MicControl options={options} onControl={onControl} />}

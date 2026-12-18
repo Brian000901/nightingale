@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react';
+import { RemoteManagement } from '@/features/remote/remote-management';
 import { RemoteQr } from '@/features/remote/remote-control-dialog';
 import { RoomQueue, useRoomSession } from '@/features/remote/remote-queue';
 import { useTranslation } from '@/i18n';
@@ -45,12 +46,13 @@ export function RemoteAdminPage() {
   if (data?.role === 'admin') {
     return <RoomQueue admin adminHeader={
       <div className="flex flex-col gap-2">
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <Button variant="outline" className="flex-1" onClick={() => setShowQr(!showQr)}>{t('remote.room.guestQr')}</Button>
+          <RemoteManagement />
           <Button variant="outline" disabled={busy} onClick={() => void logout()}>{t('remote.room.signOut')}</Button>
         </div>
         {data.fullHost && <a className="text-sm text-primary underline" href="/">{t('remote.room.hostLibrary')}</a>}
-        {showQr && <RemoteQr />}
+        {showQr && <div className="mx-auto w-full max-w-md"><RemoteQr /></div>}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       </div>
     } />;
@@ -67,3 +69,4 @@ export function RemoteAdminPage() {
     </main>
   );
 }
+

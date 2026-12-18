@@ -1,4 +1,6 @@
 mod vendor;
+mod online_queue;
+mod remote_admin;
 
 use std::{
     io::{Read, Seek, SeekFrom},
@@ -52,6 +54,7 @@ pub struct CommandState {
     playback_progress: Arc<Mutex<PlaybackProgress>>,
     playback_options: Arc<Mutex<PlaybackOptions>>,
     remote_microphones: Arc<Mutex<Vec<RemoteMicrophone>>>,
+    online_queue: Arc<online_queue::OnlineQueue>,
 }
 
 /// Bridges tool manager progress events into `state` (Tauri IPC or server WS)
@@ -84,6 +87,7 @@ impl CommandState {
             playback_progress: Arc::new(Mutex::new(PlaybackProgress::default())),
             playback_options: Arc::new(Mutex::new(PlaybackOptions::default())),
             remote_microphones: Arc::new(Mutex::new(Vec::new())),
+            online_queue: Arc::new(online_queue::OnlineQueue::default()),
         }
     }
 
@@ -345,6 +349,7 @@ impl std::error::Error for CommandError {}
 
 type ApiError = CommandError;
 type CmdResult = Result<Value, CommandError>;
+static PROFILE_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Clone)]
 struct EventEmitter(Arc<dyn CommandRuntime>);
@@ -365,9 +370,13 @@ impl EventEmitter {
     }
 }
 
+pub fn notify_temporary_background_changed(state: &CommandState) {
+    EventEmitter(state.runtime.clone()).emit("temporary-background-changed", &());
+}
 pub fn user_command_allowed(name: &str) -> bool {
     matches!(name, "load_playback_queue" | "add_playback_queue_entry" | "remove_playback_queue_entry" |
-        "load_songs" | "load_interface_language" | "load_playback_status" | "load_playback_progress")
+        "load_songs" | "load_interface_language" | "load_playback_status" | "load_playback_progress" |
+        "search_online_videos" | "submit_online_queue_request" | "load_online_queue_requests" | "remove_online_queue_request")
 }
 
 pub async fn dispatch_for_user(state: CommandState, name: &str, payload: Value, owner: &str) -> CmdResult {
@@ -388,15 +397,34 @@ async fn dispatch_inner(state: CommandState, name: &str, payload: Value, owner: 
         // ── Config ───────────────────────────────────────────────────────
         "load_config" => Ok(serde_json::to_value(AppConfig::load()).map_err(serde_err)?),
         "save_config" => save_config_cmd(events, payload),
+        "load_remote_admin_settings" => Ok(remote_admin::settings(&AppConfig::load())),
+        "patch_remote_admin_settings" => remote_admin::patch(events, payload),
         "analyzer_setup_refresh_needed" => Ok(Value::Bool(
             AppConfig::load().analyzer_setup_refresh_needed(),
         )),
 
         // ── Backgrounds ─────────────────────────────────────────────────
         "load_remote_backgrounds" => Ok(remote_backgrounds(&AppConfig::load())),
+        "get_temporary_background" => serde_json::to_value(app_core::temporary_background()).map_err(serde_err),
+        "clear_temporary_background" => {
+            app_core::clear_temporary_background().map_err(ApiError::bad_request)?;
+            events.emit("temporary-background-changed", &());
+            Ok(remote_backgrounds(&AppConfig::load()))
+        }
+        "save_temporary_background" => {
+            let saved = app_core::save_temporary_background().map_err(ApiError::bad_request)?;
+            select_remote_background_cmd(events, json!({ "kind": "custom", "id": saved.id }))
+        }
         "select_remote_background" => select_remote_background_cmd(events, payload),
         "add_custom_background_url" => add_custom_background_url_cmd(payload),
         "remove_custom_background" => remove_custom_background_cmd(payload),
+        "remove_remote_background" => {
+            let args: CustomBackgroundIdArgs = deserialize(payload)?;
+            let config = app_core::remove_custom_background(&args.id).map_err(ApiError::bad_request)?;
+            events.emit("remote-admin-settings-changed", &());
+            events.emit("temporary-background-changed", &());
+            Ok(remote_backgrounds(&config))
+        }
         "resolve_custom_background_path" => resolve_custom_background_path_cmd(payload),
         "load_custom_background_shader" => load_custom_background_shader_cmd(payload),
 
@@ -455,23 +483,32 @@ async fn dispatch_inner(state: CommandState, name: &str, payload: Value, owner: 
         "read_log" => Ok(Value::String(read_log_tail())),
 
         // ── Profile ──────────────────────────────────────────────────────
-        "load_profiles" => Ok(serde_json::to_value(ProfileStore::load()).map_err(serde_err)?),
+        "load_profiles" => {
+            let _guard = PROFILE_LOCK.lock().map_err(|_| ApiError::internal("Profiles unavailable"))?;
+            Ok(serde_json::to_value(ProfileStore::load()).map_err(serde_err)?)
+        }
         "create_profile" => {
             let args: NameArgs = deserialize(payload)?;
+            let _guard = PROFILE_LOCK.lock().map_err(|_| ApiError::internal("Profiles unavailable"))?;
             let mut store = ProfileStore::load();
             store.create_profile(args.name);
+            events.emit("profiles-changed", &());
             Ok(Value::Null)
         }
         "switch_profile" => {
             let args: NameArgs = deserialize(payload)?;
+            let _guard = PROFILE_LOCK.lock().map_err(|_| ApiError::internal("Profiles unavailable"))?;
             let mut store = ProfileStore::load();
             store.switch_profile(&args.name);
+            events.emit("profiles-changed", &());
             Ok(Value::Null)
         }
         "delete_profile" => {
             let args: NameArgs = deserialize(payload)?;
+            let _guard = PROFILE_LOCK.lock().map_err(|_| ApiError::internal("Profiles unavailable"))?;
             let mut store = ProfileStore::load();
             store.delete_profile(&args.name);
+            events.emit("profiles-changed", &());
             Ok(Value::Null)
         }
         "add_score" => {
@@ -483,12 +520,18 @@ async fn dispatch_inner(state: CommandState, name: &str, payload: Value, owner: 
                 profile: Option<String>,
             }
             let args: Args = deserialize(payload)?;
+            let _guard = PROFILE_LOCK.lock().map_err(|_| ApiError::internal("Profiles unavailable"))?;
             let mut store = ProfileStore::load();
             store.add_score(&args.song_hash, args.score, args.profile.as_deref());
+            events.emit("profiles-changed", &());
             Ok(Value::Null)
         }
 
         // ── Playback queue ───────────────────────────────────────────────
+        "search_online_videos" => online_queue::search(state, payload).await,
+        "submit_online_queue_request" => online_queue::submit(state, payload, owner),
+        "load_online_queue_requests" => online_queue::load(&state, owner),
+        "remove_online_queue_request" => online_queue::remove(&state, payload, owner),
         "load_playback_queue" => {
             let entries = state.playback_queue.entries().map_err(ApiError::internal)?;
             Ok(serde_json::to_value(entries).map_err(serde_err)?)
@@ -551,6 +594,7 @@ async fn dispatch_inner(state: CommandState, name: &str, payload: Value, owner: 
             Ok(serde_json::to_value(entries).map_err(serde_err)?)
         }
         "clear_playback_queue" => {
+            online_queue::clear(&state)?;
             let entries = state.playback_queue.clear().map_err(ApiError::internal)?;
             events.emit("playback-queue-changed", &entries);
             Ok(serde_json::to_value(entries).map_err(serde_err)?)
@@ -1174,6 +1218,7 @@ fn save_config_cmd(events: EventEmitter, payload: Value) -> CmdResult {
             filters: Box::new(app_core::LibraryMenuFilters::default()),
         });
     }
+    events.emit("remote-admin-settings-changed", &());
     serde_json::to_value(config).map_err(serde_err)
 }
 
@@ -1197,7 +1242,8 @@ fn remote_backgrounds(config: &AppConfig) -> Value {
             })
         })
         .collect();
-    json!({ "backgrounds": backgrounds, "selected": config.last_background })
+    let temporary = app_core::temporary_background().map(|b| json!({"id": b.id, "name": b.name, "kind": b.background_type}));
+    json!({ "backgrounds": backgrounds, "selected": config.last_background, "temporary": temporary })
 }
 
 fn select_remote_background_cmd(events: EventEmitter, payload: Value) -> CmdResult {
@@ -1217,9 +1263,11 @@ fn select_remote_background_cmd(events: EventEmitter, payload: Value) -> CmdResu
     if !valid {
         return Err(ApiError::bad_request("background not found"));
     }
+    app_core::clear_temporary_background().map_err(ApiError::bad_request)?;
     config.last_background = Some(selection.clone());
     config.save();
     events.emit("remote-background-selected", &selection);
+    events.emit("temporary-background-changed", &());
     Ok(remote_backgrounds(&config))
 }
 
@@ -1330,7 +1378,8 @@ mod room_permission_tests {
         assert!(user_command_allowed("add_playback_queue_entry"));
         assert!(user_command_allowed("remove_playback_queue_entry"));
         assert!(user_command_allowed("load_playback_progress"));
-        for command in ["clear_playback_queue", "move_playback_queue_entry", "request_playback_control", "save_config", "select_remote_background", "load_config", "import_online_song", "online_auth_get_overview", "online_auth_set_browser", "online_auth_import_cookies_text", "online_auth_bilibili_qr_start", "ensure_tool", "set_tool_override_path"] {
+        assert!(user_command_allowed("search_online_videos"));
+        for command in ["clear_playback_queue", "move_playback_queue_entry", "request_playback_control", "load_remote_admin_settings", "patch_remote_admin_settings", "remove_remote_background", "enqueue", "cancel_analysis", "reanalyze_full", "save_lyrics", "trigger_scan", "create_profile", "delete_profile", "save_config", "select_remote_background", "load_config", "import_online_song", "online_auth_get_overview", "online_auth_set_browser", "online_auth_import_cookies_text", "online_auth_bilibili_qr_start", "ensure_tool", "set_tool_override_path"] {
             assert!(!user_command_allowed(command));
         }
     }
@@ -1480,3 +1529,4 @@ fn online_auth_bilibili_qr_cancel_cmd(payload: Value) -> CmdResult {
     let cancelled = app_core::online_auth::cancel_bilibili_qr_login(&args.session_id);
     Ok(json!({ "cancelled": cancelled }))
 }
+

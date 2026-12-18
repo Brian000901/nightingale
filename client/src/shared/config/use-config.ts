@@ -14,19 +14,18 @@ export const useConfig = (enabled = true) => {
       return undefined;
     }
     let cancelled = false;
-    let stop: (() => void) | undefined;
-    void listen('remote-background-selected', () => {
-      void queryClient.invalidateQueries({ queryKey: CONFIG });
-    }).then((unlisten) => {
-      if (cancelled) {
-        unlisten();
-      } else {
-        stop = unlisten;
-      }
-    });
+    const stops: (() => void)[] = [];
+    for (const event of ['remote-background-selected', 'remote-admin-settings-changed']) {
+      void listen(event, () => {
+        void queryClient.invalidateQueries({ queryKey: CONFIG });
+      }).then((unlisten) => {
+        if (cancelled) unlisten();
+        else stops.push(unlisten);
+      });
+    }
     return () => {
       cancelled = true;
-      stop?.();
+      for (const stop of stops) stop();
     };
   }, [enabled, queryClient]);
 
@@ -37,3 +36,4 @@ export const useConfig = (enabled = true) => {
     ...(preloaded !== undefined ? { initialData: preloaded } : {}),
   });
 };
+

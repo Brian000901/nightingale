@@ -100,7 +100,10 @@ pub(crate) async fn handle_upload(
     headers: HeaderMap,
     multipart: Multipart,
 ) -> Result<Json<AppConfig>, UploadError> {
-    Ok(Json(import_upload(headers, multipart, false).await?))
+    let (upload, original_name, name) = read_upload(headers, multipart, false).await?;
+    let config = tokio::task::spawn_blocking(move || app_core::import_custom_background_file(upload.path.clone(), original_name, name))
+        .await.map_err(|e| UploadError::internal(e.to_string()))?.map_err(UploadError::bad_request)?;
+    Ok(Json(config))
 }
 
 pub(crate) async fn handle_remote_upload(
@@ -108,21 +111,20 @@ pub(crate) async fn handle_remote_upload(
     headers: HeaderMap,
     multipart: Multipart,
 ) -> Result<Json<serde_json::Value>, UploadError> {
-    let config = import_upload(headers, multipart, true).await?;
-    let background = config.custom_backgrounds.last()
-        .ok_or_else(|| UploadError::internal("imported background missing"))?;
-    let selection = serde_json::json!({ "kind": "custom", "id": background.id });
-    let result = app_api::dispatch(state.commands, "select_remote_background", selection)
-        .await
-        .map_err(|error| UploadError::bad_request(error.to_string()))?;
+    let (upload, original_name, name) = read_upload(headers, multipart, true).await?;
+    tokio::task::spawn_blocking(move || app_core::replace_temporary_background(upload.path.clone(), original_name, name))
+        .await.map_err(|e| UploadError::internal(e.to_string()))?.map_err(UploadError::bad_request)?;
+    app_api::notify_temporary_background_changed(&state.commands);
+    let result = app_api::dispatch(state.commands, "load_remote_backgrounds", serde_json::Value::Null).await
+        .map_err(|e| UploadError::bad_request(e.to_string()))?;
     Ok(Json(result))
 }
 
-async fn import_upload(
+async fn read_upload(
     headers: HeaderMap,
     mut multipart: Multipart,
     remote: bool,
-) -> Result<AppConfig, UploadError> {
+) -> Result<(TemporaryUpload, String, String), UploadError> {
     require_same_origin(&headers)?;
 
     let mut name = None;
@@ -187,13 +189,5 @@ async fn import_upload(
     let original_name =
         original_name.ok_or_else(|| UploadError::bad_request("uploaded file needs a name"))?;
     let name = name.ok_or_else(|| UploadError::bad_request("background name is required"))?;
-    let upload_path = upload.path.clone();
-    let imported = tokio::task::spawn_blocking(move || {
-        app_core::import_custom_background_file(upload_path, original_name, name)
-    })
-    .await
-    .map_err(|error| UploadError::internal(format!("background import task failed: {error}")))?;
-    let config = imported.map_err(UploadError::bad_request)?;
-
-    Ok(config)
+    Ok((upload, original_name, name))
 }

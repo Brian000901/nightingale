@@ -119,6 +119,112 @@ pub struct OnlineVideoMetadata {
     pub is_live: bool,
 }
 
+/// Public search results contain only validated video links and display metadata.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct OnlineSearchResult {
+    pub url: String,
+    pub title: String,
+    pub artist: String,
+    pub duration_secs: Option<f64>,
+}
+
+fn parse_search_results(platform: OnlineVideoPlatform, json: &str) -> Result<Vec<OnlineSearchResult>, OnlineImportError> {
+    let value: serde_json::Value = serde_json::from_str(json)
+        .map_err(|_| OnlineImportError::DownloadFailed("Invalid search response".into()))?;
+    let Some(entries) = value.get("entries").and_then(serde_json::Value::as_array) else {
+        return Ok(Vec::new());
+    };
+    let mut seen = HashSet::new();
+    let results = entries.iter().filter_map(|entry| {
+        if entry.get("age_limit").and_then(serde_json::Value::as_u64).is_some_and(|age| age > 0)
+            || entry.get("is_live").and_then(serde_json::Value::as_bool) == Some(true)
+            || matches!(entry.get("live_status").and_then(serde_json::Value::as_str), Some("is_live" | "is_upcoming"))
+            || matches!(entry.get("availability").and_then(serde_json::Value::as_str), Some("private" | "premium_only" | "subscriber_only" | "needs_auth")) {
+            return None;
+        }
+        let parsed = ["webpage_url", "original_url", "url"].iter()
+            .filter_map(|key| entry.get(*key).and_then(serde_json::Value::as_str))
+            .find_map(|url| parse_online_url(url).ok())
+            .or_else(|| {
+                let id = entry.get("id")?.as_str()?;
+                let url = match platform {
+                    OnlineVideoPlatform::YouTube => format!("https://www.youtube.com/watch?v={id}"),
+                    OnlineVideoPlatform::Bilibili => format!("https://www.bilibili.com/video/{id}"),
+                };
+                parse_online_url(&url).ok()
+            })?;
+        if parsed.platform != platform || parsed.is_short_link || !seen.insert(parsed.canonical_url.clone()) {
+            return None;
+        }
+        let title = entry.get("title")?.as_str()?.trim();
+        if title.is_empty() { return None; }
+        let duration_secs = entry.get("duration").and_then(serde_json::Value::as_f64);
+        if duration_secs.is_some_and(|duration| duration <= 0.0 || duration > DEFAULT_MAX_DURATION_SECS as f64) {
+            return None;
+        }
+        let artist = ["artist", "uploader", "channel"].iter()
+            .find_map(|key| entry.get(*key).and_then(serde_json::Value::as_str)).unwrap_or("");
+        Some(OnlineSearchResult {
+            url: parsed.canonical_url,
+            title: title.chars().take(300).collect(),
+            artist: artist.chars().take(150).collect(),
+            duration_secs,
+        })
+    }).take(10).collect();
+    Ok(results)
+}
+
+pub fn search_online_videos(platform: OnlineVideoPlatform, query: &str) -> Result<Vec<OnlineSearchResult>, OnlineImportError> {
+    let query = query.trim();
+    if query.is_empty() || query.chars().count() > 120 || query.chars().any(char::is_control) {
+        return Err(OnlineImportError::InvalidUrl("Search must contain 1–120 characters".into()));
+    }
+    let yt_dlp = crate::tools::ensure_tool(crate::tools::ToolKind::YtDlp, true)
+        .map(|result| result.path)
+        .map_err(|_| OnlineImportError::ToolMissing { tool: "yt-dlp" })?;
+    let prefix = match platform {
+        OnlineVideoPlatform::YouTube => "ytsearch10",
+        OnlineVideoPlatform::Bilibili => "bilisearch8",
+    };
+    // Search public catalogues without account credentials. The normal import
+    // pipeline always revalidates the selected video before downloading.
+    let mut cmd = silent_command(&yt_dlp);
+    cmd.args(["--no-config", "--no-exec", "--age-limit", "0", "--skip-download",
+        "--dump-single-json", "--ignore-errors", "--socket-timeout", "15"]);
+    // Bilibili's flat extractor returns bare URLs, without titles.
+    if platform == OnlineVideoPlatform::YouTube {
+        cmd.arg("--flat-playlist");
+    }
+    cmd.arg("--").arg(format!("{prefix}:{query}"));
+    let output = run_command_with_timeout(&mut cmd, Duration::from_secs(90))?;
+    let results = parse_search_results(platform, &String::from_utf8_lossy(&output.stdout));
+    match results {
+        Ok(results) if !results.is_empty() || output.status.success() => Ok(results),
+        _ => Err(OnlineImportError::DownloadFailed("Online search failed; please retry or paste a video link".into())),
+    }
+}
+
+#[cfg(test)]
+mod online_search_tests {
+    use super::*;
+    #[test]
+    fn search_results_are_canonical_and_filtered() -> Result<(), OnlineImportError> {
+        let entries = r#"{"entries":[
+          {"id":"abcdefghijk","title":"Song","duration":180,"uploader":"Artist"},
+          {"url":"https://www.youtube.com/watch?v=abcdefghijk","title":"Duplicate"},
+          {"id":"12345678901","title":"Restricted","age_limit":18},
+          {"url":"https://evil.example/video","title":"Other"},
+          {"id":"12345678902","title":"Live","is_live":true},
+          {"id":"12345678903","title":"Long","duration":3600}
+        ]}"#;
+        let results = parse_search_results(OnlineVideoPlatform::YouTube, entries)?;
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].url, "https://www.youtube.com/watch?v=abcdefghijk");
+        assert_eq!(results[0].title, "Song");
+        Ok(())
+    }
+}
+
 /// Progress update emitted during an online video import.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
 #[ts(export)]
@@ -3151,3 +3257,4 @@ mod tests {
         );
     }
 }
+

@@ -66,7 +66,7 @@ export const useSongsMeta = () => {
   });
 };
 
-export const useSongs = () => {
+export const useSongs = (enabled = true) => {
   const { data: config } = useConfig();
   const { search } = useSearch();
   const filter = useLibraryFilter();
@@ -75,6 +75,7 @@ export const useSongs = () => {
   const sort = config?.song_list_sort ?? [];
 
   return useInfiniteQuery({
+    enabled,
     queryKey: [
       ...SONGS,
       search,
@@ -131,3 +132,4 @@ export const useAnalysisQueue = () => {
     },
   });
 };
+

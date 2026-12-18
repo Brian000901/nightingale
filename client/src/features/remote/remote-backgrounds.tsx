@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { CheckIcon, ImageIcon, UploadIcon } from 'lucide-react';
+import { CheckIcon, ImageIcon, Trash2Icon, UploadIcon } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { z } from 'zod';
@@ -29,6 +29,7 @@ const librarySchema = z.object({
     kind: z.enum(['image', 'video', 'shader']),
   })),
   selected: selectionSchema.nullable(),
+  temporary: z.object({ id: z.string(), name: z.string(), kind: z.enum(['image', 'video']) }).nullable(),
 });
 const BACKGROUNDS = ['remote-backgrounds'];
 const ACCEPT = '.jpg,.jpeg,.png,.webp,.mp4,.webm';
@@ -57,10 +58,12 @@ export function RemoteBackgrounds() {
     retry: false,
   });
   const mutation = useMutation({
-    mutationFn: async (input: File | BackgroundSelection) =>
+    mutationFn: async (input: File | BackgroundSelection | 'clear' | 'save' | { remove: string }) =>
       input instanceof File
         ? upload(input)
-        : librarySchema.parse(await invoke('select_remote_background', input)),
+        : librarySchema.parse(await (typeof input === 'string'
+          ? invoke(input === 'clear' ? 'clear_temporary_background' : 'save_temporary_background')
+          : 'remove' in input ? invoke('remove_remote_background', { id: input.remove }) : invoke('select_remote_background', input))),
     onSuccess: (library) => {
       queryClient.setQueryData(BACKGROUNDS, library);
       toast.success(t('remote.background.applied'));
@@ -68,7 +71,7 @@ export function RemoteBackgrounds() {
     },
     onError: (error: Error) => toast.error(error.message),
   });
-  const selected = data?.selected ? selectionKey(data.selected) : '';
+  const selected = !data?.temporary && data?.selected ? selectionKey(data.selected) : '';
   const choices = [
     ...BUILT_IN_BACKGROUND_OPTIONS,
     ...((data?.backgrounds ?? []).map((background) => ({
@@ -84,7 +87,7 @@ export function RemoteBackgrounds() {
         {t('remote.background.title')}
       </Button>
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="max-h-[85dvh] overflow-y-auto">
+        <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>{t('remote.background.title')}</DialogTitle>
             <DialogDescription>{t('remote.background.description')}</DialogDescription>
@@ -116,14 +119,24 @@ export function RemoteBackgrounds() {
             </Button>
           ) : null}
           {isFetching && data === undefined ? <p>{t('common.loading')}</p> : null}
-          <div className="grid grid-cols-2 gap-2">
+          {data?.temporary && (
+            <div className="grid gap-2 rounded-md border p-3">
+              <p className="font-medium">{t('remote.background.temporary')}</p>
+              <p className="break-all text-muted-foreground">{data.temporary.name}</p>
+              <div className="grid grid-cols-2 gap-2">
+                <Button variant="outline" disabled={mutation.isLoading} onClick={() => mutation.mutate('save')}>{t('remote.background.saveTemporary')}</Button>
+                <Button variant="outline" disabled={mutation.isLoading} onClick={() => mutation.mutate('clear')}>{t('remote.background.clearTemporary')}</Button>
+              </div>
+            </div>
+          )}
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
             {choices.map((choice) => {
               const key = selectionKey(choice.selection);
               return (
+                <div key={key} className="flex min-w-0 gap-1">
                 <Button
-                  key={key}
                   variant={key === selected ? 'default' : 'outline'}
-                  className="h-14 min-w-0 justify-start"
+                  className="h-14 min-w-0 flex-1 justify-start"
                   aria-pressed={key === selected}
                   disabled={mutation.isLoading || data === undefined}
                   onClick={() => mutation.mutate(choice.selection)}
@@ -131,6 +144,10 @@ export function RemoteBackgrounds() {
                   {key === selected ? <CheckIcon /> : <ImageIcon />}
                   <span className="truncate">{translateText(choice.label)}</span>
                 </Button>
+                {choice.selection.kind === 'custom' && <Button variant="ghost" size="icon" className="h-14 shrink-0 text-destructive" disabled={mutation.isLoading} aria-label={t('common.actions.delete')} onClick={() => {
+                  if (choice.selection.kind === 'custom' && window.confirm(t('remote.manage.confirm', { title: translateText(choice.label) }))) mutation.mutate({ remove: choice.selection.id });
+                }}><Trash2Icon /></Button>}
+                </div>
               );
             })}
           </div>
@@ -139,3 +156,4 @@ export function RemoteBackgrounds() {
     </>
   );
 }
+

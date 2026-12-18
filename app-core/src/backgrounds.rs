@@ -282,6 +282,11 @@ fn managed_background(id: &str) -> Result<(CustomBackgroundKind, PathBuf), Strin
 }
 
 pub fn resolve_custom_background_path(id: &str) -> Result<String, String> {
+    if let Ok(slot) = TEMPORARY_BACKGROUND.lock() {
+        if let Some(entry) = slot.as_ref().filter(|entry| entry.background.id == id) {
+            return Ok(entry.path.to_string_lossy().into_owned());
+        }
+    }
     let (_, path) = managed_background(id)?;
     Ok(path.to_string_lossy().into_owned())
 }
@@ -292,4 +297,49 @@ pub fn load_custom_background_shader(id: &str) -> Result<String, String> {
         return Err("custom background is not a shader".into());
     }
     std::fs::read_to_string(path).map_err(|error| format!("failed reading shader: {error}"))
+}
+
+struct TemporaryBackground { background: CustomBackground, path: PathBuf }
+static TEMPORARY_BACKGROUND: std::sync::Mutex<Option<TemporaryBackground>> = std::sync::Mutex::new(None);
+fn temporary_dir() -> PathBuf { crate::default_nightingale_dir().join("temporary-backgrounds") }
+fn cleanup_except(keep: Option<&Path>) {
+    if let Ok(entries) = std::fs::read_dir(temporary_dir()) {
+        for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().starts_with("temporary-") && keep != Some(entry.path().as_path()) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+pub fn cleanup_temporary_backgrounds() { cleanup_except(None); }
+pub fn temporary_background() -> Option<CustomBackground> {
+    TEMPORARY_BACKGROUND.lock().ok()?.as_ref().map(|entry| entry.background.clone())
+}
+pub fn replace_temporary_background(source: PathBuf, original_name: String, name: String) -> Result<(), String> {
+    let name = normalized_name(&name)?;
+    let (background_type, extension) = validate_file(&source, &original_name)?;
+    if background_type == CustomBackgroundKind::Shader { return Err("Temporary backgrounds must be images or videos".into()); }
+    let mut slot = TEMPORARY_BACKGROUND.lock().map_err(|_| "background state unavailable".to_string())?;
+    let id = format!("temporary-{:032x}", rand::random::<u128>());
+    let file_name = format!("{id}.{extension}");
+    let dir = temporary_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(&file_name);
+    if let Err(e) = std::fs::copy(source, &path) { let _ = std::fs::remove_file(&path); return Err(e.to_string()); }
+    *slot = Some(TemporaryBackground { background: CustomBackground { id, name, background_type, source: CustomBackgroundSource::Managed { file_name } }, path: path.clone() });
+    cleanup_except(Some(&path));
+    Ok(())
+}
+pub fn clear_temporary_background() -> Result<(), String> {
+    let mut slot = TEMPORARY_BACKGROUND.lock().map_err(|_| "background state unavailable".to_string())?;
+    *slot = None;
+    cleanup_except(None);
+    Ok(())
+}
+pub fn save_temporary_background() -> Result<CustomBackground, String> {
+    let slot = TEMPORARY_BACKGROUND.lock().map_err(|_| "background state unavailable".to_string())?;
+    let current = slot.as_ref().ok_or_else(|| "no temporary background".to_string())?;
+    let CustomBackgroundSource::Managed { file_name } = &current.background.source else { return Err("invalid background".into()); };
+    let config = import_custom_background_file(current.path.clone(), file_name.clone(), current.background.name.clone())?;
+    config.custom_backgrounds.last().cloned().ok_or_else(|| "saved background missing".into())
 }

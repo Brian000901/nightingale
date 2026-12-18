@@ -158,7 +158,9 @@ jobs:
       - name: Build frontend
         run: pnpm --dir client build
       - name: Test permission and session logic
-        run: cargo test --locked -p server -p app-api --lib
+        run: |
+          cargo test --locked -p server -p app-api --lib
+          cargo test --locked -p app-core --lib online_search_tests
       - name: Build Web Server
         run: cargo build --release --locked -p server
       - name: Package server
@@ -175,3 +177,4 @@ jobs:
             nightingale-server-linux-x64.tar.gz.sha256
           if-no-files-found: error
           retention-days: 30
+

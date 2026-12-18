@@ -12,7 +12,9 @@ export function getPreloadedConfig(): AppConfig | undefined {
 }
 
 export const loadConfig = async (): Promise<AppConfig> => {
-  return await invoke<AppConfig>('load_config');
+  const config = await invoke<AppConfig>('load_config');
+  if (config.mic_monitor_gain !== null) updateMicMonitorGain(config.mic_monitor_gain);
+  return config;
 };
 
 export const saveConfig = async (config: AppConfig): Promise<AppConfig> => {
@@ -28,3 +30,4 @@ export const saveConfig = async (config: AppConfig): Promise<AppConfig> => {
 export const analyzerSetupRefreshNeeded = async (): Promise<boolean> => {
   return await invoke<boolean>('analyzer_setup_refresh_needed');
 };
+

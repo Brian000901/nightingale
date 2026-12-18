@@ -12,8 +12,10 @@ import {
   type ReactNode,
 } from 'react';
 
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import type { CustomBackground } from '@/types/CustomBackground';
 import { ensurePlayableSourceVideo } from '@/bridge/playback';
-import { listen } from '@/bridge/runtime';
+import { invoke, listen } from '@/bridge/runtime';
 import {
   createPlaybackThemes,
   initialThemeKey,
@@ -36,6 +38,7 @@ import type { Song } from '@/types/Song';
 
 export type PlaybackThemeState = {
   theme: PlaybackTheme;
+  baseTheme: PlaybackTheme;
   themes: readonly PlaybackTheme[];
   videoFlavor: VideoFlavor;
   sourceVideoPath: string | undefined;
@@ -108,7 +111,24 @@ export function PlaybackThemeProvider({ song, config, children }: PlaybackThemeP
     };
   }, [fileHash, song.is_video]);
 
-  const theme = themes.find((candidate) => themeKey(candidate) === currentThemeKey) ?? themes[0];
+  const queryClient = useQueryClient();
+  const { data: temporary } = useQuery({
+    queryKey: ['temporary-background'],
+    queryFn: () => invoke<CustomBackground | null>('get_temporary_background'),
+    refetchInterval: 2000,
+  });
+  useEffect(() => {
+    let cancelled = false;
+    let stop: (() => void) | undefined;
+    void listen('temporary-background-changed', () => {
+      void queryClient.invalidateQueries({ queryKey: ['temporary-background'] });
+    }).then((unlisten) => {
+      if (cancelled) unlisten(); else stop = unlisten;
+    }).catch(() => undefined);
+    return () => { cancelled = true; stop?.(); };
+  }, [queryClient]);
+  const baseTheme = themes.find((candidate) => themeKey(candidate) === currentThemeKey) ?? themes[0];
+  const theme: PlaybackTheme = temporary ? { kind: 'custom', background: temporary } : baseTheme;
   const sourceVideoPath = resolveSourceVideoPath(song, playableVideo);
 
   // The host config is refreshed after a remote selection. Apply that choice
@@ -169,12 +189,13 @@ export function PlaybackThemeProvider({ song, config, children }: PlaybackThemeP
   const stateValue = useMemo<PlaybackThemeState>(
     () => ({
       theme,
+      baseTheme,
       themes,
       videoFlavor: FLAVORS[flavorIndex % FLAVORS.length],
       sourceVideoPath,
       sourceVideoTempoRatio: song.tempo,
     }),
-    [theme, themes, flavorIndex, sourceVideoPath, song.tempo],
+    [theme, baseTheme, themes, flavorIndex, sourceVideoPath, song.tempo],
   );
 
   const actionsValue = useMemo<PlaybackThemeActions>(
