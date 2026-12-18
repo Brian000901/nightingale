@@ -93,6 +93,16 @@ jobs:
           if ($roots.Count -ne 1) { throw "Could not identify a unique complete ASIO SDK root." }
           Write-Host "Using ASIO SDK: $($roots[0])"
           "CPAL_ASIO_DIR=$($roots[0])" >> $env:GITHUB_ENV
+          # Recent SDK headers use root-relative includes (host/..., common/...).
+          # asio-sys 0.4.0 only adds the subdirectories to cc and bindgen.
+          # Add the SDK root to BOTH compilers rather than modifying SDK files.
+          $includeRoot = $roots[0].Replace('\', '/')
+          ('CXXFLAGS=/I"{0}"' -f $includeRoot) >> $env:GITHUB_ENV
+          "CC_SHELL_ESCAPED_FLAGS=1" >> $env:GITHUB_ENV
+          ('BINDGEN_EXTRA_CLANG_ARGS=-I"{0}"' -f $includeRoot) >> $env:GITHUB_ENV
+          foreach ($header in @('host/pc/asiolist.h', 'common/iasiodrv.h', 'host/asiodrivers.h')) {
+            if (!(Test-Path (Join-Path $roots[0] $header))) { throw "Missing ASIO SDK header: $header" }
+          }
       - name: Install frontend dependencies
         run: pnpm --dir client install --frozen-lockfile
       - name: Build unsigned desktop installers
