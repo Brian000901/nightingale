@@ -17,7 +17,7 @@ use url::Url;
 
 use crate::online_import::{
     JsRuntimeStatus, OnlineImportError, OnlineVideoPlatform, apply_yt_dlp_js_runtime_args,
-    classify_yt_dlp_stderr, detect_js_runtime, detect_yt_dlp_js_runtime_stderr_warning,
+    browser_cookie_decryption_failed, classify_yt_dlp_stderr, detect_js_runtime, detect_yt_dlp_js_runtime_stderr_warning,
     run_command_with_timeout, verify_public_host,
 };
 use crate::vendor::silent_command;
@@ -926,7 +926,7 @@ fn chromium_browser_specs() -> Vec<(&'static str, &'static str, Vec<PathBuf>, Op
 
     let windows_note = if cfg!(target_os = "windows") {
         Some(
-            "Windows Chromium browsers (v127+) may lock or App-Bound Encrypt cookies while open. If import fails, close the browser or use Firefox / cookies.txt."
+            "Windows Chromium browsers may lock their cookie database or use App-Bound Encryption. Closing the browser only helps a database lock; choose a supported browser profile if decryption fails."
                 .to_string(),
         )
     } else {
@@ -2045,7 +2045,7 @@ pub fn test_platform_auth(
     };
 
     let mut cmd = silent_command(&yt_dlp);
-    cmd.arg("--no-playlist").arg("--no-exec").arg("--no-config");
+    cmd.arg("--no-playlist").arg("--no-exec").arg("--no-config").arg("--age-limit").arg("0");
     apply_yt_dlp_auth_args(&mut cmd, &auth_args);
     let js_status = apply_yt_dlp_js_runtime_args(&mut cmd, platform);
     cmd.arg("--socket-timeout")
@@ -2072,7 +2072,12 @@ pub fn test_platform_auth(
     let record = state.get_mut(platform);
 
     match probe_result {
-        Ok(output) if output.status.success() => {
+        Ok(output) if output.status.success()
+            && !browser_cookie_decryption_failed(&String::from_utf8_lossy(&output.stderr)) =>
+        {
+            // Public video metadata may be returned even if yt-dlp was
+            // unable to decrypt the configured cookies. Never mark that as
+            // a successful authenticated probe.
             if platform == OnlineVideoPlatform::YouTube {
                 let stderr = String::from_utf8_lossy(&output.stderr);
                 if let Some(stderr_warning) = detect_yt_dlp_js_runtime_stderr_warning(&stderr)

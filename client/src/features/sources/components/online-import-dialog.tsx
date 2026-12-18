@@ -501,8 +501,7 @@ export function OnlineImportDialog() {
 
   useEffect(() => {
     if (!importing) {
-      setToolProgress(null);
-      return;
+      return undefined;
     }
     let active = true;
     let unlisten: (() => void) | undefined;
@@ -521,6 +520,7 @@ export function OnlineImportDialog() {
       } else {
         fn();
       }
+      return undefined;
     });
     return () => {
       active = false;
@@ -547,6 +547,7 @@ export function OnlineImportDialog() {
     setErrorMessage(null);
     setResult(null);
     setProgress(null);
+    setToolProgress(null);
     setSignedInAfterError(null);
     setAuthPanelOpen(false);
 

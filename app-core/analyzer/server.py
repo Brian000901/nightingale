@@ -39,6 +39,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from gpu import end_of_song_cleanup, hard_free_gpu, log_vram, reset_peak_stats, vram_snapshot
 from whisper_compat import detect_device, is_oom, set_align_backend, set_progress_sink
 from audio import set_vocal_threshold_pct
+from model_download import set_download_sink
 from pipeline import run_pipeline
 
 
@@ -169,6 +170,7 @@ def main():
         _send(wfile, payload)
 
     set_progress_sink(_emit_progress)
+    set_download_sink(lambda payload: _send(wfile, payload))
 
     try:
         for line in rfile:

@@ -446,6 +446,7 @@ pub enum OnlineImportError {
     MembershipRequired(String),
     AuthExpired(String),
     BrowserLocked(String),
+    BrowserDecryptionFailed(String),
     BrowserProfileNotFound(String),
     BrowserPermissionDenied(String),
     CookieInvalid(String),
@@ -480,6 +481,7 @@ impl OnlineImportError {
             Self::MembershipRequired(_) => "membership_required",
             Self::AuthExpired(_) => "auth_expired",
             Self::BrowserLocked(_) => "browser_locked",
+            Self::BrowserDecryptionFailed(_) => "browser_decryption_failed",
             Self::BrowserProfileNotFound(_) => "browser_profile_not_found",
             Self::BrowserPermissionDenied(_) => "browser_permission_denied",
             Self::CookieInvalid(_) => "cookie_invalid",
@@ -514,6 +516,7 @@ impl fmt::Display for OnlineImportError {
             }
             Self::AuthExpired(msg) => write!(f, "Saved authentication has expired: {msg}"),
             Self::BrowserLocked(msg) => write!(f, "Browser cookie database is locked: {msg}"),
+            Self::BrowserDecryptionFailed(msg) => write!(f, "Browser cookie decryption failed: {msg}"),
             Self::BrowserProfileNotFound(msg) => {
                 write!(f, "Browser profile or cookies database not found: {msg}")
             }
@@ -1547,6 +1550,9 @@ fn apply_media_download_options(cmd: &mut Command, platform: OnlineVideoPlatform
 /// Identify terminal Bilibili media HTTP failures without mistaking a
 /// warning about unavailable premium formats for the actual error.
 fn classify_media_download_error(platform: OnlineVideoPlatform, stderr: &str) -> OnlineImportError {
+    if browser_cookie_decryption_failed(stderr) {
+        return classify_yt_dlp_stderr(stderr);
+    }
     if platform == OnlineVideoPlatform::Bilibili {
         let terminal = stderr.lines().rev().map(str::trim)
             .find(|line| line.to_ascii_lowercase().starts_with("error:"))
@@ -1567,15 +1573,42 @@ fn classify_media_download_error(platform: OnlineVideoPlatform, stderr: &str) ->
     classify_yt_dlp_stderr(stderr)
 }
 
+/// yt-dlp may emit a decryption warning before a less useful terminal error,
+/// or may finish probing a public video in spite of unreadable browser cookies.
+/// Check the complete stderr, not only its last line.
+pub(crate) fn browser_cookie_decryption_failed(stderr: &str) -> bool {
+    stderr.lines().any(|line| {
+        let lower = line.to_ascii_lowercase();
+        let failure = lower.contains("failed to decrypt")
+            || lower.contains("cannot decrypt")
+            || lower.contains("unable to decrypt")
+            || lower.contains("decryption failed")
+            || lower.contains("not supported")
+            || lower.contains("unsupported");
+        failure && (lower.contains("dpapi")
+            || lower.contains("app-bound")
+            || lower.contains("app bound")
+            || lower.contains("application-bound")
+            || (lower.contains("v20") && lower.contains("cookie")))
+    })
+}
+
 /// Classifies `yt-dlp` stderr output into a structured [`OnlineImportError`].
 pub fn classify_yt_dlp_stderr(stderr: &str) -> OnlineImportError {
     let lower = stderr.to_ascii_lowercase();
     let summary = crate::online_auth::redact_sensitive_text(&summarize_stderr(stderr));
 
+    if browser_cookie_decryption_failed(stderr) {
+        // Do not label OS/browser encryption as a file lock. Never instruct
+        // the user to disable browser protections or elevate the process.
+        return OnlineImportError::BrowserDecryptionFailed(
+            "yt-dlp could not decrypt the browser's protected cookies. Select a supported browser profile on the host.".to_string(),
+        );
+    }
+
     if lower.contains("could not copy chrome cookie database")
         || lower.contains("database is locked")
         || (lower.contains("permissionerror") && lower.contains("cookies"))
-        || (lower.contains("failed to decrypt") && lower.contains("dpapi"))
         || lower.contains("cookie database is locked")
         || lower.contains("browser is running")
     {
@@ -3020,6 +3053,19 @@ mod tests {
     }
 
     // ── yt-dlp Error Classification Tests ────────────────────────────────────
+
+    #[test]
+    fn distinguishes_browser_encryption_from_database_locks() {
+        let dpapi = "WARNING: Failed to decrypt with DPAPI. See https://github.com/yt-dlp/yt-dlp/issues/10927 for more info\nERROR: 'NoneType' object has no attribute 'decode'";
+        assert_eq!(classify_yt_dlp_stderr(dpapi).code(), "browser_decryption_failed");
+        assert!(browser_cookie_decryption_failed(dpapi));
+        assert_eq!(classify_yt_dlp_stderr("ERROR: Cannot decrypt v20 cookies").code(), "browser_decryption_failed");
+        assert_eq!(classify_yt_dlp_stderr("ERROR: App-bound encryption not supported").code(), "browser_decryption_failed");
+        assert_eq!(classify_yt_dlp_stderr("ERROR: Could not copy Chrome cookie database").code(), "browser_locked");
+        assert!(!browser_cookie_decryption_failed("ERROR: database is locked"));
+        assert!(!browser_cookie_decryption_failed("INFO: DPAPI is available"));
+        assert!(!classify_yt_dlp_stderr(dpapi).is_retryable());
+    }
 
     #[test]
     fn classify_all_yt_dlp_stderr_categories() {

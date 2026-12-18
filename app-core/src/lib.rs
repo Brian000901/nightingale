@@ -33,6 +33,7 @@ mod vendor_scripts;
 pub use analyzer::{
     AnalysisQueue, QueuedStatus, cancel_analysis, delete_cache, enqueue, realign, reanalyze_force_transcribe,
     reanalyze_full, reanalyze_transcript, refresh_metadata, shutdown_server,
+    ModelDownloadProgress, load_model_download_progress,
 };
 pub use backgrounds::{
     BackgroundSelection, CustomBackground, CustomBackgroundKind, CustomBackgroundSource,

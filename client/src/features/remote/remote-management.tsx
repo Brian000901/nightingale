@@ -159,11 +159,11 @@ function LibraryPanel() {
     {data?.processed.map((song) => {
       const key = `${song.source_id ?? ''}:${song.file_hash}`;
       const status = queue?.entries[song.file_hash];
-      const detail = queue?.details?.[song.file_hash];
+      const detail = queue?.details[song.file_hash];
       const analyzing = typeof status === 'object' && 'Analyzing' in status;
       const busy = status === 'Queued' || analyzing;
       const effectivePct = analyzing ? (detail?.download_percent ?? status.Analyzing) : null;
-      const statusText = status === 'Queued' ? t('library.libraryToolbar.queued') : analyzing ? (detail?.download_percent != null ? `${detail.download_percent >= 100 ? '100%' : `${detail.download_percent.toFixed(1)}%`}` : t('library.songStatus.analyzing', { progress: Math.round(status.Analyzing) })) : typeof status === 'object' && 'Failed' in status ? t('library.libraryToolbar.failed') : t(song.is_analyzed ? 'library.libraryToolbar.analyzed' : 'library.libraryToolbar.notAnalyzed');
+      const statusText = status === 'Queued' ? t('library.libraryToolbar.queued') : analyzing ? (detail?.download_percent != null ? (detail.download_percent >= 100 ? '100%' : `${detail.download_percent.toFixed(1)}%`) : t('library.songStatus.analyzing', { progress: Math.round(status.Analyzing) })) : typeof status === 'object' && 'Failed' in status ? t('library.libraryToolbar.failed') : t(song.is_analyzed ? 'library.libraryToolbar.analyzed' : 'library.libraryToolbar.notAnalyzed');
       return <section key={key} className="rounded-md border p-2">
         <button className="flex w-full min-w-0 items-center gap-2 text-left" type="button" onClick={() => setSelected(selected === key ? undefined : key)} aria-expanded={selected === key}>
           <AlbumArt song={song} className="size-10 rounded-sm" />
@@ -171,7 +171,7 @@ function LibraryPanel() {
             <span className="block truncate font-medium">{song.title}</span>
             <span className="block truncate text-xs text-muted-foreground">{song.artist} · {statusText}</span>
             {analyzing && <Progress value={effectivePct} className="mt-1 h-1.5" />}
-            {analyzing && detail?.message && <span className="mt-0.5 block truncate text-[11px] tabular-nums text-muted-foreground">{detail.message}</span>}
+            {analyzing && detail?.message !== undefined && detail.message !== null && detail.message !== '' && <span className="mt-0.5 block truncate text-[11px] tabular-nums text-muted-foreground">{detail.message}</span>}
           </span>
           <span className="text-sm text-primary">{t('common.actions.label')}</span>
         </button>

@@ -826,6 +826,7 @@
   "onlineAuth.bilibiliQr.statusScanned": "Scanné — confirmez sur votre téléphone",
   "onlineAuth.bilibiliQr.statusWaiting": "En attente du scan ({{time}})",
   "onlineAuth.bilibiliQr.title": "Connexion Bilibili par QR code",
+  "onlineAuth.browser.chromiumWindowsHint": "Fermer un navigateur Chromium peut résoudre un verrouillage de la base, mais pas App-Bound Encryption. Si le déchiffrement échoue, choisissez un profil de navigateur pris en charge.",
   "onlineAuth.browser.description": "Réutilisez une session active d'un navigateur installé sur votre ordinateur. Votre mot de passe n'est jamais demandé ni enregistré.",
   "onlineAuth.browser.detecting": "Détection des navigateurs installés...",
   "onlineAuth.browser.noneDetected": "Aucun profil de navigateur pris en charge n'a été détecté sur cet appareil. Vous pouvez importer un fichier cookies.txt à la place.",
@@ -913,6 +914,8 @@
   "onlineImport.errors.bilibiliHttp567Hint": "Le serveur média a rejeté la requête. Un problème de CDN ou de réseau est possible. Vérifiez la disponibilité de la vidéo et réessayez plus tard.",
   "onlineImport.errors.bilibiliHttp403Title": "Requête média Bilibili interdite (HTTP 403)",
   "onlineImport.errors.bilibiliHttp403Hint": "Bilibili a refusé la requête média. Vérifiez que la vidéo est accessible pour vous.",
+  "onlineImport.errors.browserDecryptionFailedHint": "Sous Windows, Chrome et Edge peuvent protéger les cookies avec App-Bound Encryption. Fermer le navigateur ne résout pas cette erreur. Connectez-vous sur l’hôte avec un profil pris en charge, par exemple Firefox, puis sélectionnez ce profil et relancez le test.",
+  "onlineImport.errors.browserDecryptionFailedTitle": "Échec du déchiffrement des cookies du navigateur",
   "onlineImport.errors.browserLockedHint": "Fermez complètement votre navigateur afin que Nightingale puisse lire sa base de cookies, ou importez un fichier cookies.txt à la place.",
   "onlineImport.errors.browserLockedTitle": "Base de cookies du navigateur verrouillée",
   "onlineImport.errors.browserPermissionDeniedHint": "Nightingale n'a pas l'autorisation de lire les cookies du navigateur (par exemple Accès complet au disque sur macOS). Accordez l'accès ou importez un fichier cookies.txt.",
@@ -1067,5 +1070,8 @@
   "remote.manage.active": "Actif",
   "remote.manage.whisperModel": "Modèle Whisper",
   "remote.manage.rescan": "Rescanner",
-  "remote.onlineQueue.waiting_analysis": "En attente de l’analyse IA"
+  "remote.onlineQueue.waiting_analysis": "En attente de l’analyse IA",
+  "analysis.modelDownload.connecting": "Connexion au téléchargement du modèle…",
+  "analysis.modelDownload.downloading": "Téléchargement du modèle IA…",
+  "analysis.modelDownload.verifying": "Vérification du modèle IA…"
 }

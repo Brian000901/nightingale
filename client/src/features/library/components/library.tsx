@@ -7,7 +7,8 @@ import { useSearch } from '@/features/menu/hooks/use-search';
 import { useMenuFocus } from '@/features/menu/providers/menu-focus-context';
 import { QueueSidebar } from '@/features/playback-queue/components/queue-sidebar';
 import { usePlaybackQueueQuery } from '@/features/playback-queue/use-playback-queue';
-import { OnlineSearchResults, isVideoLink, type SearchSource } from '@/features/sources/components/online-search';
+import { OnlineQueueModePicker, OnlineSearchResults, isVideoLink, type SearchSource } from '@/features/sources/components/online-search';
+import { OnlineRequests } from '@/features/sources/components/online-requests';
 import { Separator } from '@/shared/components/ui/separator';
 import { useConfig } from '@/shared/config/use-config';
 import { useConfigMutation } from '@/shared/config/use-config-mutation';
@@ -94,6 +95,7 @@ export const Library = () => {
   const [queueOpen, setQueueOpen] = useState(false);
   const [searchSource, setSearchSource] = useState<SearchSource>('library');
   const [onlineQuery, setOnlineQuery] = useState('');
+  const [importOnly, setImportOnly] = useState(false);
   const onlineMode = searchSource !== 'library' || isVideoLink(search);
   const { data, fetchNextPage, hasNextPage, isFetchingNextPage, isLoading } = useSongs(!onlineMode);
   const view: SongListView = config?.song_list_view === 'grid' ? 'grid' : 'table';
@@ -223,12 +225,17 @@ export const Library = () => {
         />
         <Separator />
         <LibraryProgress />
-        {onlineMode ? <OnlineSearchResults
-          platform={searchSource === 'library' ? 'youtube' : searchSource}
-          query={onlineQuery}
-          url={isVideoLink(search) ? search.trim() : undefined}
-          queue={false}
-        /> : <SongList
+        <OnlineRequests />
+        {onlineMode ? <>
+          <OnlineQueueModePicker importOnly={importOnly} onChange={setImportOnly} />
+          <OnlineSearchResults
+            key={importOnly ? 'import' : 'queue'}
+            platform={searchSource === 'library' ? 'youtube' : searchSource}
+            query={onlineQuery}
+            url={isVideoLink(search) ? search.trim() : undefined}
+            queue={!importOnly}
+          />
+        </> : <SongList
           songs={songs}
           view={view}
           sort={sort}

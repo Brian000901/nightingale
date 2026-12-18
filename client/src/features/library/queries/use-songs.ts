@@ -44,6 +44,7 @@ const buildLibraryMenuFilters = (filter: RawLibraryFilter): LibraryMenuFilters =
 export const useSongsMeta = () => {
   const queryClient = useQueryClient();
   const [prevMatched, setPrevMatched] = useState(true);
+  const previousTotals = useRef<string | null>(null);
   useEffect(() => {
     let disposed = false;
     let stop: (() => void) | undefined;
@@ -52,7 +53,12 @@ export const useSongsMeta = () => {
         void queryClient.invalidateQueries({ queryKey });
       }
     }).then((unlisten) => {
-      if (disposed) unlisten(); else stop = unlisten;
+      if (disposed) {
+        unlisten();
+      } else {
+        stop = unlisten;
+      }
+      return undefined;
     }).catch(() => {});
     return () => { disposed = true; stop?.(); };
   }, [queryClient]);
@@ -63,8 +69,14 @@ export const useSongsMeta = () => {
     queryFn: loadSongsMeta,
     refetchInterval: DEFAULT_REFETCH_INTERVAL,
     ...(preloaded !== undefined ? { initialData: preloaded } : {}),
-    onSuccess: ({ count, processed_count }: SongsMeta) => {
-      if (count !== processed_count) {
+    onSuccess: ({ count, processed_count, songs_count, videos_count }: SongsMeta) => {
+      const totals = `${songs_count}:${videos_count}`;
+      if (previousTotals.current !== null && previousTotals.current !== totals) {
+        void queryClient.invalidateQueries({ queryKey: SONGS });
+        void queryClient.invalidateQueries({ queryKey: MENU });
+      }
+      previousTotals.current = totals;
+      if (count > processed_count) {
         setPrevMatched(false);
         void queryClient.invalidateQueries({ queryKey: SONGS });
         void queryClient.invalidateQueries({ queryKey: MENU });

@@ -45,6 +45,17 @@ export function SearchSourcePicker({ source, onChange, library = true }: {
   );
 }
 
+/** Queue is the default everywhere; importing permanently is an explicit choice. */
+export function OnlineQueueModePicker({ importOnly, onChange }: {
+  importOnly: boolean;
+  onChange: (value: boolean) => void;
+}) {
+  return <div className="flex gap-2">
+    <Button size="sm" variant={!importOnly ? 'default' : 'outline'} aria-pressed={!importOnly} onClick={() => onChange(false)}>{t('onlineSearch.queue')}</Button>
+    <Button size="sm" variant={importOnly ? 'default' : 'outline'} aria-pressed={importOnly} onClick={() => onChange(true)}>{t('onlineSearch.import')}</Button>
+  </div>;
+}
+
 export function OnlineSearchResults({ platform, query, url, queue }: {
   platform: SearchPlatform;
   query: string;
@@ -91,7 +102,7 @@ export function OnlineSearchResults({ platform, query, url, queue }: {
     },
   });
   useEffect(() => {
-    if (queue || !submit.isLoading) {
+    if (queue === true || !submit.isLoading) {
       return undefined;
     }
     let active = true;
@@ -110,8 +121,8 @@ export function OnlineSearchResults({ platform, query, url, queue }: {
       unlisten?.();
     };
   }, [queue, submit.isLoading]);
-  const action = t(queue ? 'onlineSearch.queue' : 'onlineSearch.import');
-  const progressBanner = !queue && submit.isLoading ? (() => {
+  const action = t(queue === true ? 'onlineSearch.queue' : 'onlineSearch.import');
+  const progressBanner = queue !== true && submit.isLoading ? (() => {
     const percent = importProgress?.percent ?? null;
     const parts: string[] = [];
     const downloaded = importProgress?.downloaded_bytes ?? null;
@@ -121,8 +132,8 @@ export function OnlineSearchResults({ platform, query, url, queue }: {
     } else if (downloaded !== null && downloaded > 0) {
       parts.push(prettyBytes(downloaded));
     }
-    if (importProgress?.speed) parts.push(importProgress.speed);
-    if (importProgress?.eta) parts.push(`ETA ${importProgress.eta}`);
+    if (importProgress?.speed !== undefined && importProgress.speed !== '') parts.push(importProgress.speed);
+    if (importProgress?.eta !== undefined && importProgress.eta !== '') parts.push(`ETA ${importProgress.eta}`);
     return (
       <div className="flex flex-col gap-1.5 rounded-md border bg-muted/40 p-2.5 text-xs">
         <div className="flex items-center justify-between gap-2">
@@ -192,6 +203,7 @@ export function EmptyLibraryOnlineSearch() {
   const [source, setSource] = useState<SearchPlatform>('youtube');
   const [term, setTerm] = useState('');
   const [query, setQuery] = useState('');
+  const [importOnly, setImportOnly] = useState(false);
   const url = isVideoLink(term) ? term.trim() : undefined;
   return <div className="mx-auto flex w-full max-w-xl flex-col gap-2 p-4">
     <form className="flex min-w-0 gap-2" onSubmit={(event) => { event.preventDefault(); setQuery(term.trim()); }}>
@@ -199,6 +211,7 @@ export function EmptyLibraryOnlineSearch() {
       <Input className="min-w-0 flex-1" placeholder={t('remote.onlineQueue.searchOrLink')} aria-label={t('remote.onlineQueue.searchOrLink')} maxLength={2048} value={term} onChange={(event) => { setTerm(event.target.value); setQuery(''); }} />
       <Button type="submit" size="icon" disabled={!term.trim() || Boolean(url)} aria-label={t('onlineSearch.submit')}><SearchIcon /></Button>
     </form>
-    <OnlineSearchResults platform={source} query={query} url={url} queue={false} />
+    <OnlineQueueModePicker importOnly={importOnly} onChange={setImportOnly} />
+    <OnlineSearchResults key={importOnly ? 'import' : 'queue'} platform={source} query={query} url={url} queue={!importOnly} />
   </div>;
 }

@@ -68,7 +68,7 @@ function FailureLog({ message }: { message: string }) {
 
 export function StatusBadge({ song, queueStatus }: { song: Song; queueStatus?: QueuedStatus }) {
   const { data: queue } = useAnalysisQueue();
-  const detail = queue?.details?.[song.file_hash];
+  const detail = queue?.details[song.file_hash];
   const status = getSongStatusInfo(song.is_analyzed, queueStatus);
   const source =
     status.isReady === true && song.transcript_source !== null
@@ -81,7 +81,7 @@ export function StatusBadge({ song, queueStatus }: { song: Song; queueStatus?: Q
   const progressValue = downloadPct ?? analyzingPct;
   const labelText =
     status.isAnalyzing === true && downloadPct !== null
-      ? `${downloadPct >= 100 ? '100%' : `${Math.min(100, Math.max(0, downloadPct)).toFixed(1)}%`}`
+      ? (downloadPct >= 100 ? '100%' : `${Math.min(100, Math.max(0, downloadPct)).toFixed(1)}%`)
       : (source ?? status.label);
   const content = (
     <>
@@ -93,7 +93,7 @@ export function StatusBadge({ song, queueStatus }: { song: Song; queueStatus?: Q
   if (status.isAnalyzing === true) {
     const message = detail?.message ?? '';
     return (
-      <div className="flex min-w-0 max-w-56 flex-col gap-1" title={message || status.label}>
+      <div className="flex min-w-0 max-w-56 flex-col gap-1" title={message !== '' ? message : status.label}>
         <div className="flex items-center gap-1.5">
           <Badge variant={status.variant} className={className}>
             {content}

@@ -1,5 +1,6 @@
 """Stem separation: lead vocals + instrumental."""
 
+import importlib
 import os
 
 import numpy as np
@@ -8,7 +9,8 @@ import torch
 
 from audio import run_ffmpeg
 from gpu import gpu_model
-from whisper_compat import _run_with_torch_hub_progress, progress, run_with_requests_progress
+from model_download import report_separator_download
+from whisper_compat import _run_with_torch_hub_progress, progress
 
 KARAOKE_MODEL = "mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt"
 
@@ -116,14 +118,21 @@ def separate_stems_uvr(audio_path: str, work_dir: str, models_dir: str) -> tuple
     """
     from audio_separator.separator import Separator
 
+    separator_module = importlib.import_module(Separator.__module__)
+
+    class ReportingSeparator(Separator):
+        def download_file_if_not_exists(self, url, output_path, *args, **kwargs):
+            with report_separator_download(separator_module, "MelBand Roformer (Karaoke)", output_path):
+                return super().download_file_if_not_exists(url, output_path, *args, **kwargs)
+
     with gpu_model("uvr-karaoke") as held:
         progress(5, "Loading karaoke separation model...")
-        separator = Separator(
+        separator = ReportingSeparator(
             model_file_dir=models_dir,
             output_dir=work_dir,
         )
         held.append(separator)
-        run_with_requests_progress("karaoke separation model", 5, lambda: separator.load_model(KARAOKE_MODEL))
+        separator.load_model(KARAOKE_MODEL)
 
         progress(15, "Preparing audio for stem separation...")
         load_path = _ensure_wav(audio_path, work_dir)

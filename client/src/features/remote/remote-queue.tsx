@@ -1,10 +1,9 @@
+import { ModelDownloadIndicator } from '@/features/library/components/model-download-indicator';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { PlusIcon, SearchIcon, Trash2Icon, XIcon } from 'lucide-react';
-import prettyBytes from 'pretty-bytes';
+import { PlusIcon, SearchIcon, XIcon } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 
-import { parseOnlineImportError } from '@/bridge/online-auth';
 import {
   loadPlaybackProgress,
   requestPlaybackControl,
@@ -17,7 +16,6 @@ import {
   requestPlaybackCommand,
   requestQueuePlayback,
 } from '@/bridge/playback-status';
-import { invoke } from '@/bridge/runtime';
 import { loadSongs } from '@/bridge/songs';
 import { AlbumArt } from '@/features/library/components/song/album-art';
 import { QueueList } from '@/features/playback-queue/components/queue-list';
@@ -36,11 +34,11 @@ import { useRemotePlayback, useRemoteTransport } from '@/features/remote/hooks/u
 import { RemoteBackgrounds } from '@/features/remote/remote-backgrounds';
 import { RemotePlaybackSettings } from '@/features/remote/remote-playback-settings';
 import { RemoteTransportBar } from '@/features/remote/remote-transport-bar';
-import { OnlineSearchResults, SearchSourcePicker, isVideoLink, ONLINE_REQUESTS, type SearchSource } from '@/features/sources/components/online-search';
+import { OnlineRequests } from '@/features/sources/components/online-requests';
+import { OnlineSearchResults, SearchSourcePicker, isVideoLink, type SearchSource } from '@/features/sources/components/online-search';
 import { t } from '@/i18n';
 import { Button } from '@/shared/components/ui/button';
 import { Input } from '@/shared/components/ui/input';
-import { Progress } from '@/shared/components/ui/progress';
 import { Separator } from '@/shared/components/ui/separator';
 import { PLAYBACK_STATUS, SONGS } from '@/shared/query-keys';
 import type { LibraryMenuFilters } from '@/types/LibraryMenuFilters';
@@ -207,103 +205,6 @@ function PlaybackControl({ entryCount }: { entryCount: number }) {
   );
 }
 
-type OnlineRequest = {
-  id: string;
-  url: string;
-  title: string | null;
-  status: 'queued' | 'downloading' | 'waiting_analysis' | 'analyzing' | 'failed';
-  canRemove: boolean;
-  instrumental?: boolean;
-  errorCode?: string | null;
-  percent?: number | null;
-  downloadedBytes?: number | null;
-  totalBytes?: number | null;
-  speed?: string | null;
-  eta?: string | null;
-  message?: string | null;
-};
-function onlineRequestStatus(request: OnlineRequest): string {
-  if (request.status === 'failed' && request.errorCode) {
-    const error = parseOnlineImportError(`[${request.errorCode}]`, null);
-    if (error.code !== 'unknown') return t(error.titleKey);
-  }
-  return t(`remote.onlineQueue.${request.status}`);
-}
-
-function formatRequestPercent(percent: number): string {
-  const clamped = Math.min(100, Math.max(0, percent));
-  return clamped >= 100 ? '100%' : `${clamped.toFixed(1)}%`;
-}
-
-function formatRequestDetails(request: OnlineRequest): string {
-  const parts: string[] = [];
-  const downloaded = request.downloadedBytes ?? null;
-  const total = request.totalBytes ?? null;
-  if (downloaded !== null && total !== null && total > 0) {
-    parts.push(`${prettyBytes(downloaded)} / ${prettyBytes(total)}`);
-  } else if (downloaded !== null && downloaded > 0) {
-    parts.push(prettyBytes(downloaded));
-  }
-  if (request.speed) {
-    parts.push(request.speed);
-  }
-  if (request.eta) {
-    parts.push(`ETA ${request.eta}`);
-  }
-  return parts.join(' · ');
-}
-
-function OnlineRequests() {
-  const client = useQueryClient();
-  const { data: requests = [] } = useQuery({
-    queryKey: ONLINE_REQUESTS,
-    queryFn: () => invoke<OnlineRequest[]>('load_online_queue_requests'),
-    refetchInterval: 1000,
-  });
-  const remove = useMutation({
-    mutationFn: (id: string) => invoke('remove_online_queue_request', { id }),
-    onSuccess: () => void client.invalidateQueries({ queryKey: ONLINE_REQUESTS }),
-    onError: (error: Error) => toast.error(error.message),
-  });
-  if (requests.length === 0) return null;
-  return (
-    <section className="rounded-lg border p-3">
-      <h2 className="mb-2 text-sm font-medium">{t('remote.onlineQueue.pending')}</h2>
-      {requests.map((request) => {
-        const showProgress = request.status === 'downloading' || request.status === 'analyzing';
-        const percent = request.percent ?? null;
-        const details =
-          request.status === 'downloading'
-            ? formatRequestDetails(request)
-            : request.status === 'analyzing'
-              ? (request.message ?? '')
-              : '';
-        return (
-          <div key={request.id} className="flex min-w-0 items-center gap-2 border-t py-2">
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-sm">{request.title ?? request.url}</p>
-              <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                <span className="truncate">
-                  {onlineRequestStatus(request)}
-                  {request.instrumental ? ` · ${t('onlineSearch.instrumental')}` : ''}
-                </span>
-                {showProgress && percent !== null && (
-                  <span className="shrink-0 tabular-nums">{formatRequestPercent(percent)}</span>
-                )}
-              </div>
-              {showProgress && <Progress value={percent} className="mt-1.5 h-1.5" />}
-              {details !== '' && (
-                <p className="mt-1 truncate text-[11px] tabular-nums text-muted-foreground">{details}</p>
-              )}
-            </div>
-            {request.canRemove && <Button variant="ghost" size="icon" disabled={remove.isLoading} aria-label={t('common.actions.remove')} onClick={() => remove.mutate(request.id)}><Trash2Icon /></Button>}
-          </div>
-        );
-      })}
-    </section>
-  );
-}
-
 /** Search + add. Owns its term so typing never re-renders the queue. */
 function RemoteSearch({ admin }: { admin: boolean }) {
   const { mutate: add, isLoading: adding } = useAddPlaybackQueueEntry();
@@ -446,7 +347,15 @@ export function useRoomSession(user: boolean) {
         headers: user ? { 'x-nightingale-surface': 'user' } : {},
       });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      return (await response.json()) as { role: 'admin' | 'user' | null; ownerId?: string; fullHost?: boolean };
+      const json: unknown = await response.json();
+      if (typeof json !== 'object' || json === null) throw new Error('Invalid room session');
+      const rawRole = 'role' in json ? json.role : null;
+      const role = rawRole === 'admin' || rawRole === 'user' || rawRole === null ? rawRole : null;
+      const rawOwnerId = 'ownerId' in json ? json.ownerId : undefined;
+      const ownerId = typeof rawOwnerId === 'string' ? rawOwnerId : undefined;
+      const rawFullHost = 'fullHost' in json ? json.fullHost : undefined;
+      const fullHost = typeof rawFullHost === 'boolean' ? rawFullHost : undefined;
+      return { role, ownerId, fullHost };
     },
     retry: false,
     refetchInterval: 15000,
@@ -455,7 +364,7 @@ export function useRoomSession(user: boolean) {
 
 export const RemoteQueuePage = () => {
   const { data, isLoading } = useRoomSession(true);
-  if (data?.role !== 'user' || !data.ownerId) {
+  if (data?.role !== 'user' || data.ownerId === undefined || data.ownerId === '') {
     return <div className="mx-auto max-w-xl p-6 text-center">{isLoading ? t('common.loading') : t('remote.room.joinQr')}</div>;
   }
   return <RoomQueue ownerId={data.ownerId} />;
@@ -493,7 +402,7 @@ export function RoomQueue({ admin = false, ownerId, adminHeader }: {
         </header>
 
         {adminHeader}
-        {!admin && status?.active && <p className="text-sm text-muted-foreground">{status.paused ? t('remote.room.paused') : t('remote.room.playing')}{progress?.active ? ` · ${clock(progress.positionMs)} / ${clock(progress.durationMs)}` : ''}</p>}
+        {!admin && status?.active === true && <p className="text-sm text-muted-foreground">{status.paused ? t('remote.room.paused') : t('remote.room.playing')}{progress?.active === true ? ` · ${clock(progress.positionMs)} / ${clock(progress.durationMs)}` : ''}</p>}
       </div>
       <div className={`min-h-0 min-w-0 flex-1 space-y-3 overflow-y-auto px-2 py-3 sm:px-4 ${canControl ? 'lg:border-r' : 'lg:col-span-2'}`}>
         <RemoteSearch admin={admin} />
@@ -515,7 +424,7 @@ export function RoomQueue({ admin = false, ownerId, adminHeader }: {
           <PlaybackControl entryCount={entries.length} />
         </div>
       ) : null}
+      <ModelDownloadIndicator />
     </div>
   );
 }
-

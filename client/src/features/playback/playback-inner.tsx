@@ -241,7 +241,7 @@ function PlaybackLayout({
         position={hudPosition}
         windowControls={sessionWindowControls}
       />
-      {!instrumental && segments.length > 0 && !isPitchGuideTheme(theme) && (
+      {instrumental !== true && segments.length > 0 && !isPitchGuideTheme(theme) && (
         <PitchGraph series={mic.series} position={hudPosition} scale={pitchGraphScale} />
       )}
       <LyricsDisplay

@@ -826,6 +826,7 @@
   "onlineAuth.bilibiliQr.statusScanned": "已扫码，请在手机上确认",
   "onlineAuth.bilibiliQr.statusWaiting": "等待扫码（{{time}}）",
   "onlineAuth.bilibiliQr.title": "哔哩哔哩扫码登录",
+  "onlineAuth.browser.chromiumWindowsHint": "完全关闭 Chromium 浏览器只能解决数据库锁定，不能解除 App-Bound Encryption。若 Cookie 解密失败，请选择受支持的浏览器配置文件。",
   "onlineAuth.browser.description": "直接复用本机桌面浏览器中的已登录会话，绝不会询问或保存您的密码。",
   "onlineAuth.browser.detecting": "正在检测已安装的浏览器...",
   "onlineAuth.browser.noneDetected": "未在此设备上检测到支持的浏览器配置文件，您可以改用导入 cookies.txt 文件。",
@@ -913,6 +914,8 @@
   "onlineImport.errors.bilibiliHttp567Hint": "B 站媒体服务器拒绝下载请求，可能是 CDN 兼容性或网络问题，不代表 IP 一定被封锁。请确认视频可用，稍后重试。",
   "onlineImport.errors.bilibiliHttp403Title": "B 站媒体下载被拒绝（HTTP 403）",
   "onlineImport.errors.bilibiliHttp403Hint": "B 站拒绝此媒体请求。请确认你有权访问该视频。",
+  "onlineImport.errors.browserDecryptionFailedHint": "Windows 上的 Chrome／Edge 可能使用 App-Bound Encryption 保护 Cookie。关闭浏览器无法解决此错误。请在主机使用受支持的浏览器（例如 Firefox）登录，再于此处选择其配置文件并测试登录。",
+  "onlineImport.errors.browserDecryptionFailedTitle": "浏览器 Cookie 解密失败",
   "onlineImport.errors.browserLockedHint": "请先完全关闭浏览器以便 Nightingale 读取其 Cookie 数据库，或改用上传 cookies.txt 文件。",
   "onlineImport.errors.browserLockedTitle": "浏览器 Cookie 数据库被锁定",
   "onlineImport.errors.browserPermissionDeniedHint": "Nightingale 无权读取浏览器 Cookie（例如 macOS 的完全磁盘访问权限）。请授予权限或改用上传 cookies.txt。",
@@ -1067,5 +1070,8 @@
   "remote.manage.active": "使用中",
   "remote.manage.whisperModel": "Whisper 模型",
   "remote.manage.rescan": "重新扫描",
-  "remote.onlineQueue.waiting_analysis": "等待 AI 分析"
+  "remote.onlineQueue.waiting_analysis": "等待 AI 分析",
+  "analysis.modelDownload.connecting": "正在连接下载模型…",
+  "analysis.modelDownload.downloading": "正在下载 AI 模型…",
+  "analysis.modelDownload.verifying": "正在验证 AI 模型…"
 }

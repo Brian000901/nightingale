@@ -167,7 +167,10 @@ jobs:
         run: |
           cargo test --locked -p server -p app-api --lib
           cargo test --locked -p app-core --lib online_search_tests
+          cargo test --locked -p app-core --lib distinguishes_browser_encryption_from_database_locks
           cargo test --locked -p app-core --lib lrclib_search_tests
+          cargo test --locked -p app-core --lib model_download_protocol
+          python3 -m unittest discover -s app-core/analyzer/tests -p test_model_download.py
       - name: Build Web Server
         run: cargo build --release --locked -p server
       - name: Package server
