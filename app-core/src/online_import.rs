@@ -209,9 +209,9 @@ pub fn search_online_videos(platform: OnlineVideoPlatform, query: &str) -> Resul
 mod online_search_tests {
     #[test]
     fn music_tags_take_precedence_over_video_title_and_channel() {
-        let parsed = super::parse_online_url("https://youtu.be/abcdefghijk").unwrap();
+        let parsed = parse_online_url("https://youtu.be/abcdefghijk").unwrap();
         let tags = r#"{"title":"Long video title (Official MV)", "track":"Real song", "artists":["Singer","Guest"], "uploader":"Channel", "duration":235}"#;
-        let meta = super::parse_yt_dlp_metadata_json(&parsed, tags).unwrap();
+        let meta = parse_yt_dlp_metadata_json(&parsed, tags).unwrap();
         assert_eq!(meta.title, "Real song");
         assert_eq!(meta.artist, "Singer + Guest");
     }
