@@ -25,8 +25,10 @@ def load_model(device: str) -> dict:
 
     from analyzer_compat import progress
     progress(82, "Loading Wav2Vec2-BERT alignment model (first use downloads model)...")
-    processor = Wav2Vec2BertProcessor.from_pretrained(MODEL_ID)
-    model = Wav2Vec2BertForCTC.from_pretrained(MODEL_ID).to(device)
+    from model_download import report_hf_downloads
+    with report_hf_downloads(MODEL_ID):
+        processor = Wav2Vec2BertProcessor.from_pretrained(MODEL_ID)
+        model = Wav2Vec2BertForCTC.from_pretrained(MODEL_ID).to(device)
     model.eval()
     vocab = {k.lower(): v for k, v in processor.tokenizer.get_vocab().items() if v < model.config.vocab_size}
     return {

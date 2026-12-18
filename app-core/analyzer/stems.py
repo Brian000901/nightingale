@@ -9,7 +9,7 @@ import torch
 
 from audio import run_ffmpeg
 from gpu import gpu_model
-from model_download import report_separator_download
+from model_download import report_separator_download, report_torch_downloads
 from analyzer_compat import progress
 
 KARAOKE_MODEL = "mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt"
@@ -61,7 +61,8 @@ def separate_stems(audio_path: str, work_dir: str, device: str) -> tuple[str, st
 
     with gpu_model("demucs") as held:
         progress(5, "Loading Demucs model...")
-        model = get_model("htdemucs")
+        with report_torch_downloads(torch.hub, "Demucs htdemucs"):
+            model = get_model("htdemucs")
         held.append(model)
         model.to(actual_device)
 

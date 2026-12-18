@@ -1,4 +1,3 @@
-import { ModelDownloadIndicator } from '@/features/library/components/model-download-indicator';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { PlusIcon, SearchIcon, XIcon } from 'lucide-react';
 import { useEffect, useState } from 'react';
@@ -416,7 +415,6 @@ export function RoomQueue({ admin = false, ownerId, adminHeader }: {
           <PlaybackControl entryCount={entries.length} />
         </div>
       ) : null}
-      <ModelDownloadIndicator />
     </div>
   );
 }

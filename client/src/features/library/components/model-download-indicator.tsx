@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
-import { Loader2Icon } from 'lucide-react';
+import { Loader2Icon, MinusIcon, Maximize2Icon } from 'lucide-react';
+import { useState } from 'react';
 import prettyBytes from 'pretty-bytes';
 
 import { invoke } from '@/bridge/runtime';
@@ -15,9 +16,10 @@ type ModelDownloadProgress = {
   phase: 'connecting' | 'downloading' | 'verifying';
 };
 
-/** Poll the snapshot so clients joining halfway through a download see it too. */
+/** Host-only floating status. Remote clients show their inline queue status. */
 export const ModelDownloadIndicator = () => {
   const { t } = useTranslation();
+  const [minimized, setMinimized] = useState(false);
   const { data, isError } = useQuery({
     queryKey: ['model-download-progress'],
     queryFn: () => invoke<ModelDownloadProgress | null>('load_model_download_progress'),
@@ -31,32 +33,60 @@ export const ModelDownloadIndicator = () => {
     refetchInterval: 2000,
     retry: false,
   });
-  if (!data || isError) {
-    if (!analysis) return null;
+  const model = isError ? null : data;
+  if (!model && !analysis) return null;
+
+  const toggleLabel = t(minimized ? 'analysis.modelDownload.expand' : 'analysis.modelDownload.minimize');
+  const panelPosition = 'fixed right-4 bottom-[max(1rem,env(safe-area-inset-bottom))] z-50';
+  const toggle = (
+    <button
+      type="button"
+      className="pointer-events-auto flex size-7 shrink-0 items-center justify-center rounded hover:bg-muted focus-visible:ring-2 focus-visible:ring-primary"
+      onClick={() => setMinimized((value) => !value)}
+      aria-label={toggleLabel}
+      title={toggleLabel}
+      aria-expanded={!minimized}
+    >
+      {minimized ? <Maximize2Icon className="size-3.5" /> : <MinusIcon className="size-3.5" />}
+    </button>
+  );
+
+  if (minimized) {
     return (
-      <div role="status" aria-live="polite" className="pointer-events-none fixed right-4 bottom-[max(1rem,env(safe-area-inset-bottom))] z-50 flex w-72 max-w-[calc(100vw-2rem)] flex-col gap-1.5 rounded-lg border bg-popover/95 p-3 text-popover-foreground shadow-lg backdrop-blur">
-        <div className="flex items-center gap-1.5 text-xs font-medium">
-          <Loader2Icon className="size-3.5 animate-spin text-primary" aria-hidden="true" />
-          {analysisStageLabel(analysis.percent)}
-        </div>
-        {analysis.title && <div className="truncate text-xs">{analysis.title}</div>}
+      <div className={`${panelPosition} rounded-lg border bg-popover/95 p-0.5 text-popover-foreground shadow-lg`}>
+        {toggle}
       </div>
     );
   }
 
-  const total = data.total_bytes;
+  if (!model) {
+    return (
+      <div role="status" aria-live="polite" className={`pointer-events-none ${panelPosition} flex w-72 max-w-[calc(100vw-2rem)] flex-col gap-1.5 rounded-lg border bg-popover/95 p-3 text-popover-foreground shadow-lg backdrop-blur`}>
+        <div className="flex items-center justify-between gap-1.5 text-xs font-medium">
+          <span className="flex min-w-0 items-center gap-1.5">
+            <Loader2Icon className="size-3.5 shrink-0 animate-spin text-primary" aria-hidden="true" />
+            {analysisStageLabel(analysis?.percent)}
+          </span>
+          {toggle}
+        </div>
+        {analysis?.title && <div className="truncate text-xs">{analysis.title}</div>}
+      </div>
+    );
+  }
+
+  const total = model.total_bytes;
   const percent = total !== null && total > 0
-    ? Math.min(100, Math.floor((data.downloaded_bytes / total) * 100))
+    ? Math.min(100, Math.floor((model.downloaded_bytes / total) * 100))
     : null;
   const bytes = total !== null && total > 0
-    ? `${prettyBytes(data.downloaded_bytes)} / ${prettyBytes(total)}`
-    : data.downloaded_bytes > 0
-      ? prettyBytes(data.downloaded_bytes)
+    ? `${prettyBytes(model.downloaded_bytes)} / ${prettyBytes(total)}`
+    : model.downloaded_bytes > 0
+      ? prettyBytes(model.downloaded_bytes)
       : null;
   const label =
-    data.phase === 'connecting'
+    model.phase === 'connecting'
       ? t('analysis.modelDownload.connecting')
-      : data.phase === 'verifying'
+      : model.phase === 'verifying'
         ? t('analysis.modelDownload.verifying')
         : t('analysis.modelDownload.downloading');
 
@@ -64,20 +94,23 @@ export const ModelDownloadIndicator = () => {
     <div
       role="status"
       aria-live="polite"
-      className="pointer-events-none fixed right-4 bottom-[max(1rem,env(safe-area-inset-bottom))] z-50 flex w-72 max-w-[calc(100vw-2rem)] flex-col gap-1.5 rounded-lg border bg-popover/95 p-3 text-popover-foreground shadow-lg backdrop-blur"
+      className={`pointer-events-none ${panelPosition} flex w-72 max-w-[calc(100vw-2rem)] flex-col gap-1.5 rounded-lg border bg-popover/95 p-3 text-popover-foreground shadow-lg backdrop-blur`}
     >
       <div className="flex items-center justify-between gap-2 text-xs font-medium">
         <span className="flex min-w-0 items-center gap-1.5">
           <Loader2Icon className="size-3.5 shrink-0 animate-spin text-primary" aria-hidden="true" />
           <span>{label}</span>
         </span>
-        {percent !== null && <span className="shrink-0 font-mono">{percent}%</span>}
+        <span className="flex shrink-0 items-center gap-1">
+          {percent !== null && <span className="font-mono">{percent}%</span>}
+          {toggle}
+        </span>
       </div>
-      <div className="truncate text-xs font-medium">{data.model}</div>
-      <div className="truncate text-[11px] text-muted-foreground" title={data.file_name}>
-        {data.file_name}
+      <div className="truncate text-xs font-medium">{model.model}</div>
+      <div className="truncate text-[11px] text-muted-foreground" title={model.file_name}>
+        {model.file_name}
       </div>
-      {percent !== null && <Progress value={percent} className="h-1.5" />}
+      {(percent !== null || model.phase === "downloading") && <Progress value={percent} className="h-1.5" />}
       {bytes && <div className="text-[11px] text-muted-foreground">{bytes}</div>}
       {analysis && <div className="truncate text-[11px] text-muted-foreground">{analysisStageLabel(analysis.percent)}{analysis.title ? ` · ${analysis.title}` : ''}</div>}
     </div>

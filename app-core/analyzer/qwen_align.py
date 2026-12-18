@@ -127,8 +127,10 @@ def qwen_align(raw_segments, audio, language: str, device: str) -> dict:
                 flush=True,
             )
             progress(80, "Loading Qwen forced alignment model (first use downloads model)...")
-            processor = AutoProcessor.from_pretrained(QWEN_MODEL_ID)
-            model = AutoModelForTokenClassification.from_pretrained(QWEN_MODEL_ID, dtype=dtype)
+            from model_download import report_hf_downloads
+            with report_hf_downloads(QWEN_MODEL_ID):
+                processor = AutoProcessor.from_pretrained(QWEN_MODEL_ID)
+                model = AutoModelForTokenClassification.from_pretrained(QWEN_MODEL_ID, dtype=dtype)
             model = model.to(device)
             model.eval()
             held.append(model)

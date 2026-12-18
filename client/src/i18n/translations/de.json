@@ -964,6 +964,12 @@
   "onlineImport.platformBilibili": "Bilibili",
   "onlineImport.platformYoutube": "YouTube",
   "onlineImport.retry": "Erneut versuchen",
+  "onlineImport.progress.validating": "URL prüfen",
+  "onlineImport.progress.probing": "Videoinformationen abrufen",
+  "onlineImport.progress.downloading": "Aktuelle Mediendatei herunterladen",
+  "onlineImport.progress.merging": "Video und Audio zusammenführen",
+  "onlineImport.progress.finalizing": "Mediendatei prüfen",
+  "onlineImport.progress.saving": "In Mediathek speichern",
   "onlineImport.starting": "Import wird gestartet...",
   "onlineImport.successDescription": "„{{title}}“ wurde deiner Mediathek hinzugefügt.",
   "onlineImport.successTitle": "Import abgeschlossen",
@@ -1088,5 +1094,7 @@
   "analysis.stage.finalizing": "Analyse speichern",
   "analysis.modelDownload.connecting": "Verbindung zum Modelldownload…",
   "analysis.modelDownload.downloading": "KI-Modell wird heruntergeladen…",
-  "analysis.modelDownload.verifying": "KI-Modell wird geprüft…"
+  "analysis.modelDownload.verifying": "KI-Modell wird geprüft…",
+  "analysis.modelDownload.minimize": "Analysestatus minimieren",
+  "analysis.modelDownload.expand": "Analysestatus erweitern"
 }

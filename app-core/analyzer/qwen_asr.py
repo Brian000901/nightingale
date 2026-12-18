@@ -92,8 +92,10 @@ def _run(audio, chunks, device, language_override, *, language_only=False):
         dtype = torch.float16
     progress(59, "Loading Qwen3-ASR-1.7B (first use downloads model)...")
     with gpu_model("qwen3_asr") as held:
-        processor = AutoProcessor.from_pretrained(MODEL_ID)
-        model = AutoModelForMultimodalLM.from_pretrained(MODEL_ID, dtype=dtype)
+        from model_download import report_hf_downloads
+        with report_hf_downloads(MODEL_ID):
+            processor = AutoProcessor.from_pretrained(MODEL_ID)
+            model = AutoModelForMultimodalLM.from_pretrained(MODEL_ID, dtype=dtype)
         held.append(model)
         model.to(device).eval()
         progress(58 if language_only else 60,

@@ -9,7 +9,10 @@ function Progress({
   max = 100,
   ...props
 }: React.ComponentProps<typeof ProgressPrimitive.Root>) {
-  const percentage = max > 0 ? ((value ?? 0) / max) * 100 : 0;
+  const validValue = value != null && Number.isFinite(value) ? value : null;
+  const indeterminate = validValue === null;
+  const clamped = validValue === null ? null : Math.min(max, Math.max(0, validValue));
+  const percentage = clamped !== null && max > 0 ? (clamped / max) * 100 : 0;
 
   return (
     <ProgressPrimitive.Root
@@ -18,13 +21,14 @@ function Progress({
         'relative flex h-1 w-full items-center overflow-x-hidden rounded-md bg-muted',
         className,
       )}
+      value={clamped}
       max={max}
       {...props}
     >
       <ProgressPrimitive.Indicator
         data-slot="progress-indicator"
-        className="size-full flex-1 bg-primary transition-all"
-        style={{ transform: `translateX(-${100 - percentage}%)` }}
+        className={cn('size-full flex-1 bg-primary transition-all', indeterminate && 'animate-pulse opacity-60')}
+        style={{ transform: `translateX(-${indeterminate ? 65 : 100 - percentage}%)` }}
       />
     </ProgressPrimitive.Root>
   );

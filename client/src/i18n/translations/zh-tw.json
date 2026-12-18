@@ -964,6 +964,12 @@
   "onlineImport.platformBilibili": "Bilibili",
   "onlineImport.platformYoutube": "YouTube",
   "onlineImport.retry": "重試",
+  "onlineImport.progress.validating": "驗證網址",
+  "onlineImport.progress.probing": "取得影片資訊",
+  "onlineImport.progress.downloading": "下載目前的媒體檔案",
+  "onlineImport.progress.merging": "合併影音",
+  "onlineImport.progress.finalizing": "驗證媒體檔案",
+  "onlineImport.progress.saving": "儲存至曲庫",
   "onlineImport.starting": "正在開始匯入…",
   "onlineImport.successDescription": "已將「{{title}}」新增到你的歌曲庫。",
   "onlineImport.successTitle": "匯入完成",
@@ -1088,5 +1094,7 @@
   "analysis.stage.finalizing": "儲存分析結果",
   "analysis.modelDownload.connecting": "正在連線下載模型…",
   "analysis.modelDownload.downloading": "正在下載 AI 模型…",
-  "analysis.modelDownload.verifying": "正在驗證 AI 模型…"
+  "analysis.modelDownload.verifying": "正在驗證 AI 模型…",
+  "analysis.modelDownload.minimize": "縮小分析狀態",
+  "analysis.modelDownload.expand": "展開分析狀態"
 }

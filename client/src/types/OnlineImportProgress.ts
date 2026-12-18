@@ -3,4 +3,4 @@
 /**
  * Progress update emitted during an online video import.
  */
-export type OnlineImportProgress = { stage: string, message: string, url: string, percent: number | null, };
+export type OnlineImportProgress = { stage: string, message: string, url: string, percent: number | null, estimated: boolean, downloaded_bytes?: number | null, total_bytes?: number | null, speed?: string, eta?: string, };

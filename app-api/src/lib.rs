@@ -1471,6 +1471,8 @@ async fn import_online_song_cmd(state: CommandState, payload: Value) -> CmdResul
         url: String,
         #[serde(default = "default_true", alias = "autoAnalyze")]
         auto_analyze: bool,
+        #[serde(default, alias = "requestId")]
+        request_id: Option<String>,
     }
     let args: Args = deserialize(payload)?;
     let runtime = state.runtime.clone();
@@ -1479,10 +1481,13 @@ async fn import_online_song_cmd(state: CommandState, payload: Value) -> CmdResul
     let result = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         app_core::import_online_song(&args.url, args.auto_analyze, |progress| {
-            runtime.emit(
-                "online-import-progress",
-                serde_json::to_value(progress).unwrap_or_default(),
-            );
+            let mut event = serde_json::to_value(progress).unwrap_or_default();
+            if let Some(request_id) = args.request_id.as_ref().filter(|id| id.len() <= 128)
+                && let Some(object) = event.as_object_mut()
+            {
+                object.insert("requestId".to_owned(), json!(request_id));
+            }
+            runtime.emit("online-import-progress", event);
         })
     })
     .await

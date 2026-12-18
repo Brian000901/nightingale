@@ -206,10 +206,12 @@ def align(transcript, audio, language, device, held, model_name=None, algorithm=
         raise RuntimeError(f"No wav2vec2 CTC checkpoint configured for language {language}")
     progress(80, f"Loading wav2vec2 alignment model ({language})...")
     print(f"[nightingale:LOG] wav2vec2 CTC model={model_id} language={language} device={device}", flush=True)
-    processor = AutoProcessor.from_pretrained(model_id, **options)
-    model = Wav2Vec2ForCTC.from_pretrained(
-        model_id, **options, **({"ignore_mismatched_sizes": True} if options else {}),
-    ).to(device).eval()
+    from model_download import report_hf_downloads
+    with report_hf_downloads(model_id):
+        processor = AutoProcessor.from_pretrained(model_id, **options)
+        model = Wav2Vec2ForCTC.from_pretrained(
+            model_id, **options, **({"ignore_mismatched_sizes": True} if options else {}),
+        ).to(device).eval()
     held.append(model)
     vocab = {k.lower(): v for k, v in processor.tokenizer.get_vocab().items()}
     blank = model.config.pad_token_id

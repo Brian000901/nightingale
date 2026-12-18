@@ -18,7 +18,7 @@ import {
   parseOnlineImportError,
   type ParsedOnlineImportError,
 } from '@/bridge/online-auth';
-import { importOnlineSong, listenOnlineImportProgress } from '@/bridge/online-import';
+import { importOnlineSong } from '@/bridge/online-import';
 import { listenToolProgress } from '@/bridge/tools';
 import { BlockingToolProgressCard, isToolProgressActive } from '@/features/settings/components/tool-bootstrap-indicator';
 import { useDialog } from '@/features/menu/hooks/use-dialog';
@@ -37,7 +37,7 @@ import {
 } from '@/shared/components/ui/dialog';
 import { Input } from '@/shared/components/ui/input';
 import { Label } from '@/shared/components/ui/label';
-import { Progress } from '@/shared/components/ui/progress';
+import { OnlineDownloadProgress } from './online-download-progress';
 import { Spinner } from '@/shared/components/ui/spinner';
 import {
   ANALYSIS_QUEUE,
@@ -83,39 +83,6 @@ function platformDisplayName(platform: OnlineVideoPlatform): string {
   return platform === 'youtube'
     ? t('onlineImport.platformYoutube')
     : t('onlineImport.platformBilibili');
-}
-
-function useOnlineImportProgress(
-  importing: boolean,
-  onProgress: (event: OnlineImportProgress) => void,
-): void {
-  useEffect(() => {
-    if (!importing) {
-      return undefined;
-    }
-    let active = true;
-    let unlisten: (() => void) | undefined;
-
-    void listenOnlineImportProgress((event) => {
-      if (active) {
-        onProgress(event);
-      }
-    })
-      .then((fn) => {
-        if (active) {
-          unlisten = fn;
-        } else {
-          fn();
-        }
-        return undefined;
-      })
-      .catch(() => {});
-
-    return () => {
-      active = false;
-      unlisten?.();
-    };
-  }, [importing, onProgress]);
 }
 
 function CompactAuthBadge({
@@ -220,20 +187,9 @@ function AuthStatusStrip({
 }
 
 function ImportProgressPanel({ progress }: { progress: OnlineImportProgress | null }) {
-  const percent = progress?.percent ?? null;
-
   return (
-    <div className="flex flex-col gap-2 rounded-md border bg-muted/40 p-3">
-      <div className="flex items-center justify-between gap-2 text-xs">
-        <span className="flex items-center gap-2 font-medium">
-          <Spinner className="size-3.5" />
-          {progress?.message ?? t('onlineImport.starting')}
-        </span>
-        {percent !== null && (
-          <span className="tabular-nums text-muted-foreground">{Math.round(percent)}%</span>
-        )}
-      </div>
-      <Progress value={percent ?? 15} />
+    <div className="rounded-md border bg-muted/40 p-3">
+      <OnlineDownloadProgress progress={progress} />
     </div>
   );
 }
@@ -462,7 +418,6 @@ export function OnlineImportDialog() {
   const [signedInAfterError, setSignedInAfterError] = useState<OnlineVideoPlatform | null>(null);
 
   const detectedPlatform = detectPlatform(url);
-  useOnlineImportProgress(importing, setProgress);
 
   useEffect(() => {
     if (!importing) {
@@ -516,7 +471,7 @@ export function OnlineImportDialog() {
     setAuthPanelOpen(false);
 
     try {
-      const importResult = await importOnlineSong(trimmed, autoAnalyze);
+      const importResult = await importOnlineSong(trimmed, autoAnalyze, setProgress);
       setResult(importResult);
       void queryClient.invalidateQueries({ queryKey: SONGS });
       void queryClient.invalidateQueries({ queryKey: SONGS_META });

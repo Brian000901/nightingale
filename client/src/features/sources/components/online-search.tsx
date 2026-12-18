@@ -9,6 +9,8 @@ import { t } from '@/i18n';
 import { Button } from '@/shared/components/ui/button';
 import { Input } from '@/shared/components/ui/input';
 import { MENU, SONGS, SONGS_META, ANALYSIS_QUEUE } from '@/shared/query-keys';
+import type { OnlineImportProgress } from '@/types/OnlineImportProgress';
+import { OnlineDownloadProgress } from './online-download-progress';
 
 export type SearchSource = 'library' | 'youtube' | 'bilibili';
 export type SearchPlatform = Exclude<SearchSource, 'library'>;
@@ -61,6 +63,7 @@ export function OnlineSearchResults({ platform, query, url, queue }: {
 }) {
   const client = useQueryClient();
   const [accepted, setAccepted] = useState<string[]>([]);
+  const [importProgress, setImportProgress] = useState<OnlineImportProgress | null>(null);
   const results = useQuery({
     queryKey: ['online-search', platform, query],
     queryFn: () => invoke<Result[]>('search_online_videos', { platform, query }),
@@ -73,7 +76,10 @@ export function OnlineSearchResults({ platform, query, url, queue }: {
   const submit = useMutation({
     mutationFn: async ({ link, instrumental = false }: { link: string; instrumental?: boolean }) => {
       if (queue || instrumental) await invoke('submit_online_queue_request', { url: link, instrumental });
-      else await importOnlineSong(link, true);
+      else {
+        setImportProgress(null);
+        await importOnlineSong(link, true, setImportProgress);
+      }
       return { link, instrumental };
     },
     onSuccess: ({ link, instrumental }) => {
@@ -89,15 +95,20 @@ export function OnlineSearchResults({ platform, query, url, queue }: {
       }
     },
     onError: (error: Error) => toast.error(error.message),
+    onSettled: () => setImportProgress(null),
   });
+  const isImporting = submit.isLoading && !queue && !submit.variables?.instrumental;
   const action = t(queue ? 'onlineSearch.queue' : 'onlineSearch.import');
   if (url) {
     const link = normalizeVideoLink(url);
-    return <div className="flex gap-2">
+    return <div className="flex flex-col gap-2">
+      <div className="flex gap-2">
       <Button className="min-w-0 flex-1" disabled={submit.isLoading || accepted.includes(link)} onClick={() => submit.mutate({ link })}>
         <LinkIcon />{accepted.includes(link) ? t('onlineSearch.added') : submit.isLoading ? t('common.loading') : action}
       </Button>
       <Button variant="outline" disabled={submit.isLoading} title={t('onlineSearch.instrumentalHint')} onClick={() => submit.mutate({ link, instrumental: true })}>{t('onlineSearch.instrumental')}</Button>
+      </div>
+      {isImporting && <OnlineDownloadProgress progress={importProgress} />}
     </div>;
   }
   if (!query) return <p className="text-sm text-muted-foreground">{t('onlineSearch.enterQuery')}</p>;
@@ -117,6 +128,7 @@ export function OnlineSearchResults({ platform, query, url, queue }: {
           <div className="min-w-0 flex-1">
             <p className="line-clamp-2 text-sm font-medium">{item.title}</p>
             <p className="truncate text-xs text-muted-foreground">{[item.artist, duration].filter(Boolean).join(' · ')}</p>
+            {isImporting && submit.variables?.link === item.url && <OnlineDownloadProgress progress={importProgress} />}
           </div>
           <div className="flex shrink-0 flex-col gap-1 sm:flex-row">
             <Button size="sm" variant="outline" disabled={submit.isLoading || done} onClick={() => submit.mutate({ link: item.url })} aria-label={`${action}: ${item.title}`}>

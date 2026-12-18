@@ -964,6 +964,12 @@
   "onlineImport.platformBilibili": "Bilibili",
   "onlineImport.platformYoutube": "YouTube",
   "onlineImport.retry": "重试",
+  "onlineImport.progress.validating": "验证网址",
+  "onlineImport.progress.probing": "获取视频信息",
+  "onlineImport.progress.downloading": "下载当前媒体文件",
+  "onlineImport.progress.merging": "合并音视频",
+  "onlineImport.progress.finalizing": "验证媒体文件",
+  "onlineImport.progress.saving": "保存到曲库",
   "onlineImport.starting": "正在开始导入...",
   "onlineImport.successDescription": "已将“{{title}}”添加到你的曲库。",
   "onlineImport.successTitle": "导入完成",
@@ -1088,5 +1094,7 @@
   "analysis.stage.finalizing": "保存分析结果",
   "analysis.modelDownload.connecting": "正在连接下载模型…",
   "analysis.modelDownload.downloading": "正在下载 AI 模型…",
-  "analysis.modelDownload.verifying": "正在验证 AI 模型…"
+  "analysis.modelDownload.verifying": "正在验证 AI 模型…",
+  "analysis.modelDownload.minimize": "缩小分析状态",
+  "analysis.modelDownload.expand": "展开分析状态"
 }

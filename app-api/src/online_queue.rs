@@ -16,6 +16,7 @@ struct Request {
     hash: Option<String>,
     error_code: Option<String>,
     instrumental: bool,
+    download_progress: Option<app_core::OnlineImportProgress>,
 }
 
 const DOWNLOAD_SLOTS: u32 = 5;
@@ -56,7 +57,7 @@ pub(super) fn load(state: &CommandState, owner: Option<&str>) -> CmdResult {
             _ => None,
         });
         json!({
-        "id": r.id, "url": r.url, "title": r.title, "status": r.status, "canRemove": owned(r, owner), "errorCode": r.error_code, "instrumental": r.instrumental, "analysisProgress": percent,
+        "id": r.id, "url": r.url, "title": r.title, "status": r.status, "canRemove": owned(r, owner), "errorCode": r.error_code, "instrumental": r.instrumental, "analysisProgress": percent, "downloadProgress": r.download_progress,
         })
     }).collect::<Vec<_>>()))
 }
@@ -73,7 +74,7 @@ pub(super) fn submit(state: CommandState, payload: Value, owner: Option<&str>) -
         if requests.len() >= MAX_PENDING {
             return Err(ApiError::bad_request("Too many pending song requests"));
         }
-        requests.push(Request { id: id.clone(), owner: owner.clone(), url: parsed.canonical_url.clone(), title: None, status: "queued", hash: None, error_code: None, instrumental: args.instrumental });
+        requests.push(Request { id: id.clone(), owner: owner.clone(), url: parsed.canonical_url.clone(), title: None, status: "queued", hash: None, error_code: None, instrumental: args.instrumental, download_progress: None });
     }
     let queue = state.clone();
     let url = parsed.canonical_url;
@@ -83,6 +84,7 @@ pub(super) fn submit(state: CommandState, payload: Value, owner: Option<&str>) -
                 && let Some(request) = requests.iter_mut().find(|request| request.id == id)
             {
                 request.status = "failed";
+                request.download_progress = None;
                 request.error_code = Some(code);
             }
         }
@@ -93,8 +95,17 @@ fn update(state: &CommandState, id: &str, status: &'static str, title: Option<St
     let Ok(mut requests) = state.online_queue.requests.lock() else { return false; };
     let Some(request) = requests.iter_mut().find(|r| r.id == id) else { return false; };
     request.status = status;
+    if status != "downloading" {
+        request.download_progress = None;
+    }
     if title.is_some() { request.title = title; }
     true
+}
+fn update_download_progress(state: &CommandState, id: &str, progress: app_core::OnlineImportProgress) {
+    let Ok(mut requests) = state.online_queue.requests.lock() else { return; };
+    if let Some(request) = requests.iter_mut().find(|r| r.id == id && r.status == "downloading") {
+        request.download_progress = Some(progress);
+    }
 }
 async fn run(state: &CommandState, id: &str, url: &str, owner: Option<&str>, instrumental: bool) -> Result<(), String> {
     let failure = || "request_failed".to_string();
@@ -102,10 +113,14 @@ async fn run(state: &CommandState, id: &str, url: &str, owner: Option<&str>, ins
         let permit = state.online_queue.imports.clone().acquire_owned().await.map_err(|_| failure())?;
         if !update(state, id, "downloading", None) { return Ok(()); }
         let url = url.to_owned();
+        let progress_state = state.clone();
+        let progress_id = id.to_owned();
         let result = tokio::task::spawn_blocking(move || {
             // Return the permit with the result so cleanup cannot run before
             // the request's newly downloaded song hash has been registered.
-            let result = app_core::import_online_song_for_queue(&url, |_| {});
+            let result = app_core::import_online_song_for_queue(&url, |progress| {
+                update_download_progress(&progress_state, &progress_id, progress);
+            });
             (result, permit)
         }).await.map_err(|_| failure())?;
         let (result, _permit) = result;
@@ -115,6 +130,7 @@ async fn run(state: &CommandState, id: &str, url: &str, owner: Option<&str>, ins
         request.hash = Some(song.file_hash.clone());
         request.title = Some(song.title.clone());
         request.status = "waiting_analysis";
+        request.download_progress = None;
         EventEmitter(state.runtime.clone()).emit("online-queue-library-changed", &());
         song
     };

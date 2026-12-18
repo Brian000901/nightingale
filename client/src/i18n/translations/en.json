@@ -964,6 +964,12 @@
   "onlineImport.platformBilibili": "Bilibili",
   "onlineImport.platformYoutube": "YouTube",
   "onlineImport.retry": "Retry",
+  "onlineImport.progress.validating": "Validating URL",
+  "onlineImport.progress.probing": "Fetching video information",
+  "onlineImport.progress.downloading": "Downloading current media file",
+  "onlineImport.progress.merging": "Merging video and audio",
+  "onlineImport.progress.finalizing": "Verifying and hashing media",
+  "onlineImport.progress.saving": "Saving to library",
   "onlineImport.starting": "Starting import...",
   "onlineImport.successDescription": "\"{{title}}\" was added to your library.",
   "onlineImport.successTitle": "Import complete",
@@ -1088,5 +1094,7 @@
   "analysis.stage.finalizing": "Saving analysis results",
   "analysis.modelDownload.connecting": "Connecting to model download…",
   "analysis.modelDownload.downloading": "Downloading AI model…",
-  "analysis.modelDownload.verifying": "Verifying AI model…"
+  "analysis.modelDownload.verifying": "Verifying AI model…",
+  "analysis.modelDownload.minimize": "Minimize analysis status",
+  "analysis.modelDownload.expand": "Expand analysis status"
 }
