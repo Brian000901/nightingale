@@ -353,10 +353,19 @@ fn set_immersive(window: &WebviewWindow, fullscreen: bool) -> Result<(), String>
         tracing::warn!(%error, "failed to disable native window shadow");
     }
     #[cfg(target_os = "windows")]
+    let (native_handle, was_fullscreen) = {
+        // Both entry points (startup and the synchronous Tauri command) run
+        // on the UI thread. Arm before Tao's fullscreen frame calculation;
+        // disable before leaving so the normal maximized work area returns.
+        let handle = windows_fullscreen::handle(window)?;
+        let was_fullscreen = is_immersive(window)?;
+        windows_fullscreen::set_client_area_override(handle, fullscreen)?;
+        (handle, was_fullscreen)
+    };
+    #[cfg(target_os = "windows")]
     if !fullscreen {
         // Release our temporary layer before Tao restores the windowed bounds.
-        if let Err(error) = windows_fullscreen::handle(window)
-            .and_then(|handle| windows_fullscreen::reconcile(handle, false, false))
+        if let Err(error) = windows_fullscreen::reconcile(native_handle, false, false)
         {
             tracing::warn!(%error, "failed to release fullscreen layer");
         }
@@ -365,6 +374,14 @@ fn set_immersive(window: &WebviewWindow, fullscreen: bool) -> Result<(), String>
     let result = window.set_simple_fullscreen(fullscreen);
     #[cfg(not(target_os = "macos"))]
     let result = window.set_fullscreen(fullscreen);
+    #[cfg(target_os = "windows")]
+    if result.is_err() {
+        // A failed Tao transition must not leave a windowed frame overridden
+        // or a still-fullscreen frame unprotected.
+        if let Err(error) = windows_fullscreen::set_client_area_override(native_handle, was_fullscreen) {
+            tracing::warn!(%error, "failed to restore fullscreen client area state");
+        }
+    }
     result.map_err(|e| e.to_string())
 }
 
@@ -411,7 +428,13 @@ fn sync_window_viewport(
         );
 
         let hwnd = windows_fullscreen::handle(&window)?;
+        let live_window = window.clone();
         window.with_webview(move |webview| {
+            // A delayed sync from a previous F11 transition must not re-arm
+            // the fullscreen subclass after the user has already left it.
+            let Ok(fullscreen) = is_immersive(&live_window) else {
+                return;
+            };
             if let Err(error) = windows_fullscreen::reconcile(hwnd, fullscreen, true) {
                 tracing::warn!(%error, "failed to reconcile native fullscreen layer");
             }
