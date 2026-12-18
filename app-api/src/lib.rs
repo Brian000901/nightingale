@@ -1,5 +1,6 @@
 mod vendor;
 mod online_queue;
+mod remote_admin;
 
 use std::{
     io::{Read, Seek, SeekFrom},
@@ -374,7 +375,7 @@ pub fn notify_temporary_background_changed(state: &CommandState) {
 pub fn user_command_allowed(name: &str) -> bool {
     matches!(name, "load_playback_queue" | "add_playback_queue_entry" | "remove_playback_queue_entry" |
         "load_songs" | "load_interface_language" | "load_playback_status" | "load_playback_progress" |
-        "submit_online_queue_request" | "load_online_queue_requests" | "remove_online_queue_request")
+        "search_online_videos" | "submit_online_queue_request" | "load_online_queue_requests" | "remove_online_queue_request")
 }
 
 pub async fn dispatch_for_user(state: CommandState, name: &str, payload: Value, owner: &str) -> CmdResult {
@@ -395,6 +396,8 @@ async fn dispatch_inner(state: CommandState, name: &str, payload: Value, owner: 
         // ── Config ───────────────────────────────────────────────────────
         "load_config" => Ok(serde_json::to_value(AppConfig::load()).map_err(serde_err)?),
         "save_config" => save_config_cmd(events, payload),
+        "load_remote_admin_settings" => Ok(remote_admin::settings(&AppConfig::load())),
+        "patch_remote_admin_settings" => remote_admin::patch(events, payload),
         "analyzer_setup_refresh_needed" => Ok(Value::Bool(
             AppConfig::load().analyzer_setup_refresh_needed(),
         )),
@@ -414,6 +417,13 @@ async fn dispatch_inner(state: CommandState, name: &str, payload: Value, owner: 
         "select_remote_background" => select_remote_background_cmd(events, payload),
         "add_custom_background_url" => add_custom_background_url_cmd(payload),
         "remove_custom_background" => remove_custom_background_cmd(payload),
+        "remove_remote_background" => {
+            let args: CustomBackgroundIdArgs = deserialize(payload)?;
+            let config = app_core::remove_custom_background(&args.id).map_err(ApiError::bad_request)?;
+            events.emit("remote-admin-settings-changed", &());
+            events.emit("temporary-background-changed", &());
+            Ok(remote_backgrounds(&config))
+        }
         "resolve_custom_background_path" => resolve_custom_background_path_cmd(payload),
         "load_custom_background_shader" => load_custom_background_shader_cmd(payload),
 
@@ -506,6 +516,7 @@ async fn dispatch_inner(state: CommandState, name: &str, payload: Value, owner: 
         }
 
         // ── Playback queue ───────────────────────────────────────────────
+        "search_online_videos" => online_queue::search(state, payload).await,
         "submit_online_queue_request" => online_queue::submit(state, payload, owner),
         "load_online_queue_requests" => online_queue::load(&state, owner),
         "remove_online_queue_request" => online_queue::remove(&state, payload, owner),
@@ -1195,6 +1206,7 @@ fn save_config_cmd(events: EventEmitter, payload: Value) -> CmdResult {
             filters: Box::new(app_core::LibraryMenuFilters::default()),
         });
     }
+    events.emit("remote-admin-settings-changed", &());
     serde_json::to_value(config).map_err(serde_err)
 }
 
@@ -1354,7 +1366,8 @@ mod room_permission_tests {
         assert!(user_command_allowed("add_playback_queue_entry"));
         assert!(user_command_allowed("remove_playback_queue_entry"));
         assert!(user_command_allowed("load_playback_progress"));
-        for command in ["clear_playback_queue", "move_playback_queue_entry", "request_playback_control", "save_config", "select_remote_background", "load_config", "import_online_song", "online_auth_get_overview", "online_auth_set_browser", "online_auth_import_cookies_text", "online_auth_bilibili_qr_start", "ensure_tool", "set_tool_override_path"] {
+        assert!(user_command_allowed("search_online_videos"));
+        for command in ["clear_playback_queue", "move_playback_queue_entry", "request_playback_control", "load_remote_admin_settings", "patch_remote_admin_settings", "remove_remote_background", "enqueue", "cancel_analysis", "reanalyze_full", "save_lyrics", "trigger_scan", "create_profile", "delete_profile", "save_config", "select_remote_background", "load_config", "import_online_song", "online_auth_get_overview", "online_auth_set_browser", "online_auth_import_cookies_text", "online_auth_bilibili_qr_start", "ensure_tool", "set_tool_override_path"] {
             assert!(!user_command_allowed(command));
         }
     }
@@ -1504,3 +1517,4 @@ fn online_auth_bilibili_qr_cancel_cmd(payload: Value) -> CmdResult {
     let cancelled = app_core::online_auth::cancel_bilibili_qr_login(&args.session_id);
     Ok(json!({ "cancelled": cancelled }))
 }
+

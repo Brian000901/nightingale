@@ -1,10 +1,10 @@
-import { Grid2X2Icon, LinkIcon, ListIcon, ListMusicIcon, XIcon } from 'lucide-react';
+import { Grid2X2Icon, ListIcon, ListMusicIcon, SearchIcon, XIcon } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 
-import { useDialog } from '@/features/menu/hooks/use-dialog';
 import { useLibraryFilter } from '@/features/menu/hooks/use-library-filter';
 import { useSearch } from '@/features/menu/hooks/use-search';
 import { useMenuFocus } from '@/features/menu/providers/menu-focus-context';
+import { SearchSourcePicker, isVideoLink, type SearchSource } from '@/features/sources/components/online-search';
 import { t, tp } from '@/i18n';
 import { Button } from '@/shared/components/ui/button';
 import { Input } from '@/shared/components/ui/input';
@@ -32,6 +32,9 @@ type LibraryToolbarProps = {
   onOpenQueue: () => void;
   onViewChange: (view: SongListView) => void;
   isSavingView?: boolean;
+  searchSource: SearchSource;
+  onSearchSourceChange: (source: SearchSource) => void;
+  onSubmitOnlineSearch: (query: string) => void;
 };
 
 export const LibraryToolbar = ({
@@ -40,13 +43,16 @@ export const LibraryToolbar = ({
   onOpenQueue,
   onViewChange,
   isSavingView,
+  searchSource,
+  onSearchSourceChange,
+  onSubmitOnlineSearch,
 }: LibraryToolbarProps) => {
   const timerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
   const inputRef = useRef<HTMLInputElement>(null);
   const { search, setSearch } = useSearch();
+  const onlineMode = searchSource !== 'library' || isVideoLink(search);
   const { status, transcript_source, setLibraryFilter } = useLibraryFilter();
   const { focus } = useMenuFocus();
-  const { setMode } = useDialog();
   const isActionFocused = (index: number) =>
     focus.active &&
     focus.panel === 'songList' &&
@@ -65,7 +71,12 @@ export const LibraryToolbar = ({
 
   const handleChange = (value: string) => {
     clearTimeout(timerRef.current);
-    timerRef.current = setTimeout(() => setSearch(value), DEBOUNCE_MS);
+    onSubmitOnlineSearch('');
+    if (searchSource === 'library' && !isVideoLink(value)) {
+      timerRef.current = setTimeout(() => setSearch(value), DEBOUNCE_MS);
+    } else {
+      setSearch(value);
+    }
   };
 
   const handleClear = () => {
@@ -74,21 +85,31 @@ export const LibraryToolbar = ({
       inputRef.current.value = '';
     }
     setSearch('');
+    onSubmitOnlineSearch('');
     inputRef.current?.focus();
   };
 
   return (
-    <div className="grid w-full grid-cols-2 items-center gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] 2xl:grid-cols-[minmax(12rem,1fr)_auto_auto_auto_auto]">
+    <div className="grid w-full grid-cols-2 items-center gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] 2xl:grid-cols-[minmax(20rem,1fr)_auto_auto_auto]">
       <div className="col-span-2 flex min-w-0 items-center gap-2 sm:col-span-3 2xl:col-span-1">
         <SidebarTrigger variant="outline" size="icon" className="shrink-0 md:hidden" />
-        <div className="relative min-w-0 flex-1">
+        <SearchSourcePicker source={searchSource} onChange={(next) => {
+          clearTimeout(timerRef.current);
+          onSearchSourceChange(next);
+          setSearch(inputRef.current?.value ?? '');
+        }} />
+        <form className="relative min-w-0 flex-1" onSubmit={(event) => {
+          event.preventDefault();
+          if (searchSource !== 'library') onSubmitOnlineSearch(inputRef.current?.value.trim() ?? '');
+        }}>
           <Input
             ref={inputRef}
             defaultValue={search}
             onChange={({ target: { value } }) => handleChange(value)}
             className="peer pr-7"
-            placeholder={t('library.libraryToolbar.searchSongs')}
-            aria-label={t('library.libraryToolbar.searchSongs')}
+            placeholder={t('remote.onlineQueue.searchOrLink')}
+            aria-label={t('remote.onlineQueue.searchOrLink')}
+            maxLength={2048}
           />
           <Button
             type="button"
@@ -101,8 +122,10 @@ export const LibraryToolbar = ({
           >
             <XIcon />
           </Button>
-        </div>
+        </form>
+        {searchSource !== 'library' && <Button type="button" size="icon" onClick={() => onSubmitOnlineSearch(inputRef.current?.value.trim() ?? '')} aria-label={t('onlineSearch.submit')}><SearchIcon /></Button>}
       </div>
+      {!onlineMode && <>
       <SourceFilter focused={isActionFocused(4)} />
       <Select
         value={status ?? 'all'}
@@ -156,17 +179,8 @@ export const LibraryToolbar = ({
           </SelectGroup>
         </SelectContent>
       </Select>
+      </>}
       <div className="col-span-2 flex items-center justify-end gap-2 sm:col-span-1">
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={() => setMode('online-import')}
-          title={t('onlineImport.importUrl')}
-        >
-          <LinkIcon aria-hidden="true" />
-          <span className="hidden sm:inline">{t('onlineImport.importUrl')}</span>
-        </Button>
         <Button
           type="button"
           variant="outline"
@@ -184,7 +198,7 @@ export const LibraryToolbar = ({
             </span>
           ) : null}
         </Button>
-        <BulkActionsMenu />
+        {!onlineMode && <BulkActionsMenu />}
         <fieldset
           className="flex shrink-0 rounded-md border bg-input/20 p-0.5"
           aria-label={t('library.libraryToolbar.songListView')}
@@ -222,3 +236,4 @@ export const LibraryToolbar = ({
     </div>
   );
 };
+

@@ -30,7 +30,9 @@ const ADMIN_AGE: u64 = 8 * 60 * 60;
 
 pub(crate) const REMOTE_COMMANDS: &[&str] = &[
     "load_playback_queue",
+    "search_online_videos",
     "submit_online_queue_request",
+    "import_online_song",
     "load_online_queue_requests",
     "remove_online_queue_request",
     "load_remote_backgrounds",
@@ -52,6 +54,28 @@ pub(crate) const REMOTE_COMMANDS: &[&str] = &[
     "request_playback_command",
     "request_playback_control",
     "request_queue_playback",
+    "load_remote_admin_settings",
+    "patch_remote_admin_settings",
+    "remove_remote_background",
+    "load_analysis_queue",
+    "enqueue",
+    "cancel_analysis",
+    "reanalyze_full",
+    "reanalyze_transcript",
+    "reanalyze_force_transcribe",
+    "realign",
+    "refresh_metadata",
+    "delete_song_cache",
+    "load_lyrics",
+    "save_lyrics",
+    "provide_lrc",
+    "apply_timed_lyrics",
+    "align_lrc_lyrics",
+    "search_lrclib_lyrics",
+    "trigger_scan",
+    "create_profile",
+    "switch_profile",
+    "delete_profile",
 ];
 
 
@@ -328,3 +352,4 @@ mod tests {
         assert!(auth.valid(&a));
     }
 }
+

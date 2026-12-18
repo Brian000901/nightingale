@@ -1,0 +1,130 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { LinkIcon, PlusIcon, SearchIcon } from 'lucide-react';
+import { useState } from 'react';
+import { toast } from 'sonner';
+
+import { importOnlineSong } from '@/bridge/online-import';
+import { invoke } from '@/bridge/runtime';
+import { t } from '@/i18n';
+import { Button } from '@/shared/components/ui/button';
+import { Input } from '@/shared/components/ui/input';
+import { MENU, SONGS, SONGS_META, ANALYSIS_QUEUE } from '@/shared/query-keys';
+
+export type SearchSource = 'library' | 'youtube' | 'bilibili';
+export type SearchPlatform = Exclude<SearchSource, 'library'>;
+type Result = { url: string; title: string; artist: string; duration_secs: number | null };
+export const ONLINE_REQUESTS = ['online-queue-requests'];
+
+export const isVideoLink = (value: string) =>
+  /^(https?:\/\/|(?:www\.)?(?:youtube\.com|youtu\.be|bilibili\.com|b23\.tv)\/)/i.test(value.trim());
+export const normalizeVideoLink = (value: string) =>
+  /^https?:\/\//i.test(value.trim()) ? value.trim() : `https://${value.trim()}`;
+
+export function SearchSourcePicker({ source, onChange, library = true }: {
+  source: SearchSource;
+  onChange: (source: SearchSource) => void;
+  library?: boolean;
+}) {
+  return (
+    <select
+      className="h-9 min-w-0 rounded-md border border-input bg-background px-2 text-sm"
+      aria-label={t('onlineSearch.source')}
+      value={source}
+      onChange={(event) => {
+        const value = event.target.value;
+        if (value === 'library' || value === 'youtube' || value === 'bilibili') onChange(value);
+      }}
+    >
+      {library && <option value="library">{t('onlineSearch.library')}</option>}
+      <option value="youtube">YouTube</option>
+      <option value="bilibili">Bilibili</option>
+    </select>
+  );
+}
+
+export function OnlineSearchResults({ platform, query, url, queue }: {
+  platform: SearchPlatform;
+  query: string;
+  url?: string;
+  queue: boolean;
+}) {
+  const client = useQueryClient();
+  const [accepted, setAccepted] = useState<string[]>([]);
+  const results = useQuery({
+    queryKey: ['online-search', platform, query],
+    queryFn: () => invoke<Result[]>('search_online_videos', { platform, query }),
+    enabled: !url && query.length > 0,
+    retry: false,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+  const submit = useMutation({
+    mutationFn: async (link: string) => {
+      if (queue) await invoke('submit_online_queue_request', { url: link });
+      else await importOnlineSong(link, true);
+      return link;
+    },
+    onSuccess: (link) => {
+      if (!queue) setAccepted((previous) => [...previous, link]);
+      if (queue) {
+        void client.invalidateQueries({ queryKey: ONLINE_REQUESTS });
+        toast.success(t('remote.onlineQueue.accepted'));
+      } else {
+        for (const queryKey of [SONGS, SONGS_META, MENU, ANALYSIS_QUEUE]) {
+          void client.invalidateQueries({ queryKey });
+        }
+        toast.success(t('onlineSearch.imported'));
+      }
+    },
+    onError: (error: Error) => toast.error(error.message),
+  });
+  const action = t(queue ? 'onlineSearch.queue' : 'onlineSearch.import');
+  if (url) {
+    const link = normalizeVideoLink(url);
+    return <Button className="w-full" disabled={submit.isLoading || accepted.includes(link)} onClick={() => submit.mutate(link)}>
+      <LinkIcon />{accepted.includes(link) ? t('onlineSearch.added') : submit.isLoading ? t('common.loading') : action}
+    </Button>;
+  }
+  if (!query) return <p className="text-sm text-muted-foreground">{t('onlineSearch.enterQuery')}</p>;
+  if (results.isFetching && !results.data) return <p role="status" className="py-2 text-sm">{t('onlineSearch.searching')}</p>;
+  if (results.isError) return <div role="alert" className="grid gap-2">
+    <p className="text-sm text-destructive">{t('onlineSearch.failed')}</p>
+    <Button variant="outline" onClick={() => void results.refetch()}>{t('remote.background.retry')}</Button>
+  </div>;
+  const items = results.data ?? [];
+  if (!items.length) return <p className="text-sm text-muted-foreground">{t('remote.queue.noResults')}</p>;
+  return (
+    <ul className="min-h-0 space-y-1 overflow-y-auto">
+      {items.map((item) => {
+        const duration = item.duration_secs === null ? '' : `${Math.floor(item.duration_secs / 60)}:${String(Math.floor(item.duration_secs % 60)).padStart(2, '0')}`;
+        const done = accepted.includes(item.url);
+        return <li key={item.url} className="flex min-w-0 items-center gap-2 rounded-md border p-2">
+          <div className="min-w-0 flex-1">
+            <p className="line-clamp-2 text-sm font-medium">{item.title}</p>
+            <p className="truncate text-xs text-muted-foreground">{[item.artist, duration].filter(Boolean).join(' · ')}</p>
+          </div>
+          <Button size="sm" variant="outline" disabled={submit.isLoading || done} onClick={() => submit.mutate(item.url)} aria-label={`${action}: ${item.title}`}>
+            {!done && <PlusIcon />}{done ? t('onlineSearch.added') : submit.isLoading && submit.variables === item.url ? t('common.loading') : action}
+          </Button>
+        </li>;
+      })}
+    </ul>
+  );
+}
+
+/** When no local library has been configured yet, online search is still available. */
+export function EmptyLibraryOnlineSearch() {
+  const [source, setSource] = useState<SearchPlatform>('youtube');
+  const [term, setTerm] = useState('');
+  const [query, setQuery] = useState('');
+  const url = isVideoLink(term) ? term.trim() : undefined;
+  return <div className="mx-auto flex w-full max-w-xl flex-col gap-2 p-4">
+    <form className="flex min-w-0 gap-2" onSubmit={(event) => { event.preventDefault(); setQuery(term.trim()); }}>
+      <SearchSourcePicker library={false} source={source} onChange={(value) => { if (value !== 'library') { setSource(value); setQuery(''); } }} />
+      <Input className="min-w-0 flex-1" placeholder={t('remote.onlineQueue.searchOrLink')} aria-label={t('remote.onlineQueue.searchOrLink')} maxLength={2048} value={term} onChange={(event) => { setTerm(event.target.value); setQuery(''); }} />
+      <Button type="submit" size="icon" disabled={!term.trim() || Boolean(url)} aria-label={t('onlineSearch.submit')}><SearchIcon /></Button>
+    </form>
+    <OnlineSearchResults platform={source} query={query} url={url} queue={false} />
+  </div>;
+}

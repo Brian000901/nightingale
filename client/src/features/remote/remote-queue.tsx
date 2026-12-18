@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { LinkIcon, PlusIcon, SearchIcon, Trash2Icon, XIcon } from 'lucide-react';
+import { PlusIcon, SearchIcon, Trash2Icon, XIcon } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 
@@ -34,6 +34,7 @@ import { useRemotePlayback, useRemoteTransport } from '@/features/remote/hooks/u
 import { RemoteBackgrounds } from '@/features/remote/remote-backgrounds';
 import { RemotePlaybackSettings } from '@/features/remote/remote-playback-settings';
 import { RemoteTransportBar } from '@/features/remote/remote-transport-bar';
+import { OnlineSearchResults, SearchSourcePicker, isVideoLink, ONLINE_REQUESTS, type SearchSource } from '@/features/sources/components/online-search';
 import { t } from '@/i18n';
 import { Button } from '@/shared/components/ui/button';
 import { Input } from '@/shared/components/ui/input';
@@ -204,7 +205,6 @@ function PlaybackControl({ entryCount }: { entryCount: number }) {
 }
 
 type OnlineRequest = { id: string; url: string; title: string | null; status: 'queued' | 'downloading' | 'analyzing' | 'failed'; canRemove: boolean };
-const ONLINE_REQUESTS = ['online-queue-requests'];
 function OnlineRequests() {
   const client = useQueryClient();
   const { data: requests = [] } = useQuery({
@@ -235,20 +235,13 @@ function OnlineRequests() {
 }
 
 /** Search + add. Owns its term so typing never re-renders the queue. */
-function RemoteSearch() {
+function RemoteSearch({ admin }: { admin: boolean }) {
   const { mutate: add, isLoading: adding } = useAddPlaybackQueueEntry();
   const [term, setTerm] = useState('');
-  const queryClient = useQueryClient();
-  const isLink = /^(https?:\/\/|(?:www\.)?(?:youtube\.com|youtu\.be|bilibili\.com|b23\.tv)\/)/i.test(term.trim());
-  const link = useMutation({
-    mutationFn: (url: string) => invoke('submit_online_queue_request', { url }),
-    onSuccess: () => {
-      setTerm('');
-      void queryClient.invalidateQueries({ queryKey: ONLINE_REQUESTS });
-      toast.success(t('remote.onlineQueue.accepted'));
-    },
-    onError: (error: Error) => toast.error(error.message),
-  });
+  const [source, setSource] = useState<SearchSource>('library');
+  const [submitted, setSubmitted] = useState('');
+  const [importOnly, setImportOnly] = useState(false);
+  const isLink = isVideoLink(term);
   const [search, setSearch] = useState('');
   const [limit, setLimit] = useState(PAGE_SIZE);
   useEffect(() => {
@@ -258,7 +251,7 @@ function RemoteSearch() {
     }, 250);
     return () => clearTimeout(timer);
   }, [term]);
-  const enabled = !isLink && search.length >= MIN_SEARCH_LENGTH;
+  const enabled = source === 'library' && !isLink && search.length >= MIN_SEARCH_LENGTH;
 
   const { data: songs, isFetching, isPreviousData } = useQuery({
     queryKey: [...SONGS, 'remote-queue', search, limit],
@@ -282,33 +275,36 @@ function RemoteSearch() {
 
   return (
     <>
-      <div className="relative">
-        <SearchIcon className="pointer-events-none absolute left-2 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-        <Input
-          value={term}
-          onChange={(event) => setTerm(event.target.value)}
-          placeholder={t('remote.onlineQueue.searchOrLink')}
-          aria-label={t('remote.onlineQueue.searchOrLink')}
-          className="h-9 pr-10 pl-8 text-base"
-          type="text"
-          onKeyDown={(event) => { if (event.key === "Enter" && isLink && !link.isLoading) link.mutate(term.trim()); }}
-          autoComplete="off"
-        />
-        {term === '' ? null : (
-          <Button
-            variant="ghost"
-            size="icon-lg"
-            className="absolute top-1/2 right-0 -translate-y-1/2"
-            aria-label={t('remote.queue.clearSearch')}
-            title={t('remote.queue.clearSearch')}
-            onClick={() => setTerm('')}
-          >
-            <XIcon />
-          </Button>
-        )}
-      </div>
-
-      {isLink && <Button className="h-11 w-full" disabled={link.isLoading} onClick={() => link.mutate(term.trim())}><LinkIcon />{t('remote.onlineQueue.addLink')}</Button>}
+      <form className="flex min-w-0 items-center gap-2" onSubmit={(event) => {
+        event.preventDefault();
+        if (source !== 'library' && !isLink) setSubmitted(term.trim());
+      }}>
+        <SearchSourcePicker source={source} onChange={(next) => { setSource(next); setSubmitted(''); }} />
+        <div className="relative min-w-0 flex-1">
+          <SearchIcon className="pointer-events-none absolute left-2 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            value={term}
+            onChange={(event) => { setTerm(event.target.value); setSubmitted(''); }}
+            placeholder={t('remote.onlineQueue.searchOrLink')}
+            aria-label={t('remote.onlineQueue.searchOrLink')}
+            className="h-9 pr-10 pl-8 text-base"
+            type="text"
+            maxLength={2048}
+            autoComplete="off"
+          />
+          {term !== '' && <Button type="button" variant="ghost" size="icon" className="absolute top-1/2 right-0 -translate-y-1/2" aria-label={t('remote.queue.clearSearch')} onClick={() => { setTerm(''); setSubmitted(''); }}><XIcon /></Button>}
+        </div>
+        {source !== 'library' && !isLink && <Button type="submit" size="icon" disabled={!term.trim()} aria-label={t('onlineSearch.submit')}><SearchIcon /></Button>}
+      </form>
+      {(source !== 'library' || isLink) && <div className="space-y-2">
+        {admin && <div className="flex gap-2">
+          <Button size="sm" className="flex-1" aria-pressed={!importOnly} variant={!importOnly ? 'default' : 'outline'} onClick={() => setImportOnly(false)}>{t('onlineSearch.queue')}</Button>
+          <Button size="sm" className="flex-1" aria-pressed={importOnly} variant={importOnly ? 'default' : 'outline'} onClick={() => setImportOnly(true)}>{t('onlineSearch.import')}</Button>
+        </div>}
+        <div className="max-h-[min(45dvh,24rem)] overflow-y-auto">
+          <OnlineSearchResults key={admin && importOnly ? 'import' : 'queue'} platform={source === 'library' ? 'youtube' : source} query={submitted} url={isLink ? term.trim() : undefined} queue={!admin || !importOnly} />
+        </div>
+      </div>}
       {enabled && term.trim() === search ? (
         <div className="max-h-[min(45dvh,24rem)] overflow-y-auto">
           {results.length === 0 ? (
@@ -425,7 +421,7 @@ export function RoomQueue({ admin = false, ownerId, adminHeader }: {
         {!admin && status?.active && <p className="text-sm text-muted-foreground">{status.paused ? t('remote.room.paused') : t('remote.room.playing')}{progress?.active ? ` · ${clock(progress.positionMs)} / ${clock(progress.durationMs)}` : ''}</p>}
       </div>
       <div className={`min-h-0 min-w-0 flex-1 space-y-3 overflow-y-auto px-2 py-3 sm:px-4 ${canControl ? 'lg:border-r' : 'lg:col-span-2'}`}>
-        <RemoteSearch />
+        <RemoteSearch admin={admin} />
         {canControl ? <RemoteBackgrounds /> : null}
         <OnlineRequests />
         <QueueList
@@ -447,3 +443,4 @@ export function RoomQueue({ admin = false, ownerId, adminHeader }: {
     </div>
   );
 }
+

@@ -17,10 +17,11 @@ struct Request {
 pub(super) struct OnlineQueue {
     requests: Mutex<Vec<Request>>,
     imports: Semaphore,
+    searches: std::sync::Arc<Semaphore>,
 }
 impl Default for OnlineQueue {
     fn default() -> Self {
-        Self { requests: Mutex::new(Vec::new()), imports: Semaphore::new(1) }
+        Self { requests: Mutex::new(Vec::new()), imports: Semaphore::new(1), searches: std::sync::Arc::new(Semaphore::new(2)) }
     }
 }
 fn owned(request: &Request, owner: Option<&str>) -> bool {
@@ -110,4 +111,25 @@ pub(super) fn remove(state: &CommandState, payload: Value, owner: Option<&str>) 
 pub(super) fn clear(state: &CommandState) -> Result<(), CommandError> {
     state.online_queue.requests.lock().map_err(|_| ApiError::internal("online queue unavailable"))?.clear();
     Ok(())
+}
+
+
+
+pub(super) async fn search(state: CommandState, payload: Value) -> CmdResult {
+    #[derive(Deserialize)]
+    struct Args {
+        platform: app_core::online_import::OnlineVideoPlatform,
+        query: String,
+    }
+    let args: Args = deserialize(payload)?;
+    // Bound simultaneous expensive extractor processes across all clients.
+    let permit = state.online_queue.searches.clone().try_acquire_owned()
+        .map_err(|_| CommandError { status: 429, message: "Search busy; try again shortly".into() })?;
+    let results = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        app_core::online_import::search_online_videos(args.platform, &args.query)
+    })
+        .await.map_err(super::blocking_task_err)?
+        .map_err(super::map_online_import_error)?;
+    serde_json::to_value(results).map_err(serde_err)
 }
