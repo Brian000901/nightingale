@@ -55,20 +55,44 @@ jobs:
             throw "LLVM libclang.dll was not found"
           }
           "LIBCLANG_PATH=$llvm" >> $env:GITHUB_ENV
-      # asio-sys downloads the vendor SDK automatically when CPAL_ASIO_DIR is
-      # unset. Repositories can optionally pin their own SDK URL and checksum.
-      - name: Use pinned ASIO SDK (optional)
-        if: ${{ vars.ASIO_SDK_URL != '' && vars.ASIO_SDK_SHA256 != '' }}
+      # asio-sys's automatic extraction fails on some Windows runner images.
+      # Extract explicitly with Windows tar and discover the SDK root.
+      - name: Download and unpack ASIO SDK
         shell: pwsh
         env:
           ASIO_SDK_URL: ${{ vars.ASIO_SDK_URL }}
           ASIO_SDK_SHA256: ${{ vars.ASIO_SDK_SHA256 }}
         run: |
-          Invoke-WebRequest $env:ASIO_SDK_URL -OutFile asio.zip
-          $actual = (Get-FileHash asio.zip -Algorithm SHA256).Hash.ToLower()
-          if ($actual -ne $env:ASIO_SDK_SHA256.ToLower()) { throw "ASIO SDK checksum mismatch" }
-          Expand-Archive asio.zip -DestinationPath "$env:RUNNER_TEMP/asio-sdk"
-          "CPAL_ASIO_DIR=$env:RUNNER_TEMP/asio-sdk/ASIOSDK" >> $env:GITHUB_ENV
+          $ErrorActionPreference = 'Stop'
+          $url = 'https://www.steinberg.net/asiosdk'
+          if ($env:ASIO_SDK_URL -or $env:ASIO_SDK_SHA256) {
+            if (!$env:ASIO_SDK_URL -or !$env:ASIO_SDK_SHA256) {
+              throw "Set both ASIO_SDK_URL and ASIO_SDK_SHA256, or neither."
+            }
+            $url = $env:ASIO_SDK_URL
+          }
+          $zip = Join-Path $env:RUNNER_TEMP 'asio-sdk.zip'
+          $dest = Join-Path $env:RUNNER_TEMP 'asio-sdk-unpacked'
+          New-Item -ItemType Directory -Path $dest -Force | Out-Null
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          $actual = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Host "ASIO SDK SHA256: $actual"
+          if ($env:ASIO_SDK_SHA256 -and $actual -ne $env:ASIO_SDK_SHA256.ToLowerInvariant()) {
+            throw "ASIO SDK checksum mismatch."
+          }
+          & tar.exe -xf $zip -C $dest
+          if ($LASTEXITCODE -ne 0) { throw "ASIO SDK extraction failed." }
+          $roots = @(Get-ChildItem -Path $dest -Recurse -File -Filter 'asio.h' |
+            Where-Object { $_.Directory.Name -eq 'common' } |
+            ForEach-Object { $_.Directory.Parent.FullName } |
+            Where-Object {
+              (Test-Path (Join-Path $_ 'host/asiodrivers.h')) -and
+              (Test-Path (Join-Path $_ 'host/pc')) -and
+              (Test-Path (Join-Path $_ 'common/asiosys.h'))
+            } | Select-Object -Unique)
+          if ($roots.Count -ne 1) { throw "Could not identify a unique complete ASIO SDK root." }
+          Write-Host "Using ASIO SDK: $($roots[0])"
+          "CPAL_ASIO_DIR=$($roots[0])" >> $env:GITHUB_ENV
       - name: Install frontend dependencies
         run: pnpm --dir client install --frozen-lockfile
       - name: Build unsigned desktop installers
