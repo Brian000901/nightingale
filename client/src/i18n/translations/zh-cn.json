@@ -998,5 +998,20 @@
   "tools.toastUpToDate": "所有托管工具均已是最新版本。",
   "tools.updateAvailable": "可更新至 {{version}}",
   "tools.updateNow": "立即更新",
-  "languages.traditionalChinese": "繁体中文"
+  "languages.traditionalChinese": "繁体中文",
+  "remote.room.title": "管理员",
+  "remote.room.heading": "Nightingale 管理面板",
+  "remote.room.password": "管理员密码",
+  "remote.room.signIn": "登录",
+  "remote.room.signOut": "退出登录",
+  "remote.room.guestQr": "访客二维码",
+  "remote.room.hostLibrary": "打开主机曲库和设置",
+  "remote.room.tooManyAttempts": "尝试次数过多，请一分钟后重试。",
+  "remote.room.notConfigured": "主机尚未配置管理员密码。",
+  "remote.room.incorrectPassword": "密码错误。",
+  "remote.room.loginFailed": "登录失败。",
+  "remote.room.logoutFailed": "退出登录失败。",
+  "remote.room.joinQr": "扫描房间二维码加入。",
+  "remote.room.playing": "正在播放",
+  "remote.room.paused": "已暂停"
 }

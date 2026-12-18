@@ -998,5 +998,20 @@
   "tools.toastUpToDate": "Tous les outils gérés sont à jour.",
   "tools.updateAvailable": "Mise à jour {{version}}",
   "tools.updateNow": "Mettre à jour",
-  "languages.traditionalChinese": "Chinois traditionnel"
+  "languages.traditionalChinese": "Chinois traditionnel",
+  "remote.room.title": "Administration",
+  "remote.room.heading": "Administration Nightingale",
+  "remote.room.password": "Mot de passe administrateur",
+  "remote.room.signIn": "Connexion",
+  "remote.room.signOut": "Déconnexion",
+  "remote.room.guestQr": "Code QR invité",
+  "remote.room.hostLibrary": "Ouvrir la bibliothèque et les paramètres",
+  "remote.room.tooManyAttempts": "Trop de tentatives. Réessayez dans une minute.",
+  "remote.room.notConfigured": "Le mot de passe administrateur n’est pas configuré sur l’hôte.",
+  "remote.room.incorrectPassword": "Mot de passe incorrect.",
+  "remote.room.loginFailed": "Échec de la connexion.",
+  "remote.room.logoutFailed": "Échec de la déconnexion.",
+  "remote.room.joinQr": "Scannez le code QR de la salle pour rejoindre.",
+  "remote.room.playing": "Lecture en cours",
+  "remote.room.paused": "En pause"
 }

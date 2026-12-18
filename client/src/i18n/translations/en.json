@@ -998,5 +998,20 @@
   "tools.toastUpToDate": "All managed tools are up to date.",
   "tools.updateAvailable": "Update {{version}}",
   "tools.updateNow": "Update now",
-  "languages.traditionalChinese": "Traditional Chinese"
+  "languages.traditionalChinese": "Traditional Chinese",
+  "remote.room.title": "Admin",
+  "remote.room.heading": "Nightingale Admin",
+  "remote.room.password": "Admin password",
+  "remote.room.signIn": "Sign in",
+  "remote.room.signOut": "Sign out",
+  "remote.room.guestQr": "Guest QR code",
+  "remote.room.hostLibrary": "Open host library and settings",
+  "remote.room.tooManyAttempts": "Too many attempts. Try again in a minute.",
+  "remote.room.notConfigured": "Admin password is not configured on the host.",
+  "remote.room.incorrectPassword": "Incorrect password.",
+  "remote.room.loginFailed": "Login failed.",
+  "remote.room.logoutFailed": "Logout failed.",
+  "remote.room.joinQr": "Scan the room QR code to join.",
+  "remote.room.playing": "Playing",
+  "remote.room.paused": "Paused"
 }
