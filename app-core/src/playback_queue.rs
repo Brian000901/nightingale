@@ -13,6 +13,8 @@ pub struct PlaybackQueueEntry {
     pub song: Song,
     pub tempo: f64,
     pub key_offset: i32,
+    #[serde(default)]
+    pub requested_by: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -36,6 +38,7 @@ impl PlaybackQueue {
         tempo: f64,
         key_offset: i32,
         add_to_front: bool,
+        requested_by: Option<&str>,
     ) -> Result<Vec<PlaybackQueueEntry>, String> {
         let song = SongsStore::load_by_hash(file_hash, source_id)
             .ok_or_else(|| "song not found".to_string())?;
@@ -50,11 +53,12 @@ impl PlaybackQueue {
 
         let entry = PlaybackQueueEntry {
             id,
+            tempo: if requested_by.is_some() { song.tempo } else { tempo },
+            key_offset: if requested_by.is_some() { song.key_offset } else { key_offset },
             song,
-            tempo,
-            key_offset,
+            requested_by: requested_by.map(str::to_owned),
         };
-        if add_to_front {
+        if add_to_front && requested_by.is_none() {
             entries.push_front(entry);
         } else {
             entries.push_back(entry);
@@ -98,6 +102,15 @@ impl PlaybackQueue {
 
         entries.retain(|entry| entry.id != id);
 
+        Ok(entries.iter().cloned().collect())
+    }
+
+    /// Ownership check and mutation are atomic under the queue lock.
+    pub fn remove_owned(&self, id: &str, owner: &str) -> Result<Vec<PlaybackQueueEntry>, String> {
+        let mut entries = self.entries.lock().map_err(|_| "playback queue lock poisoned".to_string())?;
+        let position = entries.iter().position(|entry| entry.id == id && entry.requested_by.as_deref() == Some(owner))
+            .ok_or_else(|| "You can only remove your own queued songs".to_string())?;
+        entries.remove(position);
         Ok(entries.iter().cloned().collect())
     }
 

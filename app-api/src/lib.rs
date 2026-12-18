@@ -334,7 +334,23 @@ impl EventEmitter {
     }
 }
 
+pub fn user_command_allowed(name: &str) -> bool {
+    matches!(name, "load_playback_queue" | "add_playback_queue_entry" | "remove_playback_queue_entry" |
+        "load_songs" | "load_interface_language" | "load_playback_status" | "load_playback_progress")
+}
+
+pub async fn dispatch_for_user(state: CommandState, name: &str, payload: Value, owner: &str) -> CmdResult {
+    if !user_command_allowed(name) {
+        return Err(CommandError { status: 403, message: "Admin authentication required".to_string() });
+    }
+    dispatch_inner(state, name, payload, Some(owner)).await
+}
+
 pub async fn dispatch(state: CommandState, name: &str, payload: Value) -> CmdResult {
+    dispatch_inner(state, name, payload, None).await
+}
+
+async fn dispatch_inner(state: CommandState, name: &str, payload: Value, owner: Option<&str>) -> CmdResult {
     let events = EventEmitter(state.runtime.clone());
 
     match name {
@@ -432,6 +448,7 @@ pub async fn dispatch(state: CommandState, name: &str, payload: Value) -> CmdRes
                     args.tempo,
                     args.key_offset,
                     args.add_to_front,
+                    owner,
                 )
                 .map_err(ApiError::bad_request)?;
             events.emit("playback-queue-changed", &entries);
@@ -458,10 +475,12 @@ pub async fn dispatch(state: CommandState, name: &str, payload: Value) -> CmdRes
                 id: String,
             }
             let args: Args = deserialize(payload)?;
-            let entries = state
-                .playback_queue
-                .remove(&args.id)
-                .map_err(ApiError::internal)?;
+            let entries = if let Some(owner) = owner {
+                state.playback_queue.remove_owned(&args.id, owner)
+                    .map_err(|message| CommandError { status: 403, message })?
+            } else {
+                state.playback_queue.remove(&args.id).map_err(ApiError::internal)?
+            };
             events.emit("playback-queue-changed", &entries);
             Ok(serde_json::to_value(entries).map_err(serde_err)?)
         }
@@ -1127,4 +1146,19 @@ fn fetch_pixabay_videos_cmd(events: EventEmitter, payload: Value) -> CmdResult {
     });
 
     Ok(json!(cached))
+}
+
+#[cfg(test)]
+mod room_permission_tests {
+    use super::user_command_allowed;
+
+    #[test]
+    fn users_have_only_queue_and_read_commands() {
+        assert!(user_command_allowed("add_playback_queue_entry"));
+        assert!(user_command_allowed("remove_playback_queue_entry"));
+        assert!(user_command_allowed("load_playback_progress"));
+        for command in ["clear_playback_queue", "move_playback_queue_entry", "request_playback_control", "save_config", "select_remote_background", "load_config"] {
+            assert!(!user_command_allowed(command));
+        }
+    }
 }

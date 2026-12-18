@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 
 import {
+  loadPlaybackProgress,
   requestPlaybackControl,
   type PlaybackControl,
   type PlaybackProgress,
@@ -321,44 +322,62 @@ function RemoteSearch() {
  * The phone surface. Deliberately narrow: queue, search, and a play/pause
  * request. Nothing here plays audio on the phone itself.
  */
-export const RemoteQueuePage = () => {
-  const { data: role } = useQuery({
-    queryKey: ['room-role'],
+export function useRoomSession(user: boolean) {
+  return useQuery({
+    queryKey: ['room-session', user],
     queryFn: async () => {
-      const response = await fetch('/api/room-role');
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-      }
-      const result: unknown = await response.json();
-      return result === 'operator' ? 'operator' : 'guest';
+      const response = await fetch('/api/room-session', {
+        headers: user ? { 'x-nightingale-surface': 'user' } : {},
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return (await response.json()) as { role: 'admin' | 'user' | null; ownerId?: string; fullHost?: boolean };
     },
     retry: false,
+    refetchInterval: 15000,
   });
-  const canControl = role === 'operator';
+}
+
+export const RemoteQueuePage = () => {
+  const { data, isLoading } = useRoomSession(true);
+  if (data?.role !== 'user' || !data.ownerId) {
+    return <div className="mx-auto max-w-xl p-6 text-center">{isLoading ? t('common.loading') : 'Scan the room QR code to join.'}</div>;
+  }
+  return <RoomQueue ownerId={data.ownerId} />;
+};
+
+export function RoomQueue({ admin = false, ownerId, adminHeader }: {
+  admin?: boolean;
+  ownerId?: string;
+  adminHeader?: React.ReactNode;
+}) {
+  const canControl = admin;
   const { data: entries = [] } = usePlaybackQueueQuery(true);
   const { mutate: move, isLoading: reordering } = useMovePlaybackQueueEntry();
   const { mutate: remove, isLoading: removing } = useRemovePlaybackQueueEntry();
+  const { data: status } = useQuery({
+    queryKey: PLAYBACK_STATUS, queryFn: loadPlaybackStatus, refetchInterval: 5000, enabled: !admin,
+  });
 
-  // The token only has to be in the URL once; the server turns it into a
-  // cookie so it does not linger in the address bar or the browser history.
-  useEffect(() => {
-    const url = new URL(window.location.href);
-    if (url.searchParams.has('t')) {
-      url.searchParams.delete('t');
-      window.history.replaceState(null, '', url);
-    }
-  }, []);
+  const { data: progress } = useQuery({
+    queryKey: ['user-playback-progress'], queryFn: loadPlaybackProgress, refetchInterval: 2000, enabled: !admin,
+  });
+  const clock = (ms: number) => {
+    const seconds = Math.max(0, Math.floor(ms / 1000));
+    return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+  };
 
   return (
     <div className="mx-auto flex h-dvh max-w-xl flex-col overflow-x-hidden">
       <div className="flex flex-col gap-2 border-b px-4 py-3">
         <header className="flex items-center justify-between gap-3">
-          <h1 className="text-lg font-semibold">{t('remote.queue.title')}</h1>
+          <h1 className="text-lg font-semibold">{admin ? 'Admin' : t('remote.queue.title')}</h1>
           <span className="text-xs text-muted-foreground">
             {t('remote.queue.count', { value1: entries.length })}
           </span>
         </header>
 
+        {adminHeader}
+        {!admin && status?.active && <p className="text-sm text-muted-foreground">{status.paused ? 'Paused' : 'Playing'}{progress?.active ? ` · ${clock(progress.positionMs)} / ${clock(progress.durationMs)}` : ''}</p>}
         <RemoteSearch />
         {canControl ? <RemoteBackgrounds /> : null}
       </div>
@@ -366,11 +385,12 @@ export const RemoteQueuePage = () => {
       <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
         <QueueList
           entries={entries}
-          disabled={!canControl || reordering || removing}
+          disabled={reordering || removing}
           onMove={move}
           onRemove={remove}
           dragFromRow={canControl}
           readOnly={!canControl}
+          canRemove={(entry) => canControl || (ownerId !== undefined && entry.requestedBy === ownerId)}
         />
       </div>
 
@@ -381,4 +401,4 @@ export const RemoteQueuePage = () => {
       ) : null}
     </div>
   );
-};
+}

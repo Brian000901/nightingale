@@ -8,6 +8,7 @@ const playbackQueueEntrySchema = z.object({
   song: songSchema,
   tempo: z.number(),
   keyOffset: z.number(),
+  requestedBy: z.string().nullable().optional(),
 });
 const playbackQueueSchema = z.array(playbackQueueEntrySchema);
 

@@ -1,50 +1,67 @@
-# KTV fork: first iteration
+# KTV fork: Admin and User
 
-This change focuses on the existing phone remote page, not a replacement player.
+Both Tauri's LAN server (port 64449) and the self-hosted web server use the
+same session and permission checks. Native desktop IPC remains the trusted
+host and does not require a web login.
 
-## Protected self-hosted room
+## Admin setup
 
-Set the server process environment variable `NIGHTINGALE_OPERATOR_PASSWORD` to
-a strong private password. For Docker, pass the variable into the server
-container rather than committing it to Compose or Git. The password is optional
-for compatibility with existing deployments; without it the original
-self-hosted API is still unrestricted. An explicitly empty password fails closed.
+Set `NIGHTINGALE_ADMIN_PASSWORD` in the host process environment before
+starting it. The previous `NIGHTINGALE_OPERATOR_PASSWORD` is accepted as a
+fallback. If neither is set, the server generates a random password and saves
+it in `admin-password.txt` inside the default Nightingale data directory.
+Read it locally on the host; it is not sent to guest browsers. An empty
+configured password or failed password-file creation disables admin login
+rather than allowing anonymous control. Restart after changing the password.
 
-Use a trusted HTTPS reverse proxy (including WebSockets) and do not expose the
-backend directly. HTTP Basic credentials and guest pairing tokens must not be
-sent over an untrusted plaintext network. Set `NIGHTINGALE_REMOTE_URL` to the
-HTTPS origin so the QR points to it.
+Open `http://HOST:64449/admin` for Tauri or
+`http://HOST:8080/admin` for a default self-hosted deployment. Enter the
+password. Admin sessions last eight hours. The self-hosted admin can also open
+the full host library/settings at `/`. Keep the host playback window open.
 
-* Host/DJ: open the server root, sign in with username `operator` and the
-  configured password. The authenticated browser can then open the phone page
-  at `/q` on the same origin.
-* Guest: scan the existing QR code in a browser that has not signed in as
-  operator. Guests can search and append analyzed songs only; they cannot
-  reorder, clear, skip, change settings, upload backgrounds, or submit
-  WebSocket control frames.
-* This is a two-tier shared-password mode, not individual accounts or a full
-  RBAC system. Native desktop LAN mode retains its existing pairing policy.
+## User pairing
+
+Scan the existing shared QR code or open its full link once. It creates an
+individual browser session (not an account), redirects to `/q`, and removes
+the pairing token from the URL. Refreshing or reconnecting in the same browser
+preserves ownership while the session is valid. Different browser profiles
+get different owners. Users can search, append analyzed songs, delete their
+own queue entries and read playback status/progress. They cannot reorder,
+skip, clear, move songs, change settings, upload backgrounds or send control
+WebSocket messages. The user page never offers admin login. Admin and user
+cookies are separate; the user page explicitly chooses the user session.
+
+User sessions last seven days or until the server restarts. Queue state is
+still in memory. Clearing cookies loses the anonymous identity. Use the same
+QR to join again.
 
 ## Backgrounds
 
-On the operator phone page, click Background, then Upload & apply. Pick a JPEG,
-PNG, WebP, MP4 or WebM. The upload uses existing size/signature validation, and
-the server selects the imported asset without restarting the current song.
-Existing background choices are listed in the same dialog. No configuration
-secrets are returned by the phone background API.
+The admin panel's Background button allows direct image/video upload and
+selection of existing backgrounds via the existing remote background API.
 
-## Manual verification
+## Deployment
 
-1. Build frontend and Rust server using the upstream instructions.
-2. In protected self-hosted mode, sign in on the host, pair two guest phones
-   and one operator phone; check guest requests to privileged endpoints fail.
-3. Add songs simultaneously on both guests; each item must appear once and
-   maintain append-only ordering. Check after refreshing and disconnecting Wi-Fi.
-4. Start playback on the host, upload a photo on the operator phone, select a
-   previous background, then upload a muted video. Audio and lyrics should
-   continue uninterrupted. Repeat while idle and start the next song.
-5. Try invalid extensions, corrupted files and oversized uploads; ensure the
-   original background remains and an error is visible.
+Use a trusted HTTPS reverse proxy for access outside a trusted LAN, forward
+WebSockets, Host and X-Forwarded-Proto, and set NIGHTINGALE_REMOTE_URL to
+the HTTPS origin. Do not expose the plaintext backend publicly. The admin
+password is shared; this is intentionally not an account-management system.
+The server rate-limits failed admin logins.
 
-YouTube/Bilibili ingest, pending AI jobs, per-user accounts, queue persistence,
-and full-scale multi-client testing remain follow-up work.
+## Verification checklist (both server modes)
+
+1. Build the frontend and Rust targets.
+2. Open admin and two separate browser profiles; pair both users via the same QR.
+3. Add from both users simultaneously; verify the queue converges, with no
+   duplicate entries. Refresh and reconnect Wi-Fi; verify ownership remains.
+4. Try removing another user's queue entry via the API (403); try moving,
+   clearing, requesting playback control, uploading, reading config, and
+   injecting WebSocket control frames as User (must not change host state).
+5. Verify Admin can remove any item, reorder, play/pause, upload and select a
+   photo/video. Confirm playback continues during background changes.
+6. Log out admin while another admin tab's WebSocket is open; verify revoked
+   sessions cannot issue commands. Test expiry and restart.
+7. Test invalid upload extensions, corruption and oversized files.
+
+YouTube/Bilibili ingest, AI job integration, durable queue persistence and
+actual multi-device load testing remain follow-up work.

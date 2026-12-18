@@ -15,14 +15,14 @@ use crate::state::AppState;
 
 pub(crate) async fn handle_upgrade(
     State(state): State<AppState>,
-    role: Option<Extension<crate::remote::RoomRole>>,
+    Extension(principal): Extension<crate::remote::Principal>,
     upgrade: WebSocketUpgrade,
 ) -> impl IntoResponse {
-    let guest = role.is_some_and(|Extension(role)| role == crate::remote::RoomRole::Guest);
-    upgrade.on_upgrade(move |socket| run(state, socket, guest))
+    upgrade.on_upgrade(move |socket| run(state, socket, principal))
 }
 
-async fn run(state: AppState, socket: WebSocket, guest: bool) {
+async fn run(state: AppState, socket: WebSocket, principal: crate::remote::Principal) {
+    let guest = principal.role == crate::remote::RoomRole::Guest;
     let client_id = next_client_id();
     tracing::debug!(%client_id, "ws connected");
 
@@ -43,10 +43,13 @@ async fn run(state: AppState, socket: WebSocket, guest: bool) {
 
     let outbound = {
         let mut sender = sender;
+        let auth = state.auth.clone();
+        let principal = principal.clone();
         async move {
             loop {
                 match events.recv().await {
                     Ok(envelope) => {
+                        if !auth.valid(&principal) { break; }
                         if guest && !matches!(envelope.r#type.as_str(), "playback-queue-changed" | "playback-status-changed" | "playback-progress-changed") {
                             continue;
                         }
@@ -73,6 +76,7 @@ async fn run(state: AppState, socket: WebSocket, guest: bool) {
         async move {
             while let Some(msg) = receiver.next().await {
                 let Ok(msg) = msg else { break };
+                if !state.auth.valid(&principal) { break; }
                 if let Message::Text(text) = msg {
                     if !guest {
                         handle_client_message(&state, client_id, &text).await;

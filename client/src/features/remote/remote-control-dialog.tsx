@@ -132,6 +132,16 @@ export function RemoteQr({ size = 'dialog' }: { size?: RemoteQrSize }) {
   return <RemoteLink info={data} error={error} loading={isLoading} size={size} />;
 }
 
+function AdminPanelAddress() {
+  const { data } = useQuery({ queryKey: REMOTE_INFO, queryFn: loadRemoteInfo, retry: false });
+  if (!data?.url) return null;
+  const address = new URL('/admin', data.url).href;
+  return <div className="text-center text-xs text-muted-foreground">
+    Admin panel: <span className="break-all font-mono select-all">{address}</span>
+    <CopyLinkButton url={address} />
+  </div>;
+}
+
 type RemoteControlDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -148,6 +158,7 @@ export function RemoteControlDialog({ open, onOpenChange }: RemoteControlDialogP
         </DialogHeader>
 
         <RemoteQr />
+        <AdminPanelAddress />
       </DialogContent>
     </Dialog>
   );

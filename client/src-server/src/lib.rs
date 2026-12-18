@@ -16,7 +16,7 @@ use axum::{
     extract::DefaultBodyLimit,
     middleware,
     routing::{any, get, post},
-    Extension, Json, Router,
+    Json, Router,
 };
 
 /// Full self-hosted surface: every command, media, and the embedded frontend.
@@ -30,7 +30,9 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/api/bootstrap", get(bootstrap::handle))
         .route("/api/remote", get(handle_remote_info))
-        .route("/api/room-role", get(handle_room_role))
+        .route("/api/room-session", get(remote::full_session))
+        .route("/api/admin/login", post(remote::login))
+        .route("/api/admin/logout", post(remote::logout))
         .route("/api/cmd/:name", post(commands::handle_cmd))
         .route(
             "/api/backgrounds/upload",
@@ -39,16 +41,9 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/remote-backgrounds/upload",
             post(backgrounds::handle_remote_upload)
-                .layer(DefaultBodyLimit::max(body_limit))
-                .layer(middleware::from_fn_with_state(state.clone(), remote::require_token)),
+                .layer(DefaultBodyLimit::max(body_limit)),
         )
-        .route(
-            "/q",
-            get(static_files::handle).layer(middleware::from_fn_with_state(
-                state.clone(),
-                remote::require_token,
-            )),
-        )
+        .route("/q", get(static_files::handle))
         .route("/api/asset", get(media::handle_asset))
         .route("/media/:hash/:kind", get(media::handle_hashed))
         .route("/ws", any(ws::handle_upgrade))
@@ -58,12 +53,15 @@ pub fn router(state: AppState) -> Router {
 }
 
 /// LAN phone surface: the queue page plus the handful of commands it needs.
-/// Every request must carry the pairing token as a cookie, header, or `?t=`.
+/// The shared middleware requires an admin or separately paired user session.
 pub fn remote_router(state: AppState) -> Router {
     Router::new()
-        .route("/", get(|| async { axum::response::Redirect::to("/q") }))
+        .route("/", get(|| async { axum::response::Redirect::to("/admin") }))
+        .route("/api/remote", get(handle_remote_info))
         .route("/api/cmd/:name", post(commands::handle_remote_cmd))
-        .route("/api/room-role", get(handle_room_role))
+        .route("/api/room-session", get(remote::session))
+        .route("/api/admin/login", post(remote::login))
+        .route("/api/admin/logout", post(remote::logout))
         .route(
             "/api/remote-backgrounds/upload",
             post(backgrounds::handle_remote_upload).layer(DefaultBodyLimit::max(
@@ -75,7 +73,7 @@ pub fn remote_router(state: AppState) -> Router {
         .fallback(static_files::handle)
         .layer(middleware::from_fn_with_state(
             state.clone(),
-            remote::require_token,
+            remote::protected_room,
         ))
         .with_state(state)
 }
@@ -89,10 +87,3 @@ async fn handle_remote_info(
     Json(state.remote_info_for(&headers))
 }
 
-async fn handle_room_role(role: Option<Extension<remote::RoomRole>>) -> Json<&'static str> {
-    Json(if role.is_some_and(|Extension(role)| role == remote::RoomRole::Guest) {
-        "guest"
-    } else {
-        "operator"
-    })
-}

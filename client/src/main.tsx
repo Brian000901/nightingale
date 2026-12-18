@@ -24,6 +24,7 @@ async function loadBootstrap(): Promise<void> {
     return;
   }
 
+  if (['/q', '/admin'].includes(window.location.pathname.replace(/\/+$/, ''))) return;
   try {
     const res = await fetch('/api/bootstrap');
     if (!res.ok) {
