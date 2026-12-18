@@ -410,6 +410,15 @@ pub(crate) fn mark_stems_only(file_hash: &str) {
     lock_unpoisoned(&STEMS_ONLY).insert(file_hash.to_string());
 }
 
+/// Prevent deletion while this hash is queued or actively being analyzed.
+pub(crate) fn with_idle_song<T>(hash: &str, action: impl FnOnce() -> T) -> Option<T> {
+    let state = lock_unpoisoned(&ANALYZER);
+    if state.active_hash.as_deref() == Some(hash) || state.queue.iter().any(|queued| queued == hash) {
+        return None;
+    }
+    Some(action())
+}
+
 // ─── Helpers ─────────────────────────────────────────────────────────
 
 fn update_queue_status(file_hash: &str, status: QueuedStatus) {
@@ -1374,3 +1383,4 @@ fn send_and_monitor(
         }
     }
 }
+

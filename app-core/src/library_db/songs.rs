@@ -491,3 +491,54 @@ pub(crate) fn find_online_video_song(
         Ok(None)
     })
 }
+
+
+
+/// Read only online rows, leaving every existing non-queue song untouched.
+pub(crate) fn load_temporary_online_songs() -> Result<Vec<Song>, NightingaleError> {
+    with_conn(|conn| {
+        let rows = songs::table
+            .filter(songs::source_id.eq_any(["online-youtube", "online-bilibili"]))
+            .select(songs::payload)
+            .load::<String>(conn)?;
+        Ok(deserialize_songs(rows)?.into_iter()
+            .filter(|song| matches!(song.origin, crate::SongOrigin::OnlineVideo { temporary: true, .. }))
+            .collect())
+    })
+}
+
+/// Update just the origin of the latest row (analysis may be updating other fields).
+pub(crate) fn promote_online_song(song: &Song) -> Result<Song, NightingaleError> {
+    with_conn_mut(|conn| {
+        let path = song.path.to_string_lossy().into_owned();
+        let (id, payload) = songs::table.filter(songs::path.eq(&path))
+            .select((songs::id, songs::payload)).first::<(i64, String)>(conn)?;
+        let mut current: Song = serde_json::from_str(&payload)?;
+        if let crate::SongOrigin::OnlineVideo { temporary, .. } = &mut current.origin {
+            *temporary = false;
+            diesel::update(songs::table.find(id))
+                .set(songs::payload.eq(song_to_payload(&current)?)).execute(conn)?;
+        }
+        Ok(current)
+    })
+}
+
+/// Delete one exact online row, not every library row sharing the content hash.
+pub(crate) fn delete_temporary_online_song(song: &Song) -> Result<(), NightingaleError> {
+    let path = song.path.to_string_lossy().into_owned();
+    with_conn_mut(|conn| {
+        diesel::delete(songs::table.filter(songs::path.eq(&path))
+            .filter(songs::file_hash.eq(&song.file_hash))
+            .filter(songs::source_id.eq_any(["online-youtube", "online-bilibili"])))
+            .execute(conn)?;
+        Ok(())
+    })
+}
+
+pub(crate) fn thumbnail_has_other_reference(song: &Song) -> Result<bool, NightingaleError> {
+    let Some(art) = &song.album_art_path else { return Ok(false); };
+    let path = song.path.to_string_lossy().into_owned();
+    let art = art.to_string_lossy().into_owned();
+    with_conn(|conn| Ok(songs::table.filter(songs::path.ne(&path))
+        .filter(songs::album_art_path.eq(Some(art))).count().get_result::<i64>(conn)? > 0))
+}

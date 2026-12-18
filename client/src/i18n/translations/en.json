@@ -1052,5 +1052,6 @@
   "remote.manage.confirm": "Continue with “{{title}}”?",
   "remote.manage.active": "Active",
   "remote.manage.whisperModel": "Whisper model",
-  "remote.manage.rescan": "Rescan"
+  "remote.manage.rescan": "Rescan",
+  "remote.onlineQueue.waiting_analysis": "Waiting for AI analysis"
 }

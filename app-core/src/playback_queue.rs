@@ -42,6 +42,11 @@ impl PlaybackQueue {
     ) -> Result<Vec<PlaybackQueueEntry>, String> {
         let song = SongsStore::load_by_hash(file_hash, source_id)
             .ok_or_else(|| "song not found".to_string())?;
+        if matches!(song.origin, crate::SongOrigin::OnlineVideo { .. }) {
+            crate::online_import::validate_import_duration(
+                song.duration_secs, crate::online_import::ImportLimits::from_env().max_duration_secs,
+            ).map_err(|error| error.to_string())?;
+        }
         if !song.is_analyzed {
             return Err("song must be analyzed before it can be queued".to_string());
         }
@@ -125,3 +130,4 @@ impl PlaybackQueue {
         Ok(Vec::new())
     }
 }
+

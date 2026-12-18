@@ -54,6 +54,7 @@ pub(crate) use songs::{
     load_song_by_hash, load_song_by_hash_and_source, load_song_path_strings, load_songs_by_hashes,
     read_library_meta, rekey_song, replace_all_songs_sorted, update_library_meta,
     update_song_fields, update_source_scan_meta, upsert_imported_song,
+    load_temporary_online_songs, promote_online_song, delete_temporary_online_song, thumbnail_has_other_reference,
 };
 
 /// Incremented at the start of each `start_scan` so in-flight scan threads stop writing
@@ -89,3 +90,4 @@ pub(crate) fn reconnect_library_at_root(root: &Path) -> Result<(), String> {
         .map_err(|e| format!("failed opening migrated songs db: {e}"))?;
     connection::replace_or_install(conn)
 }
+

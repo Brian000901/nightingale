@@ -4,7 +4,7 @@ import { z } from 'zod';
 
 import { t } from '@/i18n';
 
-import { invoke, isTauri, listen, type UnlistenFn } from './runtime';
+import { invoke, invokeOnUnload, isTauri, listen, type UnlistenFn } from './runtime';
 import { playbackLocationStateSchema, type playbackPlayerSchema } from './schemas';
 
 const SESSION_PLAYBACK_URL = '/playback?session=1';
@@ -24,6 +24,18 @@ export type PlaybackSession = z.infer<typeof playbackSessionSchema>;
 export type PlaybackTarget = Window | null | undefined;
 
 const parseSession = (value: unknown): PlaybackSession => playbackSessionSchema.parse(value);
+
+export const reservePlaybackSong = async (song: PlaybackSession['song']): Promise<string> =>
+  z.string().parse(await invoke('reserve_playback_song', { fileHash: song.file_hash, sourceId: song.source_id }));
+
+export const renewPlaybackSong = (lease: string): Promise<unknown> =>
+  invoke('renew_playback_song', { lease });
+
+export const releasePlaybackSong = (lease: string): Promise<unknown> =>
+  invoke('release_playback_song', { lease });
+
+export const releasePlaybackSongOnUnload = (lease: string): void =>
+  invokeOnUnload('release_playback_song', { lease });
 
 export const isSessionPlayback = (): boolean =>
   window.location.pathname === '/playback' &&
@@ -92,3 +104,4 @@ export const showPlaybackTarget = async (target: PlaybackTarget): Promise<void> 
   await playbackWindow.show();
   await playbackWindow.setFocus();
 };
+

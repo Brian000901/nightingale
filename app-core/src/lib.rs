@@ -21,6 +21,8 @@ mod scanner;
 mod secret;
 mod song;
 mod song_export;
+mod temporary_queue;
+pub use temporary_queue::cleanup_unreferenced_online_songs;
 mod source;
 pub mod tools;
 mod usdx;
@@ -204,6 +206,7 @@ pub fn startup() -> Result<(), String> {
     init_library().map_err(|e| e.to_string())?;
 
     AnalysisQueue::clear();
+    cleanup_unreferenced_online_songs(&std::collections::HashSet::new());
 
     let config = AppConfig::load();
     if let Err(e) = library_db::backfill_source_ids(&config.library_sources) {
@@ -247,6 +250,15 @@ pub fn import_online_song(
     auto_analyze: bool,
     on_progress: impl Fn(OnlineImportProgress),
 ) -> Result<OnlineImportResult, OnlineImportError> {
+    import_online_song_inner(raw_url, auto_analyze, false, on_progress)
+}
+
+/// Queue imports are ephemeral unless the host explicitly imports them into the library.
+pub fn import_online_song_for_queue(raw_url: &str, on_progress: impl Fn(OnlineImportProgress)) -> Result<OnlineImportResult, OnlineImportError> {
+    import_online_song_inner(raw_url, false, true, on_progress)
+}
+
+fn import_online_song_inner(raw_url: &str, auto_analyze: bool, temporary: bool, on_progress: impl Fn(OnlineImportProgress)) -> Result<OnlineImportResult, OnlineImportError> {
     let mut parsed = parse_online_url(raw_url)?;
     on_progress(OnlineImportProgress {
         stage: "validating".to_string(),
@@ -259,10 +271,22 @@ pub fn import_online_song(
         parsed = online_import::resolve_b23_short_link(&parsed)?;
     }
 
-    if let Ok(Some(existing)) =
+    let limits = ImportLimits::from_env();
+    // Serializes two concurrent requests for the same canonical video through
+    // lookup, download and DB insertion, without holding up other video IDs.
+    let _request = temporary_queue::lock_import_key(parsed.dedupe_key());
+    if let Ok(Some(mut existing)) =
         library_db::find_online_video_song(parsed.platform, &parsed.video_id, parsed.page)
         && existing.path.is_file()
     {
+        online_import::validate_import_duration(existing.duration_secs, limits.max_duration_secs)?;
+        if !temporary {
+            existing = library_db::promote_online_song(&existing)
+                .map_err(|error| OnlineImportError::DownloadFailed(error.to_string()))?;
+        }
+        if auto_analyze && !existing.is_analyzed && is_ready() {
+            let _ = enqueue(SongTarget::Hashes { hashes: vec![existing.file_hash.clone()] });
+        }
         return Ok(OnlineImportResult {
             song: existing,
             already_existed: true,
@@ -274,7 +298,6 @@ pub fn import_online_song(
     let cache = CacheDir::new();
     let songs_cache = cache::songs_cache_dir();
     let imports_dir = songs_cache.join("imports");
-    let limits = ImportLimits::from_env();
     let completed = match online_import::execute_import_pipeline(
         &online_import::RealYtDlpRunner,
         &parsed,
@@ -340,6 +363,7 @@ pub fn import_online_song(
             video_id: parsed.video_id,
             source_url: parsed.canonical_url,
             page: parsed.page,
+            temporary,
         },
         no_stems: false,
     };
@@ -381,3 +405,4 @@ pub fn import_online_song(
         warnings,
     })
 }
+

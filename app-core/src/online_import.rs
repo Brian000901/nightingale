@@ -29,7 +29,8 @@ const THUMBNAIL_TIMEOUT_SECS: u64 = 15;
 const MAX_THUMBNAIL_BYTES: usize = 10 * 1024 * 1024;
 const MAX_SANITIZED_COMPONENT_LEN: usize = 64;
 const YT_DLP_SOCKET_TIMEOUT_SECS: &str = "30";
-const DEFAULT_MAX_DURATION_SECS: u64 = 1800;
+const DEFAULT_MAX_DURATION_SECS: u64 = 600;
+const DOWNLOAD_FORMAT: &str = "bv*[height<=1080][ext=mp4][vcodec^=avc1]+ba[ext=m4a]/b[height<=1080][ext=mp4]/bv*[height<=1080]+ba/b[height<=1080]";
 const DEFAULT_MAX_FILESIZE_MB: u64 = 500;
 const DEFAULT_DOWNLOAD_TIMEOUT_SECS: u64 = 300;
 const DEFAULT_PROBE_TIMEOUT_SECS: u64 = 45;
@@ -159,7 +160,7 @@ fn parse_search_results(platform: OnlineVideoPlatform, json: &str) -> Result<Vec
         let title = entry.get("title")?.as_str()?.trim();
         if title.is_empty() { return None; }
         let duration_secs = entry.get("duration").and_then(serde_json::Value::as_f64);
-        if duration_secs.is_some_and(|duration| duration <= 0.0 || duration > DEFAULT_MAX_DURATION_SECS as f64) {
+        if duration_secs.is_some_and(|duration| duration <= 0.0 || duration > ImportLimits::from_env().max_duration_secs as f64) {
             return None;
         }
         let artist = ["artist", "uploader", "channel"].iter()
@@ -207,6 +208,16 @@ pub fn search_online_videos(platform: OnlineVideoPlatform, query: &str) -> Resul
 #[cfg(test)]
 mod online_search_tests {
     use super::*;
+    #[test]
+    fn default_online_media_limits() {
+        assert_eq!(ImportLimits::default().max_duration_secs, 600);
+        assert!(validate_import_duration(600.0, 600).is_ok());
+        assert!(matches!(validate_import_duration(600.1, 600), Err(OnlineImportError::DurationExceeded { .. })));
+        assert!(validate_import_duration(0.0, 600).is_err());
+        assert!(validate_import_duration(f64::NAN, 600).is_err());
+        assert!(DOWNLOAD_FORMAT.split('/').all(|branch| branch.contains("height<=1080")));
+    }
+
     #[test]
     fn search_results_are_canonical_and_filtered() -> Result<(), OnlineImportError> {
         let entries = r#"{"entries":[
@@ -1931,7 +1942,7 @@ impl YtDlpRunner for RealYtDlpRunner {
             .arg("--ffmpeg-location")
             .arg(ffmpeg_location)
             .arg("-f")
-            .arg("bv*[ext=mp4][vcodec^=avc1]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b")
+            .arg(DOWNLOAD_FORMAT)
             .arg("--merge-output-format")
             .arg("mp4")
             .arg("--max-filesize")
@@ -2185,6 +2196,20 @@ fn move_file_atomic_or_copy(src: &Path, dst: &Path) -> Result<(), OnlineImportEr
     Ok(())
 }
 
+/// Do not start a download when the extractor cannot establish its duration.
+pub fn validate_import_duration(duration: f64, max_secs: u64) -> Result<(), OnlineImportError> {
+    if !duration.is_finite() || duration <= 0.0 {
+        return Err(OnlineImportError::InvalidUrl("Video duration could not be verified".into()));
+    }
+    if duration > max_secs as f64 {
+        return Err(OnlineImportError::DurationExceeded {
+            actual_secs: duration.ceil() as u64,
+            max_secs,
+        });
+    }
+    Ok(())
+}
+
 /// Runs the full online video import pipeline using any [`YtDlpRunner`] implementation.
 ///
 /// Acquires an in-flight deduplication guard, probes metadata, enforces live-stream and
@@ -2219,14 +2244,7 @@ pub fn execute_import_pipeline<R: YtDlpRunner>(
         return Err(OnlineImportError::LiveStreamUnsupported);
     }
 
-    if metadata.duration_secs.is_finite()
-        && metadata.duration_secs > limits.max_duration_secs as f64
-    {
-        return Err(OnlineImportError::DurationExceeded {
-            actual_secs: metadata.duration_secs.ceil() as u64,
-            max_secs: limits.max_duration_secs,
-        });
-    }
+    validate_import_duration(metadata.duration_secs, limits.max_duration_secs)?;
 
     fs::create_dir_all(imports_dir)?;
     let temp_dir = TempDirGuard::new_in(imports_dir, "online_import")?;

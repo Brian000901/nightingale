@@ -10,9 +10,14 @@ import {
   isSessionPlayback,
   loadPlaybackSession,
   onPlaybackSessionChanged,
+  renewPlaybackSong,
+  releasePlaybackSong,
+  releasePlaybackSongOnUnload,
   type PlaybackSession,
 } from '@/bridge/playback-session';
 import { playbackLocationStateSchema } from '@/bridge/schemas';
+import { isTauri } from '@/bridge/runtime';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useConfig } from '@/shared/config/use-config';
 
 import { PlaybackInner } from './playback-inner';
@@ -25,6 +30,31 @@ function PlaybackSessionView({
   sessionPlayback: boolean;
 }) {
   const { data: config } = useConfig();
+  const lease = session.playbackId;
+  useEffect(() => {
+    if (!lease) return undefined;
+    const renew = () => void renewPlaybackSong(lease).catch(() => {});
+    const release = () => { void releasePlaybackSong(lease).catch(() => {}); };
+    const onPageHide = () => releasePlaybackSongOnUnload(lease);
+    renew();
+    const timer = setInterval(renew, 5000);
+    window.addEventListener('pagehide', onPageHide);
+    // Native session windows may be destroyed without a React unmount.
+    let stop: (() => void) | undefined;
+    let disposed = false;
+    if (isTauri && sessionPlayback) {
+      void getCurrentWindow().onCloseRequested(() => { release(); }).then((unlisten) => {
+        if (disposed) unlisten(); else stop = unlisten;
+      }).catch(() => {});
+    }
+    return () => {
+      disposed = true;
+      stop?.();
+      clearInterval(timer);
+      window.removeEventListener('pagehide', onPageHide);
+      release();
+    };
+  }, [lease, sessionPlayback]);
 
   return (
     <PlaybackInner
@@ -94,3 +124,4 @@ const SessionPlayback = () => {
   }
   return <PlaybackSessionView session={session} sessionPlayback />;
 };
+

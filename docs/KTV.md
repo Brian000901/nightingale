@@ -126,3 +126,25 @@ The desktop LAN router explicitly allowlists remote commands; host filesystem
 paths, tool executable overrides, browser credential access, and native window
 controls remain host-only. The separately authenticated self-hosted full host
 page at / retains the existing full host interface.
+
+## Online queue defaults
+
+* Online imports/downloads share five concurrent host-wide slots. New requests
+  wait when all slots are in use (up to 32 pending requests total).
+* The existing single analysis worker runs only one AI song analysis (including
+  vocal separation) at a time. Downloaded songs waiting for that worker show
+  "Waiting for AI analysis".
+* Download format selection never exceeds 1080p video height. The default
+  online-video duration limit is 600 seconds, including previously imported
+  online videos when queued. Local music files are not restricted by this
+  setting. The host can override the online duration default using
+  NIGHTINGALE_IMPORT_MAX_DURATION_SECS.
+* Newly downloaded queue-only videos are marked disposable. When no pending,
+  queued or active playback references remain, the host removes the downloaded
+  media and unshared derived analysis files. A manually imported library song
+  is permanent, including when explicitly imported while already queued.
+  Files are retained through the result screen; busy imports, analysis or
+  Windows file locks can postpone cleanup. Startup cleans remaining marked
+  temporary downloads because the queue is not persisted. Existing imports
+  from older versions are treated as permanent rather than guessing whether
+  they are safe to remove.

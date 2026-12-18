@@ -4,6 +4,8 @@ import { toast } from 'sonner';
 
 import {
   reservePlaybackTarget,
+  reservePlaybackSong,
+  releasePlaybackSong,
   savePlaybackSession,
   showPlaybackTarget,
   type PlaybackSession,
@@ -27,15 +29,19 @@ export function usePlaybackLauncher() {
 
   const launch = useCallback(
     async (session: PlaybackSession, target: PlaybackTarget): Promise<void> => {
+      let lease = session.playbackId;
       try {
+        lease ??= await reservePlaybackSong(session.song);
+        const reservedSession = { ...session, playbackId: lease };
         if (!sessionMode) {
-          await navigate('/playback', { replace: session.queuePlayback, state: session });
+          await navigate('/playback', { replace: session.queuePlayback, state: reservedSession });
           return;
         }
 
-        await savePlaybackSession(session);
+        await savePlaybackSession(reservedSession);
         await showPlaybackTarget(target);
       } catch (error) {
+        if (lease) void releasePlaybackSong(lease).catch(() => {});
         target?.close();
         toast.error(
           t('playback.usePlaybackLauncher.couldNotStartPlayback', {
@@ -49,3 +55,4 @@ export function usePlaybackLauncher() {
 
   return { launch, reserveTarget, sessionMode };
 }
+

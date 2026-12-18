@@ -1052,5 +1052,6 @@
   "remote.manage.confirm": "Mit „{{title}}“ fortfahren?",
   "remote.manage.active": "Aktiv",
   "remote.manage.whisperModel": "Whisper-Modell",
-  "remote.manage.rescan": "Neu scannen"
+  "remote.manage.rescan": "Neu scannen",
+  "remote.onlineQueue.waiting_analysis": "Warten auf KI-Analyse"
 }

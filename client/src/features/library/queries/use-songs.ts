@@ -1,5 +1,6 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { listen } from '@/bridge/runtime';
 
 import { getPreloadedSongsMeta, loadAnalysisQueue, loadSongs, loadSongsMeta } from '@/bridge/songs';
 import { useLibraryFilter } from '@/features/menu/hooks/use-library-filter';
@@ -43,6 +44,18 @@ const buildLibraryMenuFilters = (filter: RawLibraryFilter): LibraryMenuFilters =
 export const useSongsMeta = () => {
   const queryClient = useQueryClient();
   const [prevMatched, setPrevMatched] = useState(true);
+  useEffect(() => {
+    let disposed = false;
+    let stop: (() => void) | undefined;
+    void listen('online-queue-library-changed', () => {
+      for (const queryKey of [SONGS, SONGS_META, MENU, ANALYSIS_QUEUE]) {
+        void queryClient.invalidateQueries({ queryKey });
+      }
+    }).then((unlisten) => {
+      if (disposed) unlisten(); else stop = unlisten;
+    }).catch(() => {});
+    return () => { disposed = true; stop?.(); };
+  }, [queryClient]);
   const preloaded = getPreloadedSongsMeta();
 
   return useQuery({

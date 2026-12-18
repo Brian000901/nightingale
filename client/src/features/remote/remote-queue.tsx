@@ -204,7 +204,7 @@ function PlaybackControl({ entryCount }: { entryCount: number }) {
   );
 }
 
-type OnlineRequest = { id: string; url: string; title: string | null; status: 'queued' | 'downloading' | 'analyzing' | 'failed'; canRemove: boolean };
+type OnlineRequest = { id: string; url: string; title: string | null; status: 'queued' | 'downloading' | 'waiting_analysis' | 'analyzing' | 'failed'; canRemove: boolean; errorCode?: string | null };
 function OnlineRequests() {
   const client = useQueryClient();
   const { data: requests = [] } = useQuery({
@@ -225,7 +225,7 @@ function OnlineRequests() {
         <div key={request.id} className="flex min-w-0 items-center gap-2 border-t py-2">
           <div className="min-w-0 flex-1">
             <p className="truncate text-sm">{request.title ?? request.url}</p>
-            <p className="text-xs text-muted-foreground">{t(`remote.onlineQueue.${request.status}`)}</p>
+            <p className="text-xs text-muted-foreground">{request.errorCode === 'duration_exceeded' ? t('onlineImport.errors.durationExceededTitle') : t(`remote.onlineQueue.${request.status}`)}</p>
           </div>
           {request.canRemove && <Button variant="ghost" size="icon" disabled={remove.isLoading} aria-label={t('common.actions.remove')} onClick={() => remove.mutate(request.id)}><Trash2Icon /></Button>}
         </div>
@@ -269,6 +269,7 @@ function RemoteSearch({ admin }: { admin: boolean }) {
     // Keep the previous page on screen while the next term loads; otherwise the
     // list empties and repaints on every keystroke.
     keepPreviousData: true,
+    refetchInterval: enabled ? 5000 : false,
   });
 
   const results = songs?.processed ?? [];

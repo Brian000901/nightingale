@@ -1052,5 +1052,6 @@
   "remote.manage.confirm": "確定要對「{{title}}」執行此操作？",
   "remote.manage.active": "使用中",
   "remote.manage.whisperModel": "Whisper 模型",
-  "remote.manage.rescan": "重新掃描"
+  "remote.manage.rescan": "重新掃描",
+  "remote.onlineQueue.waiting_analysis": "等待 AI 分析"
 }

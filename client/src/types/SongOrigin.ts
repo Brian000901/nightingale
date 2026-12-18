@@ -47,4 +47,4 @@ export type SongOrigin =
        */
       cover_tag: string | null;
     }
-  | { kind: 'online_video'; platform: OnlineVideoPlatform; video_id: string; source_url: string; page?: number | null };
+  | { kind: 'online_video'; platform: OnlineVideoPlatform; video_id: string; source_url: string; page?: number | null; temporary: boolean };

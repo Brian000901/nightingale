@@ -241,6 +241,7 @@ const songOriginSchema: z.ZodType<SongOrigin> = z.discriminatedUnion('kind', [
     video_id: z.string(),
     source_url: z.string(),
     page: z.number().int().nullable().optional(),
+    temporary: z.boolean().default(false),
   }),
 ]);
 
@@ -280,3 +281,4 @@ export const playbackLocationStateSchema = z.object({
   playbackId: z.string().optional(),
   players: playbackPlayersSchema.optional(),
 });
+

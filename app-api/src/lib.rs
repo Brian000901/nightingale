@@ -392,6 +392,7 @@ pub async fn dispatch(state: CommandState, name: &str, payload: Value) -> CmdRes
 
 async fn dispatch_inner(state: CommandState, name: &str, payload: Value, owner: Option<&str>) -> CmdResult {
     let events = EventEmitter(state.runtime.clone());
+    online_queue::ensure_cleanup_worker(&state);
 
     match name {
         // ── Config ───────────────────────────────────────────────────────
@@ -532,6 +533,9 @@ async fn dispatch_inner(state: CommandState, name: &str, payload: Value, owner: 
         "submit_online_queue_request" => online_queue::submit(state, payload, owner),
         "load_online_queue_requests" => online_queue::load(&state, owner),
         "remove_online_queue_request" => online_queue::remove(&state, payload, owner),
+        "reserve_playback_song" => online_queue::reserve_playback(&state, payload),
+        "renew_playback_song" => online_queue::change_playback_lease(&state, payload, false),
+        "release_playback_song" => online_queue::change_playback_lease(&state, payload, true),
         "load_playback_queue" => {
             let entries = state.playback_queue.entries().map_err(ApiError::internal)?;
             Ok(serde_json::to_value(entries).map_err(serde_err)?)
@@ -549,6 +553,7 @@ async fn dispatch_inner(state: CommandState, name: &str, payload: Value, owner: 
                 add_to_front: bool,
             }
             let args: Args = deserialize(payload)?;
+            let _lifecycle = state.online_queue.lifecycle.lock().map_err(|_| ApiError::internal("online queue unavailable"))?;
             let entries = state
                 .playback_queue
                 .add(
@@ -594,6 +599,7 @@ async fn dispatch_inner(state: CommandState, name: &str, payload: Value, owner: 
             Ok(serde_json::to_value(entries).map_err(serde_err)?)
         }
         "clear_playback_queue" => {
+            let _lifecycle = state.online_queue.lifecycle.lock().map_err(|_| ApiError::internal("online queue unavailable"))?;
             online_queue::clear(&state)?;
             let entries = state.playback_queue.clear().map_err(ApiError::internal)?;
             events.emit("playback-queue-changed", &entries);
@@ -1379,7 +1385,7 @@ mod room_permission_tests {
         assert!(user_command_allowed("remove_playback_queue_entry"));
         assert!(user_command_allowed("load_playback_progress"));
         assert!(user_command_allowed("search_online_videos"));
-        for command in ["clear_playback_queue", "move_playback_queue_entry", "request_playback_control", "load_remote_admin_settings", "patch_remote_admin_settings", "remove_remote_background", "enqueue", "cancel_analysis", "reanalyze_full", "save_lyrics", "trigger_scan", "create_profile", "delete_profile", "save_config", "select_remote_background", "load_config", "import_online_song", "online_auth_get_overview", "online_auth_set_browser", "online_auth_import_cookies_text", "online_auth_bilibili_qr_start", "ensure_tool", "set_tool_override_path"] {
+        for command in ["clear_playback_queue", "move_playback_queue_entry", "request_playback_control", "reserve_playback_song", "renew_playback_song", "release_playback_song", "load_remote_admin_settings", "patch_remote_admin_settings", "remove_remote_background", "enqueue", "cancel_analysis", "reanalyze_full", "save_lyrics", "trigger_scan", "create_profile", "delete_profile", "save_config", "select_remote_background", "load_config", "import_online_song", "online_auth_get_overview", "online_auth_set_browser", "online_auth_import_cookies_text", "online_auth_bilibili_qr_start", "ensure_tool", "set_tool_override_path"] {
             assert!(!user_command_allowed(command));
         }
     }
@@ -1428,7 +1434,10 @@ async fn import_online_song_cmd(state: CommandState, payload: Value) -> CmdResul
     }
     let args: Args = deserialize(payload)?;
     let runtime = state.runtime.clone();
+    let permit = state.online_queue.imports.clone().acquire_owned().await
+        .map_err(|_| ApiError::internal("Online downloads unavailable"))?;
     let result = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
         app_core::import_online_song(&args.url, args.auto_analyze, |progress| {
             runtime.emit(
                 "online-import-progress",
