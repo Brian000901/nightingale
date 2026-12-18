@@ -5,6 +5,7 @@ mod events;
 mod jukebox;
 mod media;
 mod remote;
+mod remote_bg;
 mod state;
 mod static_files;
 mod ws;
@@ -32,18 +33,29 @@ pub fn router(state: AppState) -> Router {
         .route("/api/remote", get(handle_remote_info))
         .route("/api/cmd/:name", post(commands::handle_cmd))
         .route(
+            "/api/remote-bg/sessions",
+            post(remote_bg::handle_create_session),
+        )
+        .route(
             "/api/backgrounds/upload",
             post(backgrounds::handle_upload).layer(DefaultBodyLimit::max(body_limit)),
+        )
+        .route(
+            "/api/backgrounds/image/:id",
+            get(remote_bg::handle_serve_image),
         )
         .route("/api/asset", get(media::handle_asset))
         .route("/media/:hash/:kind", get(media::handle_hashed))
         .route("/ws", any(ws::handle_upgrade))
         .fallback(static_files::handle)
-        .with_state(state)
+        .with_state(state.clone())
+        .merge(remote_bg::public_upload_router(state))
 }
 
 /// LAN phone surface: the queue page plus the handful of commands it needs.
-/// Every request must carry the pairing token as a cookie, header, or `?t=`.
+/// Every request must carry the pairing token as a cookie, header, or `?t=`,
+/// except the short-lived scoped background upload routes merged after the
+/// pairing middleware.
 pub fn remote_router(state: AppState) -> Router {
     Router::new()
         .route("/", get(|| async { axum::response::Redirect::to("/q") }))
@@ -55,7 +67,8 @@ pub fn remote_router(state: AppState) -> Router {
             state.clone(),
             remote::require_token,
         ))
-        .with_state(state)
+        .with_state(state.clone())
+        .merge(remote_bg::public_upload_router(state))
 }
 
 /// Self-hosted answers from the request that asked, so a phone gets an address

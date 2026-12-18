@@ -328,6 +328,7 @@ fn copy_mutable_fields(target: &mut Song, source: &Song) {
     target.is_video = source.is_video;
     target.usdx = source.usdx.clone();
     target.no_stems = source.no_stems;
+    target.custom_background_id = source.custom_background_id.clone();
 }
 
 /// Update shared, content-derived fields for every row with this hash while
@@ -419,5 +420,100 @@ pub(crate) fn backfill_source_ids(
             updated += count;
         }
         Ok(updated)
+    })
+}
+
+pub(crate) fn upsert_imported_song(song: &Song) -> Result<(), NightingaleError> {
+    let row = NewSongRow::from_song(song)?;
+    with_conn_mut(|conn| {
+        conn.transaction::<_, NightingaleError, _>(|conn| {
+            let existing_id = songs::table
+                .filter(songs::path.eq(&row.path))
+                .select(songs::id)
+                .first::<i64>(conn)
+                .optional()?;
+            if let Some(id) = existing_id {
+                diesel::update(songs::table.filter(songs::id.eq(id)))
+                    .set((
+                        songs::file_hash.eq(&row.file_hash),
+                        songs::source_id.eq(&row.source_id),
+                        songs::title.eq(&row.title),
+                        songs::artist.eq(&row.artist),
+                        songs::album.eq(&row.album),
+                        songs::genre.eq(&row.genre),
+                        songs::duration_secs.eq(row.duration_secs),
+                        songs::album_art_path.eq(&row.album_art_path),
+                        songs::is_analyzed.eq(row.is_analyzed),
+                        songs::language.eq(&row.language),
+                        songs::transcript_source.eq(&row.transcript_source),
+                        songs::is_video.eq(row.is_video),
+                        songs::payload.eq(&row.payload),
+                    ))
+                    .execute(conn)?;
+            } else {
+                insert_song_row(conn, &row)?;
+            }
+            Ok(())
+        })
+    })
+}
+
+pub(crate) fn find_online_video_song(
+    platform: crate::online_import::OnlineVideoPlatform,
+    video_id: &str,
+    page: Option<u32>,
+) -> Result<Option<Song>, NightingaleError> {
+    let source_id = match platform {
+        crate::online_import::OnlineVideoPlatform::YouTube => "online-youtube",
+        crate::online_import::OnlineVideoPlatform::Bilibili => "online-bilibili",
+    };
+    with_conn(|conn| {
+        let payloads = songs::table
+            .filter(songs::source_id.eq(source_id))
+            .select(songs::payload)
+            .load::<String>(conn)?;
+        for payload in payloads {
+            let Ok(song) = serde_json::from_str::<Song>(&payload) else {
+                continue;
+            };
+            if let crate::song::SongOrigin::OnlineVideo {
+                platform: song_platform,
+                video_id: ref song_vid,
+                page: song_page,
+                ..
+            } = song.origin
+                && song_platform == platform
+                && song_vid == video_id
+                && song_page == page
+            {
+                return Ok(Some(song));
+            }
+        }
+        Ok(None)
+    })
+}
+
+pub(crate) fn clear_song_background_id(background_id: &str) -> Result<usize, NightingaleError> {
+    with_conn_mut(|conn| {
+        let rows = songs::table
+            .select((songs::id, songs::payload))
+            .load::<(i64, String)>(conn)?;
+        conn.transaction::<_, NightingaleError, _>(|conn| {
+            let mut cleared = 0usize;
+            for (id, payload) in rows {
+                let Ok(mut song) = serde_json::from_str::<Song>(&payload) else {
+                    continue;
+                };
+                if song.custom_background_id.as_deref() == Some(background_id) {
+                    song.custom_background_id = None;
+                    let updated_payload = song_to_payload(&song)?;
+                    diesel::update(songs::table.filter(songs::id.eq(id)))
+                        .set(songs::payload.eq(&updated_payload))
+                        .execute(conn)?;
+                    cleared += 1;
+                }
+            }
+            Ok(cleared)
+        })
     })
 }

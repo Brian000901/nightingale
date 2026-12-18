@@ -49,10 +49,11 @@ pub(crate) use queries::{
 };
 pub(crate) use rebase::{rebase_song_album_art_cache_paths, rebase_song_album_art_paths};
 pub(crate) use songs::{
-    append_songs_for_scan, backfill_source_ids, count_songs, delete_songs_for_source,
-    delete_songs_not_in_paths, load_all_songs, load_song_by_hash, load_song_by_hash_and_source,
-    load_song_path_strings, load_songs_by_hashes, read_library_meta, rekey_song,
-    replace_all_songs_sorted, update_library_meta, update_song_fields, update_source_scan_meta,
+    append_songs_for_scan, backfill_source_ids, clear_song_background_id, count_songs,
+    delete_songs_for_source, delete_songs_not_in_paths, find_online_video_song, load_all_songs,
+    load_song_by_hash, load_song_by_hash_and_source, load_song_path_strings, load_songs_by_hashes,
+    read_library_meta, rekey_song, replace_all_songs_sorted, update_library_meta,
+    update_song_fields, update_source_scan_meta, upsert_imported_song,
 };
 
 /// Incremented at the start of each `start_scan` so in-flight scan threads stop writing

@@ -1222,7 +1222,9 @@ fn prepare_audio_for_analysis(
     cache: &CacheDir,
 ) -> Result<(Song, PathBuf, String), NightingaleError> {
     match &song.origin {
-        SongOrigin::LocalFile => Ok((song.clone(), song.path.clone(), song.file_hash.clone())),
+        SongOrigin::LocalFile | SongOrigin::OnlineVideo { .. } => {
+            Ok((song.clone(), song.path.clone(), song.file_hash.clone()))
+        }
         // Remote origins go through their owning source's `ensure_local_media`
         // and then get rekeyed to the true Blake3 hash.
         SongOrigin::Jellyfin { .. } | SongOrigin::Navidrome { .. } | SongOrigin::Plex { .. } => {

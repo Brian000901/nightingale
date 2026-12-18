@@ -63,12 +63,20 @@
     "eslint/no-var": "error",
     "eslint/prefer-const": "error",
     "typescript/await-thenable": "error",
-    "typescript/consistent-type-assertions": ["error", { "assertionStyle": "never" }],
+    "typescript/consistent-type-assertions": [
+      "error",
+      {
+        "assertionStyle": "never"
+      }
+    ],
     "typescript/consistent-type-definitions": ["error", "type"],
     "typescript/consistent-type-exports": "error",
     "typescript/consistent-type-imports": [
       "error",
-      { "prefer": "type-imports", "fixStyle": "separate-type-imports" }
+      {
+        "prefer": "type-imports",
+        "fixStyle": "separate-type-imports"
+      }
     ],
     "typescript/no-explicit-any": "error",
     "typescript/no-extra-non-null-assertion": "error",
@@ -153,7 +161,12 @@
     "import/no-duplicates": "error",
     "import/no-mutable-exports": "error",
     "import/no-self-import": "error",
-    "import/no-unassigned-import": ["error", { "allow": ["**/*.css"] }],
+    "import/no-unassigned-import": [
+      "error",
+      {
+        "allow": ["**/*.css"]
+      }
+    ],
     "promise/always-return": "error",
     "promise/catch-or-return": "error",
     "promise/no-return-wrap": "error",
@@ -165,7 +178,9 @@
   "overrides": [
     {
       "files": ["vite.config.ts", "*.config.{ts,mts,js,mjs}"],
-      "rules": { "import/no-unassigned-import": "off" }
+      "rules": {
+        "import/no-unassigned-import": "off"
+      }
     },
     {
       "files": ["**/*.d.ts"],
@@ -184,6 +199,16 @@
       "files": ["src/features/playback/components/shader-visualizer.tsx"],
       "rules": {
         "react/no-unknown-property": "off"
+      }
+    },
+    {
+      "files": ["tests/**/*.mjs"],
+      "rules": {
+        "typescript/no-unsafe-argument": "off",
+        "typescript/no-unsafe-assignment": "off",
+        "typescript/no-unsafe-call": "off",
+        "typescript/no-unsafe-member-access": "off",
+        "typescript/no-unsafe-return": "off"
       }
     }
   ]

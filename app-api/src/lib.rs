@@ -44,6 +44,10 @@ pub struct CommandState {
 }
 
 impl CommandState {
+    pub fn emit_event(&self, name: &str, payload: Value) {
+        self.runtime.emit(name, payload);
+    }
+
     pub fn new(runtime: Arc<dyn CommandRuntime>) -> Self {
         Self {
             runtime,
@@ -350,6 +354,12 @@ pub async fn dispatch(state: CommandState, name: &str, payload: Value) -> CmdRes
         "remove_custom_background" => remove_custom_background_cmd(payload),
         "resolve_custom_background_path" => resolve_custom_background_path_cmd(payload),
         "load_custom_background_shader" => load_custom_background_shader_cmd(payload),
+        "set_song_custom_background" => set_song_custom_background_cmd(events, payload),
+        "create_background_upload_session" => create_background_upload_session_cmd(payload),
+        "revoke_background_upload_session" => revoke_background_upload_session_cmd(payload),
+
+        // ── Online import ───────────────────────────────────────────────
+        "import_online_song" => import_online_song_cmd(state, payload).await,
 
         // ── Cache ────────────────────────────────────────────────────────
         "calculate_cache_stats" => {
@@ -1085,4 +1095,142 @@ fn fetch_pixabay_videos_cmd(events: EventEmitter, payload: Value) -> CmdResult {
     });
 
     Ok(json!(cached))
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn map_online_import_error(error: app_core::OnlineImportError) -> ApiError {
+    use app_core::OnlineImportError;
+
+    let message = format!("[{}] {error}", error.code());
+    match error {
+        OnlineImportError::InvalidUrl(_)
+        | OnlineImportError::UnsupportedHost(_)
+        | OnlineImportError::SsrfBlocked(_)
+        | OnlineImportError::PrivateOrDeleted(_)
+        | OnlineImportError::GeoRestricted(_)
+        | OnlineImportError::AgeRestricted(_)
+        | OnlineImportError::LoginRequired(_)
+        | OnlineImportError::LiveStreamUnsupported
+        | OnlineImportError::DurationExceeded { .. }
+        | OnlineImportError::FileSizeExceeded { .. }
+        | OnlineImportError::FormatUnavailable(_)
+        | OnlineImportError::AlreadyImporting(_) => ApiError::bad_request(message),
+        OnlineImportError::ToolMissing { .. }
+        | OnlineImportError::NetworkOrTimeout(_)
+        | OnlineImportError::DownloadFailed(_)
+        | OnlineImportError::Io(_) => ApiError::internal(message),
+    }
+}
+
+async fn import_online_song_cmd(state: CommandState, payload: Value) -> CmdResult {
+    #[derive(Deserialize)]
+    struct Args {
+        url: String,
+        #[serde(default = "default_true", alias = "autoAnalyze")]
+        auto_analyze: bool,
+    }
+    let args: Args = deserialize(payload)?;
+    let runtime = state.runtime.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        app_core::import_online_song(&args.url, args.auto_analyze, |progress| {
+            runtime.emit(
+                "online-import-progress",
+                serde_json::to_value(progress).unwrap_or_default(),
+            );
+        })
+    })
+    .await
+    .map_err(blocking_task_err)?
+    .map_err(map_online_import_error)?;
+    serde_json::to_value(result).map_err(serde_err)
+}
+
+fn set_song_custom_background_cmd(events: EventEmitter, payload: Value) -> CmdResult {
+    #[derive(Deserialize)]
+    struct Args {
+        #[serde(alias = "fileHash")]
+        file_hash: String,
+        #[serde(default, alias = "backgroundId")]
+        background_id: Option<String>,
+    }
+    let args: Args = deserialize(payload)?;
+    let song = app_core::set_song_custom_background(&args.file_hash, args.background_id.as_deref())
+        .map_err(ApiError::bad_request)?;
+    events.emit_value(
+        "song-background-updated",
+        json!({
+            "file_hash": song.file_hash,
+            "background_id": song.custom_background_id,
+            "song": song,
+        }),
+    );
+    serde_json::to_value(song).map_err(serde_err)
+}
+
+fn create_background_upload_session_cmd(payload: Value) -> CmdResult {
+    #[derive(Deserialize)]
+    struct Args {
+        #[serde(default, alias = "fileHash")]
+        file_hash: Option<String>,
+        #[serde(default, alias = "songTitle")]
+        song_title: Option<String>,
+        #[serde(default, alias = "baseUrl")]
+        base_url: Option<String>,
+    }
+    let args: Args = deserialize(payload)?;
+    let base = args
+        .base_url
+        .as_deref()
+        .map(|raw| raw.trim().trim_end_matches('/').to_string())
+        .filter(|raw| !raw.is_empty())
+        .or_else(|| app_core::lan_base(app_core::REMOTE_PORT))
+        .ok_or_else(|| {
+            ApiError::bad_request("no reachable base URL available for background upload")
+        })?;
+
+    let song_file_hash = args
+        .file_hash
+        .map(|hash| hash.trim().to_string())
+        .filter(|hash| !hash.is_empty());
+    let scope = match &song_file_hash {
+        Some(file_hash) => app_core::UploadScope::Song {
+            file_hash: file_hash.clone(),
+        },
+        None => app_core::UploadScope::Library,
+    };
+    let song_title = args
+        .song_title
+        .map(|title| title.trim().to_string())
+        .filter(|title| !title.is_empty());
+
+    let created = app_core::global_upload_token_manager().create_token(
+        scope,
+        song_title,
+        app_core::configured_token_ttl(),
+        app_core::remote_bg_upload::DEFAULT_TOKEN_MAX_USES,
+    );
+    let upload_url = format!("{base}/bg-upload?token={}", created.token);
+    let qr_svg = app_core::qr_svg_for_url(&upload_url);
+
+    Ok(json!({
+        "session_id": created.session_id,
+        "upload_url": upload_url,
+        "qr_svg": qr_svg,
+        "expires_at_unix": created.expires_at_unix,
+        "song_file_hash": song_file_hash,
+    }))
+}
+
+fn revoke_background_upload_session_cmd(payload: Value) -> CmdResult {
+    #[derive(Deserialize)]
+    struct Args {
+        #[serde(alias = "sessionId")]
+        session_id: String,
+    }
+    let args: Args = deserialize(payload)?;
+    let revoked = app_core::global_upload_token_manager().revoke_session(&args.session_id);
+    Ok(json!({ "revoked": revoked }))
 }
