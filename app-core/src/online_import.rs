@@ -33,6 +33,10 @@ const DEFAULT_MAX_DURATION_SECS: u64 = 1800;
 const DEFAULT_MAX_FILESIZE_MB: u64 = 500;
 const DEFAULT_DOWNLOAD_TIMEOUT_SECS: u64 = 300;
 const DEFAULT_PROBE_TIMEOUT_SECS: u64 = 45;
+const JS_RUNTIME_VERSION_TIMEOUT_SECS: u64 = 3;
+const DENO_MIN_RECOMMENDED: (u64, u64, u64) = (2, 3, 0);
+const NODE_MIN_RECOMMENDED: (u64, u64, u64) = (22, 0, 0);
+const NO_JS_RUNTIME_WARNING: &str = "No JavaScript runtime (Deno or Node.js) was found. YouTube imports may miss formats or fail JS challenges. Install Deno 2.3+ (recommended) or Node.js 22+, or set NIGHTINGALE_DENO_PATH / NIGHTINGALE_NODE_PATH.";
 
 const YOUTUBE_HOSTS: &[&str] = &[
     "youtube.com",
@@ -125,13 +129,59 @@ pub struct OnlineImportProgress {
     pub percent: Option<u8>,
 }
 
+/// Supported JavaScript runtime engines for `yt-dlp` YouTube EJS challenges.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[ts(export)]
+#[serde(rename_all = "snake_case")]
+pub enum JsRuntimeKind {
+    Deno,
+    Node,
+}
+
+impl JsRuntimeKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Deno => "deno",
+            Self::Node => "node",
+        }
+    }
+}
+
+impl fmt::Display for JsRuntimeKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Metadata describing a discovered local JavaScript runtime binary.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[ts(export)]
+pub struct DetectedJsRuntime {
+    pub kind: JsRuntimeKind,
+    pub path: String,
+    pub source: String,
+    pub version: Option<String>,
+    pub meets_recommended_version: bool,
+}
+
+/// Overall JavaScript runtime availability and diagnostic status for YouTube imports.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[ts(export)]
+pub struct JsRuntimeStatus {
+    pub available: bool,
+    pub selected: Option<DetectedJsRuntime>,
+    pub warning: Option<String>,
+}
+
 /// Result of a completed online import pipeline run.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CompletedImport {
     pub metadata: OnlineVideoMetadata,
     pub final_path: PathBuf,
     pub file_hash: String,
     pub album_art_path: Option<PathBuf>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
 }
 
 /// Configurable safety limits for online imports.
@@ -187,6 +237,12 @@ pub enum OnlineImportError {
     GeoRestricted(String),
     AgeRestricted(String),
     LoginRequired(String),
+    MembershipRequired(String),
+    AuthExpired(String),
+    BrowserLocked(String),
+    BrowserProfileNotFound(String),
+    BrowserPermissionDenied(String),
+    CookieInvalid(String),
     LiveStreamUnsupported,
     DurationExceeded { actual_secs: u64, max_secs: u64 },
     FileSizeExceeded { max_mb: u64 },
@@ -214,6 +270,12 @@ impl OnlineImportError {
             Self::GeoRestricted(_) => "geo_restricted",
             Self::AgeRestricted(_) => "age_restricted",
             Self::LoginRequired(_) => "login_required",
+            Self::MembershipRequired(_) => "membership_required",
+            Self::AuthExpired(_) => "auth_expired",
+            Self::BrowserLocked(_) => "browser_locked",
+            Self::BrowserProfileNotFound(_) => "browser_profile_not_found",
+            Self::BrowserPermissionDenied(_) => "browser_permission_denied",
+            Self::CookieInvalid(_) => "cookie_invalid",
             Self::LiveStreamUnsupported => "live_stream_unsupported",
             Self::DurationExceeded { .. } => "duration_exceeded",
             Self::FileSizeExceeded { .. } => "file_size_exceeded",
@@ -236,7 +298,19 @@ impl fmt::Display for OnlineImportError {
             Self::PrivateOrDeleted(msg) => write!(f, "Video is private or unavailable: {msg}"),
             Self::GeoRestricted(msg) => write!(f, "Video is geo-restricted: {msg}"),
             Self::AgeRestricted(msg) => write!(f, "Video is age-restricted: {msg}"),
-            Self::LoginRequired(msg) => write!(f, "Video requires login or membership: {msg}"),
+            Self::LoginRequired(msg) => write!(f, "Video requires login: {msg}"),
+            Self::MembershipRequired(msg) => {
+                write!(f, "Video requires channel membership or VIP: {msg}")
+            }
+            Self::AuthExpired(msg) => write!(f, "Saved authentication has expired: {msg}"),
+            Self::BrowserLocked(msg) => write!(f, "Browser cookie database is locked: {msg}"),
+            Self::BrowserProfileNotFound(msg) => {
+                write!(f, "Browser profile or cookies database not found: {msg}")
+            }
+            Self::BrowserPermissionDenied(msg) => {
+                write!(f, "Permission denied reading browser cookies: {msg}")
+            }
+            Self::CookieInvalid(msg) => write!(f, "Invalid cookies or auth configuration: {msg}"),
             Self::LiveStreamUnsupported => write!(f, "Live streams are not supported for import"),
             Self::DurationExceeded {
                 actual_secs,
@@ -849,6 +923,377 @@ pub fn find_ffmpeg() -> Option<PathBuf> {
     find_in_path(binary_name)
 }
 
+#[derive(Debug, Clone, Default)]
+struct JsRuntimeSearchEnv {
+    preferred_runtime: Option<String>,
+    deno_env_path: Option<PathBuf>,
+    node_env_path: Option<PathBuf>,
+    exe_dir: Option<PathBuf>,
+    vendor_dir: PathBuf,
+    path_dirs: Vec<PathBuf>,
+    home_dir: Option<PathBuf>,
+    system_node_paths: Vec<PathBuf>,
+}
+
+impl JsRuntimeSearchEnv {
+    fn from_system() -> Self {
+        let preferred_runtime = std::env::var("NIGHTINGALE_JS_RUNTIME")
+            .ok()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+
+        let deno_env_path = std::env::var_os("NIGHTINGALE_DENO_PATH")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+
+        let node_env_path = std::env::var_os("NIGHTINGALE_NODE_PATH")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf));
+
+        let path_dirs = std::env::var_os("PATH")
+            .map(|v| std::env::split_paths(&v).collect())
+            .unwrap_or_default();
+
+        let home_dir = dirs::home_dir();
+
+        let system_node_paths = if cfg!(windows) {
+            vec![PathBuf::from(r"C:\Program Files\nodejs\node.exe")]
+        } else {
+            vec![
+                PathBuf::from("/usr/local/bin/node"),
+                PathBuf::from("/opt/homebrew/bin/node"),
+                PathBuf::from("/usr/bin/node"),
+            ]
+        };
+
+        Self {
+            preferred_runtime,
+            deno_env_path,
+            node_env_path,
+            exe_dir,
+            vendor_dir: vendor_dir(),
+            path_dirs,
+            home_dir,
+            system_node_paths,
+        }
+    }
+}
+
+fn js_runtime_binary_name(kind: JsRuntimeKind) -> &'static str {
+    match (kind, cfg!(windows)) {
+        (JsRuntimeKind::Deno, true) => "deno.exe",
+        (JsRuntimeKind::Deno, false) => "deno",
+        (JsRuntimeKind::Node, true) => "node.exe",
+        (JsRuntimeKind::Node, false) => "node",
+    }
+}
+
+fn bundled_candidate_dirs(exe_dir: &Path) -> Vec<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut dirs = vec![exe_dir.to_path_buf(), exe_dir.join("resources")];
+        if let Some(parent) = exe_dir.parent() {
+            dirs.push(parent.join("Resources"));
+        }
+        dirs
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        vec![exe_dir.to_path_buf(), exe_dir.join("resources")]
+    }
+}
+
+fn find_deno_candidate(env: &JsRuntimeSearchEnv) -> Option<(PathBuf, &'static str)> {
+    let bin = js_runtime_binary_name(JsRuntimeKind::Deno);
+
+    if let Some(exe_dir) = &env.exe_dir {
+        for dir in bundled_candidate_dirs(exe_dir) {
+            let candidate = dir.join(bin);
+            if candidate.is_file() {
+                return Some((candidate, "bundled"));
+            }
+        }
+    }
+
+    let vendor_candidate = env.vendor_dir.join(bin);
+    if vendor_candidate.is_file() {
+        return Some((vendor_candidate, "vendor"));
+    }
+
+    for dir in &env.path_dirs {
+        let candidate = dir.join(bin);
+        if candidate.is_file() {
+            return Some((candidate, "path"));
+        }
+    }
+
+    if let Some(home) = &env.home_dir {
+        let user_candidate = home.join(".deno").join("bin").join(bin);
+        if user_candidate.is_file() {
+            return Some((user_candidate, "user_install"));
+        }
+    }
+
+    None
+}
+
+fn find_node_candidate(env: &JsRuntimeSearchEnv) -> Option<(PathBuf, &'static str)> {
+    let bin = js_runtime_binary_name(JsRuntimeKind::Node);
+
+    if let Some(exe_dir) = &env.exe_dir {
+        for dir in bundled_candidate_dirs(exe_dir) {
+            let candidate = dir.join(bin);
+            if candidate.is_file() {
+                return Some((candidate, "bundled"));
+            }
+        }
+    }
+
+    let vendor_candidate = env.vendor_dir.join(bin);
+    if vendor_candidate.is_file() {
+        return Some((vendor_candidate, "vendor"));
+    }
+
+    for dir in &env.path_dirs {
+        let candidate = dir.join(bin);
+        if candidate.is_file() {
+            return Some((candidate, "path"));
+        }
+    }
+
+    for candidate in &env.system_node_paths {
+        if candidate.is_file() {
+            return Some((candidate.clone(), "system"));
+        }
+    }
+
+    None
+}
+
+fn parse_semver_triple(raw: &str) -> Option<(u64, u64, u64)> {
+    for line in raw.lines() {
+        for token in line.split_whitespace() {
+            let trimmed = token
+                .trim_matches(|c: char| matches!(c, '(' | ')' | ',' | ';'))
+                .trim_start_matches(['v', 'V']);
+            let core = trimmed.split(['-', '+']).next().unwrap_or_default();
+            let mut parts = core.split('.');
+            let (Some(maj), Some(min), Some(patch), None) =
+                (parts.next(), parts.next(), parts.next(), parts.next())
+            else {
+                continue;
+            };
+            if let (Ok(maj), Ok(min), Ok(patch)) =
+                (maj.parse::<u64>(), min.parse::<u64>(), patch.parse::<u64>())
+            {
+                return Some((maj, min, patch));
+            }
+        }
+    }
+    None
+}
+
+fn probe_js_runtime_version(_kind: JsRuntimeKind, path: &Path) -> Option<String> {
+    let mut cmd = silent_command(path);
+    cmd.arg("--version");
+    let output = run_command_with_timeout(
+        &mut cmd,
+        Duration::from_secs(JS_RUNTIME_VERSION_TIMEOUT_SECS),
+    )
+    .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let trimmed = stdout.trim();
+    if !trimmed.is_empty() {
+        return Some(trimmed.to_string());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let trimmed_err = stderr.trim();
+    if !trimmed_err.is_empty() {
+        Some(trimmed_err.to_string())
+    } else {
+        None
+    }
+}
+
+fn resolve_js_runtime_with<F>(env: &JsRuntimeSearchEnv, probe_version: F) -> JsRuntimeStatus
+where
+    F: Fn(JsRuntimeKind, &Path) -> Option<String>,
+{
+    let prefer_node = env
+        .preferred_runtime
+        .as_deref()
+        .is_some_and(|v| v.eq_ignore_ascii_case("node"));
+
+    let found: Option<(JsRuntimeKind, PathBuf, &'static str)> = if prefer_node {
+        env.node_env_path
+            .as_ref()
+            .filter(|p| p.is_file())
+            .map(|p| (JsRuntimeKind::Node, p.clone(), "env_override"))
+            .or_else(|| find_node_candidate(env).map(|(p, src)| (JsRuntimeKind::Node, p, src)))
+            .or_else(|| {
+                env.deno_env_path
+                    .as_ref()
+                    .filter(|p| p.is_file())
+                    .map(|p| (JsRuntimeKind::Deno, p.clone(), "env_override"))
+            })
+            .or_else(|| find_deno_candidate(env).map(|(p, src)| (JsRuntimeKind::Deno, p, src)))
+    } else {
+        env.deno_env_path
+            .as_ref()
+            .filter(|p| p.is_file())
+            .map(|p| (JsRuntimeKind::Deno, p.clone(), "env_override"))
+            .or_else(|| {
+                env.node_env_path
+                    .as_ref()
+                    .filter(|p| p.is_file())
+                    .map(|p| (JsRuntimeKind::Node, p.clone(), "env_override"))
+            })
+            .or_else(|| find_deno_candidate(env).map(|(p, src)| (JsRuntimeKind::Deno, p, src)))
+            .or_else(|| find_node_candidate(env).map(|(p, src)| (JsRuntimeKind::Node, p, src)))
+    };
+
+    let Some((kind, path, source)) = found else {
+        return JsRuntimeStatus {
+            available: false,
+            selected: None,
+            warning: Some(NO_JS_RUNTIME_WARNING.to_string()),
+        };
+    };
+
+    let raw_version = probe_version(kind, &path);
+    let parsed_semver = raw_version.as_deref().and_then(parse_semver_triple);
+    let version = parsed_semver.map(|(maj, min, patch)| format!("{maj}.{min}.{patch}"));
+
+    let (min_recommended, min_label, kind_label) = match kind {
+        JsRuntimeKind::Deno => (DENO_MIN_RECOMMENDED, "2.3.0+", "Deno"),
+        JsRuntimeKind::Node => (NODE_MIN_RECOMMENDED, "22.0.0+", "Node.js"),
+    };
+
+    let (meets_recommended_version, warning) = match parsed_semver {
+        Some(ver) if ver >= min_recommended => (true, None),
+        Some((maj, min, patch)) => (
+            false,
+            Some(format!(
+                "Detected {kind_label} {maj}.{min}.{patch} is older than the recommended {min_label} for yt-dlp YouTube JS challenges. Upgrade {kind_label} for full format support."
+            )),
+        ),
+        None => (
+            false,
+            Some(format!(
+                "Detected {kind_label} at {} but could not determine its version. YouTube extraction may be degraded if it is older than {min_label}.",
+                path.display()
+            )),
+        ),
+    };
+
+    JsRuntimeStatus {
+        available: true,
+        selected: Some(DetectedJsRuntime {
+            kind,
+            path: path.to_string_lossy().into_owned(),
+            source: source.to_string(),
+            version,
+            meets_recommended_version,
+        }),
+        warning,
+    }
+}
+
+/// Deterministically discovers a JavaScript runtime (`deno` preferred, `node` fallback)
+/// for `yt-dlp` YouTube EJS extraction and checks whether it meets the recommended version.
+pub fn detect_js_runtime() -> JsRuntimeStatus {
+    let env = JsRuntimeSearchEnv::from_system();
+    resolve_js_runtime_with(&env, probe_js_runtime_version)
+}
+
+fn apply_yt_dlp_js_runtime_status(
+    cmd: &mut Command,
+    platform: OnlineVideoPlatform,
+    status: &JsRuntimeStatus,
+) {
+    if platform != OnlineVideoPlatform::YouTube {
+        return;
+    }
+
+    if let Some(rt) = &status.selected {
+        cmd.arg("--no-js-runtimes")
+            .arg("--js-runtimes")
+            .arg(format!("{}:{}", rt.kind.as_str(), rt.path));
+    } else {
+        tracing::warn!(
+            "[online_import] No JS runtime (deno/node) detected; YouTube extraction may be missing formats"
+        );
+    }
+}
+
+/// Applies deterministic `--no-js-runtimes --js-runtimes <deno|node>:<path>` arguments
+/// to a `yt-dlp` [`Command`] when extracting from YouTube.
+///
+/// Per `yt-dlp` EJS documentation and Issue #14867, `--no-js-runtimes` clears the
+/// default `deno`-only runtime list so `--js-runtimes node:<path>` or
+/// `--js-runtimes deno:<path>` deterministically uses our resolved binary.
+///
+/// Non-YouTube platforms (such as Bilibili) are left completely untouched.
+pub fn apply_yt_dlp_js_runtime_args(
+    cmd: &mut Command,
+    platform: OnlineVideoPlatform,
+) -> JsRuntimeStatus {
+    if platform != OnlineVideoPlatform::YouTube {
+        return JsRuntimeStatus {
+            available: true,
+            selected: None,
+            warning: None,
+        };
+    }
+
+    let status = detect_js_runtime();
+    apply_yt_dlp_js_runtime_status(cmd, platform, &status);
+    status
+}
+
+/// Inspects `yt-dlp` stderr output for JavaScript runtime / EJS warnings that may
+/// indicate missing YouTube formats even when `yt-dlp` exits successfully.
+pub fn detect_yt_dlp_js_runtime_stderr_warning(stderr: &str) -> Option<String> {
+    let lower = stderr.to_ascii_lowercase();
+    let has_js_warning = lower.contains("no supported javascript runtime")
+        || lower.contains("some formats may be missing")
+        || (lower.contains("jsc") && lower.contains("no supported"));
+    if !has_js_warning {
+        return None;
+    }
+
+    let matched_line = stderr
+        .lines()
+        .map(str::trim)
+        .find(|line| {
+            let l = line.to_ascii_lowercase();
+            l.contains("no supported javascript runtime")
+                || l.contains("some formats may be missing")
+                || (l.contains("jsc") && l.contains("no supported"))
+        })
+        .map(crate::online_auth::redact_sensitive_text);
+
+    Some(match matched_line {
+        Some(line) if !line.is_empty() => format!(
+            "yt-dlp reported a YouTube JavaScript runtime warning ({line}). Install Deno 2.3+ (recommended) or Node.js 22+ for full format support."
+        ),
+        _ => "yt-dlp reported a YouTube JavaScript runtime warning; some formats may be missing. Install Deno 2.3+ (recommended) or Node.js 22+ for full format support.".to_string(),
+    })
+}
+
+fn push_unique_warning(warnings: &mut Vec<String>, warning: String) {
+    if !warning.trim().is_empty() && !warnings.iter().any(|existing| existing == &warning) {
+        warnings.push(warning);
+    }
+}
+
 // ─── yt-dlp Error Classification & Metadata Parsing ──────────────────────────
 
 fn summarize_stderr(stderr: &str) -> String {
@@ -870,7 +1315,35 @@ fn summarize_stderr(stderr: &str) -> String {
 /// Classifies `yt-dlp` stderr output into a structured [`OnlineImportError`].
 pub fn classify_yt_dlp_stderr(stderr: &str) -> OnlineImportError {
     let lower = stderr.to_ascii_lowercase();
-    let summary = summarize_stderr(stderr);
+    let summary = crate::online_auth::redact_sensitive_text(&summarize_stderr(stderr));
+
+    if lower.contains("could not copy chrome cookie database")
+        || lower.contains("database is locked")
+        || (lower.contains("permissionerror") && lower.contains("cookies"))
+        || (lower.contains("failed to decrypt") && lower.contains("dpapi"))
+        || lower.contains("cookie database is locked")
+        || lower.contains("browser is running")
+    {
+        return OnlineImportError::BrowserLocked(summary);
+    }
+
+    if (lower.contains("could not find")
+        && (lower.contains("profile") || lower.contains("cookies database")))
+        || (lower.contains("no such file or directory") && lower.contains("cookies"))
+    {
+        return OnlineImportError::BrowserProfileNotFound(summary);
+    }
+
+    if lower.contains("operation not permitted")
+        || lower.contains("full disk access")
+        || lower.contains("keychain")
+        || lower.contains("keyring")
+        || lower.contains("secretstorage")
+        || lower.contains("access is denied")
+        || (lower.contains("permission denied") && lower.contains("cookie"))
+    {
+        return OnlineImportError::BrowserPermissionDenied(summary);
+    }
 
     if lower.contains("live event")
         || lower.contains("live stream")
@@ -924,18 +1397,26 @@ pub fn classify_yt_dlp_stderr(stderr: &str) -> OnlineImportError {
         return OnlineImportError::AgeRestricted(summary);
     }
 
-    if lower.contains("confirm you're not a bot")
-        || lower.contains("confirm you\u{2019}re not a bot")
-        || lower.contains("login required")
-        || lower.contains("please log in")
-        || lower.contains("members-only")
+    if lower.contains("members-only")
         || lower.contains("members only")
         || lower.contains("join this channel")
         || lower.contains("requires payment")
         || lower.contains("vip only")
-        || lower.contains("use --cookies")
+        || lower.contains("need vip")
         || stderr.contains("大会员")
+        || stderr.contains("充电专属")
+        || stderr.contains("付费视频")
+    {
+        return OnlineImportError::MembershipRequired(summary);
+    }
+
+    if lower.contains("confirm you're not a bot")
+        || lower.contains("confirm you\u{2019}re not a bot")
+        || lower.contains("login required")
+        || lower.contains("please log in")
+        || lower.contains("use --cookies")
         || stderr.contains("需要登录")
+        || stderr.contains("请先登录")
     {
         return OnlineImportError::LoginRequired(summary);
     }
@@ -1087,6 +1568,26 @@ pub trait YtDlpRunner: Send + Sync {
         max_filesize_mb: u64,
         timeout: Duration,
     ) -> Result<PathBuf, OnlineImportError>;
+
+    fn probe_metadata_with_warnings(
+        &self,
+        parsed: &ParsedOnlineUrl,
+        timeout: Duration,
+    ) -> Result<(OnlineVideoMetadata, Vec<String>), OnlineImportError> {
+        self.probe_metadata(parsed, timeout)
+            .map(|meta| (meta, Vec::new()))
+    }
+
+    fn download_media_with_warnings(
+        &self,
+        parsed: &ParsedOnlineUrl,
+        dest_dir: &Path,
+        max_filesize_mb: u64,
+        timeout: Duration,
+    ) -> Result<(PathBuf, Vec<String>), OnlineImportError> {
+        self.download_media(parsed, dest_dir, max_filesize_mb, timeout)
+            .map(|path| (path, Vec::new()))
+    }
 }
 
 /// Production [`YtDlpRunner`] that invokes `yt-dlp` directly with discrete arguments and no cookies.
@@ -1099,7 +1600,7 @@ impl RealYtDlpRunner {
     }
 }
 
-fn run_command_with_timeout(
+pub(crate) fn run_command_with_timeout(
     cmd: &mut Command,
     timeout: Duration,
 ) -> Result<Output, OnlineImportError> {
@@ -1204,28 +1705,8 @@ impl YtDlpRunner for RealYtDlpRunner {
         parsed: &ParsedOnlineUrl,
         timeout: Duration,
     ) -> Result<OnlineVideoMetadata, OnlineImportError> {
-        let yt_dlp = find_yt_dlp().ok_or(OnlineImportError::ToolMissing { tool: "yt-dlp" })?;
-
-        let mut cmd = silent_command(&yt_dlp);
-        cmd.arg("--no-playlist")
-            .arg("--no-exec")
-            .arg("--no-config")
-            .arg("--no-cookies")
-            .arg("--socket-timeout")
-            .arg(YT_DLP_SOCKET_TIMEOUT_SECS)
-            .arg("--dump-single-json")
-            .arg("--skip-download")
-            .arg("--")
-            .arg(&parsed.canonical_url);
-
-        let output = run_command_with_timeout(&mut cmd, timeout)?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(classify_yt_dlp_stderr(&stderr));
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        parse_yt_dlp_metadata_json(parsed, &stdout)
+        self.probe_metadata_with_warnings(parsed, timeout)
+            .map(|(meta, _)| meta)
     }
 
     fn download_media(
@@ -1235,18 +1716,74 @@ impl YtDlpRunner for RealYtDlpRunner {
         max_filesize_mb: u64,
         timeout: Duration,
     ) -> Result<PathBuf, OnlineImportError> {
+        self.download_media_with_warnings(parsed, dest_dir, max_filesize_mb, timeout)
+            .map(|(path, _)| path)
+    }
+
+    fn probe_metadata_with_warnings(
+        &self,
+        parsed: &ParsedOnlineUrl,
+        timeout: Duration,
+    ) -> Result<(OnlineVideoMetadata, Vec<String>), OnlineImportError> {
+        let yt_dlp = find_yt_dlp().ok_or(OnlineImportError::ToolMissing { tool: "yt-dlp" })?;
+
+        let auth_args = crate::online_auth::resolve_yt_dlp_auth_args(parsed.platform)?;
+        let mut cmd = silent_command(&yt_dlp);
+        cmd.arg("--no-playlist").arg("--no-exec").arg("--no-config");
+        crate::online_auth::apply_yt_dlp_auth_args(&mut cmd, &auth_args);
+        let js_status = apply_yt_dlp_js_runtime_args(&mut cmd, parsed.platform);
+        cmd.arg("--socket-timeout")
+            .arg(YT_DLP_SOCKET_TIMEOUT_SECS)
+            .arg("--dump-single-json")
+            .arg("--skip-download")
+            .arg("--")
+            .arg(&parsed.canonical_url);
+
+        let output = run_command_with_timeout(&mut cmd, timeout)?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if !output.status.success() {
+            return Err(classify_yt_dlp_stderr(&stderr));
+        }
+
+        let mut warnings = Vec::new();
+        if parsed.platform == OnlineVideoPlatform::YouTube {
+            if let Some(warning) = js_status.warning {
+                push_unique_warning(&mut warnings, warning);
+            }
+            if let Some(stderr_warning) = detect_yt_dlp_js_runtime_stderr_warning(&stderr) {
+                tracing::warn!(
+                    platform = %parsed.platform,
+                    video_id = %parsed.video_id,
+                    "[online_import] {stderr_warning}"
+                );
+                push_unique_warning(&mut warnings, stderr_warning);
+            }
+        }
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let metadata = parse_yt_dlp_metadata_json(parsed, &stdout)?;
+        Ok((metadata, warnings))
+    }
+
+    fn download_media_with_warnings(
+        &self,
+        parsed: &ParsedOnlineUrl,
+        dest_dir: &Path,
+        max_filesize_mb: u64,
+        timeout: Duration,
+    ) -> Result<(PathBuf, Vec<String>), OnlineImportError> {
         let yt_dlp = find_yt_dlp().ok_or(OnlineImportError::ToolMissing { tool: "yt-dlp" })?;
         let ffmpeg = find_ffmpeg().ok_or(OnlineImportError::ToolMissing { tool: "ffmpeg" })?;
 
         let output_template = dest_dir.join("media.%(ext)s");
         let max_filesize_arg = format!("{max_filesize_mb}M");
 
+        let auth_args = crate::online_auth::resolve_yt_dlp_auth_args(parsed.platform)?;
         let mut cmd = silent_command(&yt_dlp);
-        cmd.arg("--no-playlist")
-            .arg("--no-exec")
-            .arg("--no-config")
-            .arg("--no-cookies")
-            .arg("--socket-timeout")
+        cmd.arg("--no-playlist").arg("--no-exec").arg("--no-config");
+        crate::online_auth::apply_yt_dlp_auth_args(&mut cmd, &auth_args);
+        let js_status = apply_yt_dlp_js_runtime_args(&mut cmd, parsed.platform);
+        cmd.arg("--socket-timeout")
             .arg(YT_DLP_SOCKET_TIMEOUT_SECS)
             .arg("--ffmpeg-location")
             .arg(&ffmpeg)
@@ -1262,8 +1799,8 @@ impl YtDlpRunner for RealYtDlpRunner {
             .arg(&parsed.canonical_url);
 
         let output = run_command_with_timeout(&mut cmd, timeout)?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
         if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(match classify_yt_dlp_stderr(&stderr) {
                 OnlineImportError::FileSizeExceeded { .. } => OnlineImportError::FileSizeExceeded {
                     max_mb: max_filesize_mb,
@@ -1272,7 +1809,23 @@ impl YtDlpRunner for RealYtDlpRunner {
             });
         }
 
-        find_downloaded_media_file(dest_dir)
+        let mut warnings = Vec::new();
+        if parsed.platform == OnlineVideoPlatform::YouTube {
+            if let Some(warning) = js_status.warning {
+                push_unique_warning(&mut warnings, warning);
+            }
+            if let Some(stderr_warning) = detect_yt_dlp_js_runtime_stderr_warning(&stderr) {
+                tracing::warn!(
+                    platform = %parsed.platform,
+                    video_id = %parsed.video_id,
+                    "[online_import] {stderr_warning}"
+                );
+                push_unique_warning(&mut warnings, stderr_warning);
+            }
+        }
+
+        let path = find_downloaded_media_file(dest_dir)?;
+        Ok((path, warnings))
     }
 }
 
@@ -1512,7 +2065,12 @@ pub fn execute_import_pipeline<R: YtDlpRunner>(
         percent: Some(5),
     });
 
-    let metadata = runner.probe_metadata(parsed, Duration::from_secs(limits.probe_timeout_secs))?;
+    let mut warnings = Vec::new();
+    let (metadata, probe_warnings) = runner
+        .probe_metadata_with_warnings(parsed, Duration::from_secs(limits.probe_timeout_secs))?;
+    for warning in probe_warnings {
+        push_unique_warning(&mut warnings, warning);
+    }
 
     if metadata.is_live {
         return Err(OnlineImportError::LiveStreamUnsupported);
@@ -1537,12 +2095,15 @@ pub fn execute_import_pipeline<R: YtDlpRunner>(
         percent: Some(25),
     });
 
-    let downloaded_path = runner.download_media(
+    let (downloaded_path, download_warnings) = runner.download_media_with_warnings(
         parsed,
         temp_dir.path(),
         limits.max_filesize_mb,
         Duration::from_secs(limits.download_timeout_secs),
     )?;
+    for warning in download_warnings {
+        push_unique_warning(&mut warnings, warning);
+    }
 
     let file_meta = fs::metadata(&downloaded_path)?;
     let max_bytes = limits.max_filesize_mb.saturating_mul(1024 * 1024);
@@ -1605,6 +2166,7 @@ pub fn execute_import_pipeline<R: YtDlpRunner>(
         final_path,
         file_hash,
         album_art_path,
+        warnings,
     })
 }
 
@@ -1887,8 +2449,26 @@ mod tests {
         );
         assert_eq!(
             classify_yt_dlp_stderr("ERROR: 本视频为大会员专享").code(),
+            "membership_required"
+        );
+        assert_eq!(
+            classify_yt_dlp_stderr("ERROR: 请先登录后观看").code(),
             "login_required"
         );
+        assert_eq!(
+            classify_yt_dlp_stderr("ERROR: Could not copy Chrome cookie database").code(),
+            "browser_locked"
+        );
+        assert_eq!(
+            classify_yt_dlp_stderr("ERROR: could not find firefox cookies database").code(),
+            "browser_profile_not_found"
+        );
+        assert_eq!(
+            classify_yt_dlp_stderr("ERROR: Operation not permitted reading Safari cookies").code(),
+            "browser_permission_denied"
+        );
+        let redacted_err = classify_yt_dlp_stderr("ERROR: SESSDATA=super_secret_token failed");
+        assert!(!redacted_err.to_string().contains("super_secret_token"));
         assert_eq!(
             classify_yt_dlp_stderr("ERROR: This live event will begin in 2 hours").code(),
             "live_stream_unsupported"
@@ -2245,5 +2825,285 @@ mod tests {
         assert_eq!(sanitize_filename_component("   !!!   "), "media");
         let long = "a".repeat(100);
         assert_eq!(sanitize_filename_component(&long).len(), 64);
+    }
+
+    // ── JS Runtime Discovery, CLI Args, Version & Warning Tests ──────────────
+
+    fn touch_fake_bin(dir: &Path, name: &str) -> PathBuf {
+        fs::create_dir_all(dir).expect("create fake bin dir");
+        let path = dir.join(name);
+        fs::write(&path, b"#!/bin/sh\n").expect("write fake bin");
+        path
+    }
+
+    #[test]
+    fn js_runtime_prefers_deno_over_node() {
+        let root = make_test_dir("js_deno_priority");
+        let path_dir = root.join("bin");
+        let deno_path = touch_fake_bin(&path_dir, js_runtime_binary_name(JsRuntimeKind::Deno));
+        let _node_path = touch_fake_bin(&path_dir, js_runtime_binary_name(JsRuntimeKind::Node));
+
+        let env = JsRuntimeSearchEnv {
+            path_dirs: vec![path_dir],
+            vendor_dir: root.join("vendor"),
+            ..JsRuntimeSearchEnv::default()
+        };
+
+        let status = resolve_js_runtime_with(&env, |kind, _| match kind {
+            JsRuntimeKind::Deno => Some("deno 2.3.5 (stable, release, x86_64)".to_string()),
+            JsRuntimeKind::Node => Some("v22.14.0".to_string()),
+        });
+
+        assert!(status.available);
+        assert_eq!(status.warning, None);
+        let selected = status.selected.expect("should select deno");
+        assert_eq!(selected.kind, JsRuntimeKind::Deno);
+        assert_eq!(selected.path, deno_path.to_string_lossy());
+        assert_eq!(selected.source, "path");
+        assert_eq!(selected.version.as_deref(), Some("2.3.5"));
+        assert!(selected.meets_recommended_version);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn js_runtime_falls_back_to_node_when_deno_absent() {
+        let root = make_test_dir("js_node_fallback");
+        let path_dir = root.join("bin");
+        let node_path = touch_fake_bin(&path_dir, js_runtime_binary_name(JsRuntimeKind::Node));
+
+        let env = JsRuntimeSearchEnv {
+            path_dirs: vec![path_dir],
+            vendor_dir: root.join("vendor"),
+            ..JsRuntimeSearchEnv::default()
+        };
+
+        let status = resolve_js_runtime_with(&env, |_, _| Some("v22.14.0".to_string()));
+
+        assert!(status.available);
+        assert_eq!(status.warning, None);
+        let selected = status.selected.expect("should fall back to node");
+        assert_eq!(selected.kind, JsRuntimeKind::Node);
+        assert_eq!(selected.path, node_path.to_string_lossy());
+        assert_eq!(selected.source, "path");
+        assert_eq!(selected.version.as_deref(), Some("22.14.0"));
+        assert!(selected.meets_recommended_version);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn js_runtime_respects_preference_and_env_override_precedence() {
+        let root = make_test_dir("js_env_overrides");
+        let bundled_dir = root.join("exe");
+        let vendor = root.join("vendor");
+        let custom_dir = root.join("custom");
+
+        let _bundled_deno =
+            touch_fake_bin(&bundled_dir, js_runtime_binary_name(JsRuntimeKind::Deno));
+        let vendor_node = touch_fake_bin(&vendor, js_runtime_binary_name(JsRuntimeKind::Node));
+        let override_deno =
+            touch_fake_bin(&custom_dir, js_runtime_binary_name(JsRuntimeKind::Deno));
+        let override_node =
+            touch_fake_bin(&custom_dir, js_runtime_binary_name(JsRuntimeKind::Node));
+
+        // 1. NIGHTINGALE_JS_RUNTIME=node picks vendor Node ahead of bundled Deno
+        let prefer_node_env = JsRuntimeSearchEnv {
+            preferred_runtime: Some("node".to_string()),
+            exe_dir: Some(bundled_dir.clone()),
+            vendor_dir: vendor.clone(),
+            ..JsRuntimeSearchEnv::default()
+        };
+        let status = resolve_js_runtime_with(&prefer_node_env, |_, _| Some("v22.14.0".to_string()));
+        let selected = status.selected.expect("should select vendor node");
+        assert_eq!(selected.kind, JsRuntimeKind::Node);
+        assert_eq!(selected.path, vendor_node.to_string_lossy());
+        assert_eq!(selected.source, "vendor");
+
+        // 2. NIGHTINGALE_DENO_PATH overrides bundled/vendor/PATH
+        let deno_override_env = JsRuntimeSearchEnv {
+            deno_env_path: Some(override_deno.clone()),
+            node_env_path: Some(override_node.clone()),
+            exe_dir: Some(bundled_dir.clone()),
+            vendor_dir: vendor.clone(),
+            ..JsRuntimeSearchEnv::default()
+        };
+        let status = resolve_js_runtime_with(&deno_override_env, |_, _| {
+            Some("deno 2.3.5 (stable)".to_string())
+        });
+        let selected = status
+            .selected
+            .expect("should select NIGHTINGALE_DENO_PATH");
+        assert_eq!(selected.kind, JsRuntimeKind::Deno);
+        assert_eq!(selected.path, override_deno.to_string_lossy());
+        assert_eq!(selected.source, "env_override");
+
+        // 3. NIGHTINGALE_JS_RUNTIME=node + both overrides picks NIGHTINGALE_NODE_PATH
+        let node_override_env = JsRuntimeSearchEnv {
+            preferred_runtime: Some("node".to_string()),
+            deno_env_path: Some(override_deno),
+            node_env_path: Some(override_node.clone()),
+            exe_dir: Some(bundled_dir),
+            vendor_dir: vendor,
+            ..JsRuntimeSearchEnv::default()
+        };
+        let status =
+            resolve_js_runtime_with(&node_override_env, |_, _| Some("v22.14.0".to_string()));
+        let selected = status
+            .selected
+            .expect("should select NIGHTINGALE_NODE_PATH");
+        assert_eq!(selected.kind, JsRuntimeKind::Node);
+        assert_eq!(selected.path, override_node.to_string_lossy());
+        assert_eq!(selected.source, "env_override");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn js_runtime_cli_args_applied_for_youtube_and_skipped_for_bilibili() {
+        let deno_status = JsRuntimeStatus {
+            available: true,
+            selected: Some(DetectedJsRuntime {
+                kind: JsRuntimeKind::Deno,
+                path: "/usr/local/bin/deno".to_string(),
+                source: "path".to_string(),
+                version: Some("2.3.5".to_string()),
+                meets_recommended_version: true,
+            }),
+            warning: None,
+        };
+
+        let mut yt_deno_cmd = Command::new("yt-dlp");
+        apply_yt_dlp_js_runtime_status(
+            &mut yt_deno_cmd,
+            OnlineVideoPlatform::YouTube,
+            &deno_status,
+        );
+        let yt_deno_args: Vec<String> = yt_deno_cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            yt_deno_args,
+            vec![
+                "--no-js-runtimes",
+                "--js-runtimes",
+                "deno:/usr/local/bin/deno"
+            ]
+        );
+
+        let node_status = JsRuntimeStatus {
+            available: true,
+            selected: Some(DetectedJsRuntime {
+                kind: JsRuntimeKind::Node,
+                path: "/usr/bin/node".to_string(),
+                source: "system".to_string(),
+                version: Some("22.14.0".to_string()),
+                meets_recommended_version: true,
+            }),
+            warning: None,
+        };
+
+        let mut yt_node_cmd = Command::new("yt-dlp");
+        apply_yt_dlp_js_runtime_status(
+            &mut yt_node_cmd,
+            OnlineVideoPlatform::YouTube,
+            &node_status,
+        );
+        let yt_node_args: Vec<String> = yt_node_cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            yt_node_args,
+            vec!["--no-js-runtimes", "--js-runtimes", "node:/usr/bin/node"]
+        );
+
+        let mut bili_cmd = Command::new("yt-dlp");
+        let bili_status =
+            apply_yt_dlp_js_runtime_args(&mut bili_cmd, OnlineVideoPlatform::Bilibili);
+        assert!(bili_status.available);
+        assert_eq!(bili_status.selected, None);
+        assert_eq!(bili_status.warning, None);
+        assert_eq!(bili_cmd.get_args().count(), 0);
+    }
+
+    #[test]
+    fn js_runtime_version_parsing_and_below_recommended_warning() {
+        assert_eq!(
+            parse_semver_triple("deno 2.3.5 (stable, release, x86_64-unknown-linux-gnu)\nv8 13.7"),
+            Some((2, 3, 5))
+        );
+        assert_eq!(parse_semver_triple("v22.14.0\n"), Some((22, 14, 0)));
+        assert_eq!(parse_semver_triple("v18.20.4"), Some((18, 20, 4)));
+        assert_eq!(parse_semver_triple("not a version"), None);
+
+        let root = make_test_dir("js_old_version");
+        let path_dir = root.join("bin");
+        let _node_path = touch_fake_bin(&path_dir, js_runtime_binary_name(JsRuntimeKind::Node));
+
+        let env = JsRuntimeSearchEnv {
+            path_dirs: vec![path_dir],
+            vendor_dir: root.join("vendor"),
+            ..JsRuntimeSearchEnv::default()
+        };
+
+        let status = resolve_js_runtime_with(&env, |_, _| Some("v18.20.4".to_string()));
+        assert!(status.available);
+        let selected = status.selected.expect("should detect old node");
+        assert_eq!(selected.kind, JsRuntimeKind::Node);
+        assert_eq!(selected.version.as_deref(), Some("18.20.4"));
+        assert!(!selected.meets_recommended_version);
+        let warning = status.warning.expect("old node should produce warning");
+        assert!(warning.contains("18.20.4"));
+        assert!(warning.contains("22.0.0+"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn js_runtime_missing_returns_unavailable_with_warning() {
+        let root = make_test_dir("js_missing");
+        let env = JsRuntimeSearchEnv {
+            vendor_dir: root.join("vendor"),
+            ..JsRuntimeSearchEnv::default()
+        };
+
+        let status = resolve_js_runtime_with(&env, |_, _| None);
+        assert!(!status.available);
+        assert_eq!(status.selected, None);
+        let warning = status
+            .warning
+            .expect("missing runtime must produce non-empty warning");
+        assert!(!warning.is_empty());
+        assert!(warning.contains("NIGHTINGALE_DENO_PATH"));
+        assert!(warning.contains("NIGHTINGALE_NODE_PATH"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn detect_yt_dlp_js_runtime_stderr_warnings() {
+        let w1 = detect_yt_dlp_js_runtime_stderr_warning(
+            "WARNING: [youtube] dQw4w9WgXcQ: No supported JavaScript runtime could be found. Only deno is enabled by default.",
+        );
+        assert!(w1.is_some());
+
+        let w2 = detect_yt_dlp_js_runtime_stderr_warning(
+            "WARNING: [youtube] YouTube extraction without a JS runtime has been deprecated, and some formats may be missing.",
+        );
+        assert!(w2.is_some());
+
+        let w3 = detect_yt_dlp_js_runtime_stderr_warning(
+            "WARNING: [youtube] [jsc] No supported JS challenge solver found.",
+        );
+        assert!(w3.is_some());
+
+        assert_eq!(
+            detect_yt_dlp_js_runtime_stderr_warning(
+                "[youtube] dQw4w9WgXcQ: Downloading webpage\n[info] Downloading 1 format(s)"
+            ),
+            None
+        );
     }
 }

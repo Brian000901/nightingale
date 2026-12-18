@@ -30,6 +30,10 @@ pub trait CommandRuntime: Send + Sync + 'static {
             .map(Path::to_path_buf)
             .ok_or_else(|| "export destination required".to_string())
     }
+
+    fn supports_local_browser_cookies(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Clone)]
@@ -358,8 +362,35 @@ pub async fn dispatch(state: CommandState, name: &str, payload: Value) -> CmdRes
         "create_background_upload_session" => create_background_upload_session_cmd(payload),
         "revoke_background_upload_session" => revoke_background_upload_session_cmd(payload),
 
-        // ── Online import ───────────────────────────────────────────────
+        // ── Online import & auth ────────────────────────────────────────
         "import_online_song" => import_online_song_cmd(state, payload).await,
+        "online_auth_get_overview" => {
+            let overview =
+                app_core::online_auth::get_overview(state.runtime.supports_local_browser_cookies());
+            Ok(serde_json::to_value(overview).map_err(serde_err)?)
+        }
+        "online_auth_detect_browsers" => {
+            if !state.runtime.supports_local_browser_cookies() {
+                return Ok(json!([]));
+            }
+            let browsers = tokio::task::spawn_blocking(app_core::online_auth::detect_browsers)
+                .await
+                .map_err(blocking_task_err)?;
+            Ok(serde_json::to_value(browsers).map_err(serde_err)?)
+        }
+        "online_auth_set_browser" => online_auth_set_browser_cmd(state, payload),
+        "online_auth_import_cookies_text" => online_auth_import_cookies_text_cmd(payload),
+        "online_auth_test" => online_auth_test_cmd(payload).await,
+        "online_auth_clear" => online_auth_clear_cmd(payload),
+        "online_auth_bilibili_qr_start" => {
+            let start = tokio::task::spawn_blocking(app_core::online_auth::start_bilibili_qr_login)
+                .await
+                .map_err(blocking_task_err)?
+                .map_err(map_online_import_error)?;
+            Ok(serde_json::to_value(start).map_err(serde_err)?)
+        }
+        "online_auth_bilibili_qr_poll" => online_auth_bilibili_qr_poll_cmd(payload).await,
+        "online_auth_bilibili_qr_cancel" => online_auth_bilibili_qr_cancel_cmd(payload),
 
         // ── Cache ────────────────────────────────────────────────────────
         "calculate_cache_stats" => {
@@ -1113,6 +1144,12 @@ fn map_online_import_error(error: app_core::OnlineImportError) -> ApiError {
         | OnlineImportError::GeoRestricted(_)
         | OnlineImportError::AgeRestricted(_)
         | OnlineImportError::LoginRequired(_)
+        | OnlineImportError::MembershipRequired(_)
+        | OnlineImportError::AuthExpired(_)
+        | OnlineImportError::BrowserLocked(_)
+        | OnlineImportError::BrowserProfileNotFound(_)
+        | OnlineImportError::BrowserPermissionDenied(_)
+        | OnlineImportError::CookieInvalid(_)
         | OnlineImportError::LiveStreamUnsupported
         | OnlineImportError::DurationExceeded { .. }
         | OnlineImportError::FileSizeExceeded { .. }
@@ -1233,4 +1270,92 @@ fn revoke_background_upload_session_cmd(payload: Value) -> CmdResult {
     let args: Args = deserialize(payload)?;
     let revoked = app_core::global_upload_token_manager().revoke_session(&args.session_id);
     Ok(json!({ "revoked": revoked }))
+}
+
+fn online_auth_set_browser_cmd(state: CommandState, payload: Value) -> CmdResult {
+    if !state.runtime.supports_local_browser_cookies() {
+        return Err(ApiError::bad_request(
+            "Local browser cookie import is not available on this server",
+        ));
+    }
+    #[derive(Deserialize)]
+    struct Args {
+        platform: app_core::OnlineVideoPlatform,
+        browser: String,
+        #[serde(default)]
+        profile: Option<String>,
+    }
+    let args: Args = deserialize(payload)?;
+    let record = app_core::online_auth::set_browser_cookies(
+        args.platform,
+        &args.browser,
+        args.profile.as_deref(),
+    )
+    .map_err(map_online_import_error)?;
+    serde_json::to_value(record).map_err(serde_err)
+}
+
+fn online_auth_import_cookies_text_cmd(payload: Value) -> CmdResult {
+    #[derive(Deserialize)]
+    struct Args {
+        platform: app_core::OnlineVideoPlatform,
+        content: String,
+    }
+    let args: Args = deserialize(payload)?;
+    let record = app_core::online_auth::import_cookies_text(args.platform, &args.content)
+        .map_err(map_online_import_error)?;
+    serde_json::to_value(record).map_err(serde_err)
+}
+
+async fn online_auth_test_cmd(payload: Value) -> CmdResult {
+    #[derive(Deserialize)]
+    struct Args {
+        platform: app_core::OnlineVideoPlatform,
+    }
+    let args: Args = deserialize(payload)?;
+    let result = tokio::task::spawn_blocking(move || {
+        app_core::online_auth::test_platform_auth(args.platform)
+    })
+    .await
+    .map_err(blocking_task_err)?
+    .map_err(map_online_import_error)?;
+    serde_json::to_value(result).map_err(serde_err)
+}
+
+fn online_auth_clear_cmd(payload: Value) -> CmdResult {
+    #[derive(Deserialize)]
+    struct Args {
+        platform: app_core::OnlineVideoPlatform,
+    }
+    let args: Args = deserialize(payload)?;
+    let record = app_core::online_auth::clear_platform_auth(args.platform)
+        .map_err(map_online_import_error)?;
+    serde_json::to_value(record).map_err(serde_err)
+}
+
+async fn online_auth_bilibili_qr_poll_cmd(payload: Value) -> CmdResult {
+    #[derive(Deserialize)]
+    struct Args {
+        #[serde(alias = "sessionId")]
+        session_id: String,
+    }
+    let args: Args = deserialize(payload)?;
+    let result = tokio::task::spawn_blocking(move || {
+        app_core::online_auth::poll_bilibili_qr_login(&args.session_id)
+    })
+    .await
+    .map_err(blocking_task_err)?
+    .map_err(map_online_import_error)?;
+    serde_json::to_value(result).map_err(serde_err)
+}
+
+fn online_auth_bilibili_qr_cancel_cmd(payload: Value) -> CmdResult {
+    #[derive(Deserialize)]
+    struct Args {
+        #[serde(alias = "sessionId")]
+        session_id: String,
+    }
+    let args: Args = deserialize(payload)?;
+    let cancelled = app_core::online_auth::cancel_bilibili_qr_login(&args.session_id);
+    Ok(json!({ "cancelled": cancelled }))
 }

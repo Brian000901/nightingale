@@ -32,6 +32,10 @@ impl app_api::CommandRuntime for EventBus {
         }
         Ok(app_core::exports_dir())
     }
+
+    fn supports_local_browser_cookies(&self) -> bool {
+        std::env::var("NIGHTINGALE_ALLOW_SERVER_BROWSER_COOKIES").as_deref() == Ok("1")
+    }
 }
 
 impl Default for EventBus {

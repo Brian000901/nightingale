@@ -11,6 +11,7 @@ const onlineImportResultSchema: z.ZodType<OnlineImportResult> = z.object({
   song: songSchema,
   already_existed: z.boolean(),
   page_count: z.number().int().nullable().optional(),
+  warnings: z.array(z.string()).default([]),
 });
 
 const onlineImportProgressSchema: z.ZodType<OnlineImportProgress> = z.object({

@@ -239,6 +239,10 @@ impl CommandRuntime for DesktopRuntime {
             .allow_directory(path, true)
             .map_err(|error| format!("failed to allow asset protocol for {path:?}: {error}"))
     }
+
+    fn supports_local_browser_cookies(&self) -> bool {
+        true
+    }
 }
 
 #[tauri::command]

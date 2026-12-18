@@ -10,6 +10,7 @@ mod lrc;
 mod lyrics;
 pub mod media_server;
 pub mod nge_format;
+pub mod online_auth;
 pub mod online_import;
 mod playback;
 mod playback_queue;
@@ -55,9 +56,15 @@ pub use lyrics::{
     search_lrclib_for_hash,
 };
 pub use media_server::{MediaEndpoint, local_media_roots};
+pub use online_auth::{
+    BilibiliQrPollResult, BilibiliQrPollStatus, BilibiliQrStart, DetectedBrowser,
+    DetectedBrowserProfile, OnlineAuthCapabilities, OnlineAuthMethod, OnlineAuthOverview,
+    OnlineAuthStatus, OnlineAuthTestResult, PlatformAuthRecord,
+};
 pub use online_import::{
-    ImportLimits, OnlineImportError, OnlineImportProgress, OnlineVideoMetadata,
-    OnlineVideoPlatform, ParsedOnlineUrl, parse_online_url,
+    DetectedJsRuntime, ImportLimits, JsRuntimeKind, JsRuntimeStatus, OnlineImportError,
+    OnlineImportProgress, OnlineVideoMetadata, OnlineVideoPlatform, ParsedOnlineUrl,
+    detect_js_runtime, parse_online_url,
 };
 pub use playback::{
     AudioPaths, PixabayVideoDownloaded, ShiftDone, ShiftResult, StemsReady,
@@ -226,6 +233,8 @@ pub struct OnlineImportResult {
     pub already_existed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page_count: Option<u32>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, ts_rs::TS)]
@@ -264,6 +273,7 @@ pub fn import_online_song(
             song: existing,
             already_existed: true,
             page_count: None,
+            warnings: Vec::new(),
         });
     }
 
@@ -271,14 +281,35 @@ pub fn import_online_song(
     let songs_cache = cache::songs_cache_dir();
     let imports_dir = songs_cache.join("imports");
     let limits = ImportLimits::from_env();
-    let completed = online_import::execute_import_pipeline(
+    let completed = match online_import::execute_import_pipeline(
         &online_import::RealYtDlpRunner,
         &parsed,
         &limits,
         &imports_dir,
         &songs_cache,
         &on_progress,
-    )?;
+    ) {
+        Ok(completed) => completed,
+        Err(err) => {
+            if matches!(
+                err,
+                OnlineImportError::LoginRequired(_)
+                    | OnlineImportError::AgeRestricted(_)
+                    | OnlineImportError::MembershipRequired(_)
+                    | OnlineImportError::AuthExpired(_)
+            ) {
+                let was_configured = online_auth::mark_platform_expired_if_configured(
+                    parsed.platform,
+                    err.code(),
+                    &err.to_string(),
+                );
+                if was_configured && let OnlineImportError::LoginRequired(msg) = err {
+                    return Err(OnlineImportError::AuthExpired(msg));
+                }
+            }
+            return Err(err);
+        }
+    };
 
     let album_art_path = completed
         .album_art_path
@@ -345,10 +376,18 @@ pub fn import_online_song(
         percent: Some(100),
     });
 
+    let mut warnings = Vec::new();
+    for warning in completed.warnings {
+        if !warning.trim().is_empty() && !warnings.iter().any(|existing| existing == &warning) {
+            warnings.push(warning);
+        }
+    }
+
     Ok(OnlineImportResult {
         song,
         already_existed: false,
         page_count: completed.metadata.page_count,
+        warnings,
     })
 }
 
