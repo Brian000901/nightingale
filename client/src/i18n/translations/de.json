@@ -1065,5 +1065,21 @@
   "remote.manage.active": "Aktiv",
   "remote.manage.whisperModel": "Whisper-Modell",
   "remote.manage.rescan": "Neu scannen",
-  "remote.onlineQueue.waiting_analysis": "Warten auf KI-Analyse"
+  "remote.onlineQueue.waiting_analysis": "Warten auf KI-Analyse",
+  "settings.constants.roformer2Stage": "Mel-Band + BS-RoFormer Karaoke (Standard)",
+  "settings.constants.roformer2StageDescription": "Zweistufige Gesangstrennung mit Erhalt der Begleitstimmen im Karaoke-Track; fällt bei Bedarf auf Demucs oder UVR zurück.",
+  "settings.constants.qwen3Asr": "Qwen3-ASR 1.7B (Apache-2.0)",
+  "settings.constants.qwen3AsrDescription": "Mehrsprachige Spracherkennung zur Liedtext-Prüfung und Transkription; fällt bei Bedarf auf Whisper zurück.",
+  "settings.constants.mmsForcedAligner": "MMS-300M Forced Aligner (Standard, CC-BY-NC-4.0)",
+  "settings.constants.mmsForcedAlignerDescription": "Präzise Wort- und Zeichenausrichtung (nicht-kommerzielles Modell bei Bedarf geladen); fällt auf wav2vec2 oder CTC zurück.",
+  "settings.constants.wav2vec2Apache": "wav2vec2 Forced Aligner (Apache-2.0)",
+  "settings.constants.wav2vec2ApacheDescription": "Kommerziell nutzbare Apache-2.0-Alternative mit Wort- und Zeichen-Timing.",
+  "settings.backingVocalsInKaraoke": "Begleitgesang im Karaoke behalten",
+  "settings.backingVocalsInKaraokeDescription": "Entfernt mit BS-RoFormer Karaoke nur die Hauptstimme und behält Chor- und Begleitstimmen.",
+  "settings.rmvpePitchScoring": "RMVPE 50-Hz-Tonhöhenreferenz & Bewertung",
+  "settings.rmvpePitchScoringDescription": "Extrahiert eine 50-Hz-Tonhöhenkurve aus der Hauptstimme für Echtzeit-Mikrofon- und Aufnahme-Bewertung.",
+  "settings.asrVerifyLyrics": "Qwen3-ASR Liedtext-Prüfung & Fallback",
+  "settings.asrVerifyLyricsDescription": "Prüft gefundene Liedtexte gegen den Gesang und transkribiert fehlende Texte, ohne gute Texte zu überschreiben.",
+  "settings.neteaseLyrics": "NetEase Cloud Music Liedtexte (Ohne Anmeldung)",
+  "settings.neteaseLyricsDescription": "Fragt öffentliche, nicht authentifizierte NetEase-Endpunkte zusätzlich zu LRCLIB ab (nur Positiv-Cache, keine Cookies)."
 }

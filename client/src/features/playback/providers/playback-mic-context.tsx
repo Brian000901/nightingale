@@ -23,7 +23,9 @@ import { DEFAULT_MIC_LATENCY_COMPENSATION_SEC } from '@/features/playback/lib/pi
 import type { PitchSeries } from '@/features/playback/lib/pitch/state';
 import { t } from '@/i18n';
 import { defaultPlayerColor, type PlayerColor } from '@/shared/player-colors';
+import { loadPitchReference } from '@/bridge/analysis';
 import type { AppConfig } from '@/types/AppConfig';
+import type { PitchReference } from '@/types/PitchReference';
 
 import {
   usePlaybackTransportActions,
@@ -74,6 +76,8 @@ const MicStateContext = createContext<PlaybackMicState | null>(null);
 const MicActionsContext = createContext<PlaybackMicActions | null>(null);
 
 type PlaybackMicProviderProps = {
+  fileHash?: string;
+  keyOffset?: number;
   config: AppConfig | null;
   players?: readonly PlaybackPlayer[];
   children: ReactNode;
@@ -282,7 +286,7 @@ function micState(input: MicStateInput): PlaybackMicState {
   };
 }
 
-export function PlaybackMicProvider({ config, players, children }: PlaybackMicProviderProps) {
+export function PlaybackMicProvider({ fileHash, keyOffset = 0, config, players, children }: PlaybackMicProviderProps) {
   const sessionPlayers = players ?? EMPTY_PLAYERS;
   const { isReady, isPlaying, paused, duration } = usePlaybackTransportState();
   const { subscribe, getScoringBuffer } = usePlaybackTransportActions();
@@ -300,9 +304,40 @@ export function PlaybackMicProvider({ config, players, children }: PlaybackMicPr
     micUserEnabled,
     micMonitorUserEnabled,
   );
+  const [pitchReference, setPitchReference] = useState<PitchReference | null>(null);
+  const rmvpeEnabled = config?.rmvpe_pitch_enabled !== false;
+  useEffect(() => {
+    if (!fileHash || !rmvpeEnabled) {
+      setPitchReference(null);
+      return;
+    }
+    let cancelled = false;
+    void loadPitchReference(fileHash)
+      .then((ref) => {
+        if (!cancelled) {
+          setPitchReference(ref);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setPitchReference(null);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [fileHash, rmvpeEnabled]);
+
   const source = useMemo<PitchScoringSource>(
-    () => ({ isReady, duration, getReferenceBuffer: getScoringBuffer, subscribe }),
-    [duration, getScoringBuffer, isReady, subscribe],
+    () => ({
+      isReady,
+      duration,
+      getReferenceBuffer: getScoringBuffer,
+      subscribe,
+      pitchReference,
+      keyOffset,
+    }),
+    [duration, getScoringBuffer, isReady, keyOffset, pitchReference, subscribe],
   );
   const configs = playerConfigs(sessionPlayers, selectedMicId);
   const latencySec = latencyCompensation(config);

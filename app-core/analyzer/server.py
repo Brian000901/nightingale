@@ -12,16 +12,25 @@ Wire protocol (NDJSON over TCP, one JSON object per line):
   Client -> server:
     {"type":"hello","token":"..."}
     {"type":"analyze","hash":"...","audio_path":"...","cache_path":"...", ...}
+    {"type":"score_voice","audio_path":"..."}
+    {"type":"score_voice_chunk","pcm_b64":"...","sample_rate":16000,"start_time_s":0.0}
+    {"type":"model_status"}
+    {"type":"download_model","model_id":"..."}
     {"type":"quit"}
   Server -> client:
     {"type":"hello_ack"}
     {"type":"progress","pct":N,"msg":"..."}
     {"type":"done","hash":"..."}
+    {"type":"voice_score","ok":true,"hz":50,"midi":[...],"level_db":...,"floor_db":...,"device":"..."}
+    {"type":"voice_chunk_score","ok":true,"hz":50,"start_time_s":0.0,"midi":[...],"device":"..."}
+    {"type":"model_status","models":[...]}
+    {"type":"model_downloaded","model_id":"...","ok":true,"path":"..."}
     {"type":"error","kind":"oom"|"generic","msg":"..."}
 
 Stdin is not a command channel: the server exits when its parent dies.
 """
 
+import base64
 import json
 import os
 import secrets
@@ -36,10 +45,21 @@ if os.name == "nt":
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import numpy as np
+
 from gpu import end_of_song_cleanup, hard_free_gpu, log_vram, reset_peak_stats, vram_snapshot
 from whisper_compat import detect_device, is_oom, set_align_backend, set_progress_sink
 from audio import set_vocal_threshold_pct
+from models import ModelManager
 from pipeline import run_pipeline
+import rmvpe_pitch
+
+
+def _models_dir():
+    torch_home = os.environ.get("TORCH_HOME", "")
+    if torch_home:
+        return os.path.dirname(torch_home)
+    return os.path.join(os.path.expanduser("~"), ".nightingale", "models")
 
 
 def process_song(cmd, device):
@@ -49,14 +69,17 @@ def process_song(cmd, device):
     model_name = cmd.get("model", "large-v3")
     beam_size = cmd.get("beam_size", 8)
     batch_size = cmd.get("batch_size", 8)
-    separator = cmd.get("separator", "karaoke")
+    separator = cmd.get("separator", "roformer_2stage")
     engine = cmd.get("engine", "whisper")
     lyrics_path = cmd.get("lyrics")
     language_override = cmd.get("language")
     skip_transcription = bool(cmd.get("skip_transcription", False))
     skip_separation = bool(cmd.get("skip_separation", False))
+    backing_vocals_in_karaoke = bool(cmd.get("backing_vocals_in_karaoke", True))
+    rmvpe_pitch_enabled = bool(cmd.get("rmvpe_pitch_enabled", True))
+    asr_verify_lyrics = bool(cmd.get("asr_verify_lyrics", True))
 
-    set_align_backend(cmd.get("align_backend", "whisperx"))
+    set_align_backend(cmd.get("align_backend", "mms"))
     set_vocal_threshold_pct(cmd.get("vocal_detection_threshold_pct"))
 
     reset_peak_stats()
@@ -76,6 +99,9 @@ def process_song(cmd, device):
             free_gpu_fn=hard_free_gpu,
             skip_transcription=skip_transcription,
             skip_separation=skip_separation,
+            backing_vocals_in_karaoke=backing_vocals_in_karaoke,
+            rmvpe_pitch_enabled=rmvpe_pitch_enabled,
+            asr_verify_lyrics=asr_verify_lyrics,
         )
     finally:
         end_of_song_cleanup()
@@ -107,9 +133,6 @@ WAIT_INFINITE = 0xFFFFFFFF
 
 def _exit_with_parent():
     if os.name == "nt":
-        # Waiting on the parent process keeps the inherited stdin pipe free: a
-        # pending read on it blocks other users of that handle, and DLLs probing
-        # the standard handles during load would deadlock on the loader lock.
         import ctypes
         from ctypes import wintypes
 
@@ -205,21 +228,61 @@ def main():
                         kind = "generic"
                     msg = _clip_error(traceback.format_exc())
                     _send(wfile, {"type": "error", "kind": kind, "msg": msg})
+            elif ctype == "score_voice":
+                try:
+                    audio_path = os.path.abspath(cmd["audio_path"])
+                    result = rmvpe_pitch.score_voice_recording(
+                        audio_path,
+                        device=device,
+                        models_dir=_models_dir(),
+                    )
+                    _send(wfile, {"type": "voice_score", **result})
+                except Exception:
+                    traceback.print_exc(file=sys.stderr)
+                    _send(wfile, {"type": "error", "kind": "generic", "msg": _clip_error(traceback.format_exc())})
+            elif ctype == "score_voice_chunk":
+                try:
+                    raw = base64.b64decode(cmd.get("pcm_b64", ""))
+                    pcm = np.frombuffer(raw, dtype=np.float32)
+                    start_time_s = float(cmd.get("start_time_s", 0.0))
+                    result = rmvpe_pitch.score_voice_chunk(
+                        pcm,
+                        start_time_s=start_time_s,
+                        device=device,
+                        models_dir=_models_dir(),
+                    )
+                    _send(wfile, {"type": "voice_chunk_score", **result})
+                except Exception:
+                    traceback.print_exc(file=sys.stderr)
+                    _send(wfile, {"type": "error", "kind": "generic", "msg": _clip_error(traceback.format_exc())})
+            elif ctype == "model_status":
+                try:
+                    mgr = ModelManager(_models_dir())
+                    _send(wfile, {"type": "model_status", "models": mgr.list_statuses()})
+                except Exception:
+                    traceback.print_exc(file=sys.stderr)
+                    _send(wfile, {"type": "error", "kind": "generic", "msg": _clip_error(traceback.format_exc())})
+            elif ctype == "download_model":
+                try:
+                    model_id = str(cmd.get("model_id", ""))
+                    mgr = ModelManager(_models_dir())
+                    path = mgr.ensure_model(
+                        model_id,
+                        progress_cb=lambda pct, msg: _send(
+                            wfile, {"type": "progress", "pct": int(pct), "msg": str(msg)}
+                        ),
+                    )
+                    _send(wfile, {"type": "model_downloaded", "model_id": model_id, "ok": True, "path": str(path)})
+                except Exception as e:
+                    _send(wfile, {"type": "error", "kind": "generic", "msg": str(e)})
             else:
                 _send(wfile, {"type": "error", "kind": "generic", "msg": f"Unknown command: {ctype!r}"})
     finally:
-        try:
-            wfile.close()
-        except Exception:
-            pass
-        try:
-            rfile.close()
-        except Exception:
-            pass
-        try:
-            conn.close()
-        except Exception:
-            pass
+        for handle in (wfile, rfile, conn):
+            try:
+                handle.close()
+            except Exception:
+                pass
 
 
 if __name__ == "__main__":

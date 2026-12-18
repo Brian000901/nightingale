@@ -1065,5 +1065,21 @@
   "remote.manage.active": "使用中",
   "remote.manage.whisperModel": "Whisper 模型",
   "remote.manage.rescan": "重新扫描",
-  "remote.onlineQueue.waiting_analysis": "等待 AI 分析"
+  "remote.onlineQueue.waiting_analysis": "等待 AI 分析",
+  "settings.constants.roformer2Stage": "Mel-Band + BS-RoFormer 卡拉OK（默认）",
+  "settings.constants.roformer2StageDescription": "两阶段人声/和声分离，在伴奏中保留和声与伴唱；模型不可用时自动回退至 Demucs 或 UVR。",
+  "settings.constants.qwen3Asr": "Qwen3-ASR 1.7B（Apache-2.0）",
+  "settings.constants.qwen3AsrDescription": "多语言语音识别，用于歌词校验与缺失歌词兜底转写；不可用时回退至 Whisper。",
+  "settings.constants.mmsForcedAligner": "MMS-300M 强制对齐（默认，CC-BY-NC-4.0）",
+  "settings.constants.mmsForcedAlignerDescription": "高精度词级与字级对齐（按需下载的非商用模型）；不可用时回退至 wav2vec2 或 CTC。",
+  "settings.constants.wav2vec2Apache": "wav2vec2 强制对齐（Apache-2.0）",
+  "settings.constants.wav2vec2ApacheDescription": "支持商用的 Apache-2.0 词级与字级对齐替代方案。",
+  "settings.backingVocalsInKaraoke": "伴奏保留和声",
+  "settings.backingVocalsInKaraokeDescription": "使用 BS-RoFormer Karaoke 仅消除主唱人声，保留背景和声与合唱。",
+  "settings.rmvpePitchScoring": "RMVPE 50 Hz 音高参考与评分",
+  "settings.rmvpePitchScoringDescription": "从主唱人声提取 50 Hz 音高曲线，用于实时麦克风与录音演唱的官方评分。",
+  "settings.asrVerifyLyrics": "Qwen3-ASR 歌词校验与兜底转写",
+  "settings.asrVerifyLyricsDescription": "将在线歌词与人声交叉核对，并在缺失时自动转写，不覆盖已匹配的优质歌词。",
+  "settings.neteaseLyrics": "网易云音乐歌词（免登录公开接口）",
+  "settings.neteaseLyricsDescription": "结合 LRCLIB 查询网易云公开免登录接口，仅缓存成功结果（无需账号或 Cookie）。"
 }

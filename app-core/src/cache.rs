@@ -106,6 +106,18 @@ impl CacheDir {
         self.path.join(format!("{hash}_lyrics.json"))
     }
 
+    pub fn pitch_ref_path(&self, hash: &str) -> PathBuf {
+        self.path.join(format!("{hash}_pitch_ref.json"))
+    }
+
+    pub fn karaoke_m4a_path(&self, hash: &str) -> PathBuf {
+        self.path.join(format!("{hash}_karaoke.m4a"))
+    }
+
+    pub fn lyrics_provider_cache_dir(&self) -> PathBuf {
+        self.path.join("lyrics_provider_cache")
+    }
+
     pub fn cover_path(&self, hash: &str) -> PathBuf {
         self.path.join(format!("{hash}_cover.jpg"))
     }
@@ -134,6 +146,8 @@ impl CacheDir {
             self.legacy_instrumental_path(hash),
             self.legacy_vocals_path(hash),
             self.lyrics_path(hash),
+            self.pitch_ref_path(hash),
+            self.karaoke_m4a_path(hash),
             self.playable_video_path(hash),
         ] {
             if path.is_file() {

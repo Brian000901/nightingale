@@ -15,9 +15,18 @@ use crate::lrc::{self, ParsedLrc};
 use crate::song::{Song, SongOrigin, TranscriptSource, read_transcript_meta};
 use crate::usdx::decode_text;
 
+fn default_provider() -> String {
+    "lrclib".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct LrclibCandidate {
+    #[serde(default = "default_provider")]
+    pub provider: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub external_id: Option<String>,
     #[serde(default, alias = "trackName")]
     pub track_name: String,
     #[serde(default, alias = "artistName")]
@@ -28,8 +37,8 @@ pub struct LrclibCandidate {
     pub duration_secs: f64,
     #[serde(skip_deserializing, default)]
     pub lines: Vec<String>,
-    /// Raw LRC (line-level synced lyrics) from LRCLIB, when available. Exposed
-    /// to the frontend so the editor can offer timed lyrics without alignment.
+    /// Raw LRC (line-level synced lyrics) from LRCLIB or NetEase, when available.
+    /// Exposed to the frontend so the editor can offer timed lyrics without alignment.
     /// `alias` (not `rename`) so it deserializes from LRCLIB's `syncedLyrics`
     /// but still serializes as `synced_lyrics` for the frontend type.
     #[serde(default, alias = "syncedLyrics")]
@@ -105,8 +114,111 @@ struct LrclibHints {
     duration: f64,
 }
 
+/// Lightweight Traditional -> Simplified Chinese character folding for song/artist
+/// matching and NetEase search queries (no external native dictionary required).
+pub(crate) fn to_simplified_chinese(text: &str) -> String {
+    text.chars().map(trad_to_simp_char).collect()
+}
+
+fn trad_to_simp_char(c: char) -> char {
+    match c {
+        '愛' => '爱', '夢' => '梦', '聽' => '听', '說' => '说', '時' => '时', '間' => '间',
+        '離' => '离', '別' => '别', '願' => '愿', '風' => '风', '雲' => '云', '煙' => '烟',
+        '淚' => '泪', '飛' => '飞', '紅' => '红', '藍' => '蓝', '燈' => '灯', '畫' => '画',
+        '書' => '书', '寫' => '写', '聲' => '声', '響' => '响', '樂' => '乐', '詞' => '词',
+        '華' => '华', '國' => '国', '語' => '语', '東' => '东', '亞' => '亚', '臺' => '台',
+        '灣' => '湾', '廣' => '广', '粵' => '粤', '陳' => '陈', '張' => '张', '劉' => '刘',
+        '黃' => '黄', '楊' => '杨', '趙' => '赵', '吳' => '吴', '孫' => '孙', '馬' => '马',
+        '許' => '许', '鄧' => '邓', '鄭' => '郑', '謝' => '谢', '韓' => '韩', '蕭' => '萧',
+        '葉' => '叶', '蘇' => '苏', '盧' => '卢', '蔣' => '蒋', '鍾' => '钟', '羅' => '罗',
+        '溫' => '温', '莊' => '庄', '嚴' => '严', '傑' => '杰', '倫' => '伦', '偉' => '伟',
+        '達' => '达', '麗' => '丽', '靜' => '静', '潔' => '洁', '歡' => '欢', '慶' => '庆',
+        '寶' => '宝', '貝' => '贝', '靈' => '灵', '點' => '点', '線' => '线', '體' => '体',
+        '頭' => '头', '發' => '发', '髮' => '发', '開' => '开', '關' => '关', '門' => '门',
+        '問' => '问', '題' => '题', '長' => '长', '遠' => '远', '進' => '进', '過' => '过',
+        '還' => '还', '這' => '这', '個' => '个', '們' => '们', '為' => '为', '無' => '无',
+        '與' => '与', '從' => '从', '來' => '来', '對' => '对', '錯' => '错', '會' => '会',
+        '讓' => '让', '給' => '给', '請' => '请', '見' => '见', '親' => '亲', '戀' => '恋',
+        '傷' => '伤', '難' => '难', '獨' => '独', '單' => '单', '雙' => '双', '兩' => '两',
+        '萬' => '万', '億' => '亿', '歲' => '岁', '幾' => '几', '裏' => '里', '裡' => '里',
+        '邊' => '边', '際' => '际', '陽' => '阳', '陰' => '阴', '電' => '电', '車' => '车',
+        '鳥' => '鸟', '魚' => '鱼', '龍' => '龙', '鳳' => '凤', '櫻' => '樱', '樹' => '树',
+        '蘭' => '兰', '蓮' => '莲', '歸' => '归', '終' => '终', '結' => '结', '緣' => '缘',
+        '約' => '约', '記' => '记', '憶' => '忆', '懷' => '怀', '覺' => '觉', '彈' => '弹',
+        '劍' => '剑', '俠' => '侠', '戰' => '战', '勝' => '胜', '敗' => '败', '氣' => '气',
+        '勢' => '势', '熱' => '热', '涼' => '凉', '輕' => '轻', '淺' => '浅', '滿' => '满',
+        '虛' => '虚', '實' => '实', '舊' => '旧', '總' => '总', '跡' => '迹', '蹟' => '迹',
+        '運' => '运', '場' => '场', '劇' => '剧', '戲' => '戏', '視' => '视', '頻' => '频',
+        '網' => '网', '絡' => '络', '訊' => '讯', '號' => '号', '碼' => '码', '機' => '机',
+        '鐵' => '铁', '銀' => '银', '銅' => '铜', '鑽' => '钻', '鏡' => '镜', '錶' => '表',
+        '環' => '环', '節' => '节', '壽' => '寿', '寧' => '宁', '燦' => '灿', '爛' => '烂',
+        '輝' => '辉', '閃' => '闪', '爍' => '烁', '飄' => '飘', '蕩' => '荡', '揚' => '扬',
+        '躍' => '跃', '馳' => '驰', '趕' => '赶', '尋' => '寻', '覓' => '觅', '變' => '变',
+        '轉' => '转', '換' => '换', '動' => '动', '搖' => '摇', '滾' => '滚', '調' => '调',
+        '譜' => '谱', '韻' => '韵', '詩' => '诗', '頁' => '页', '錄' => '录', '輯' => '辑',
+        '專' => '专', '選' => '选', '樣' => '样', '種' => '种', '類' => '类', '區' => '区',
+        '處' => '处', '館' => '馆', '園' => '园', '橋' => '桥', '樓' => '楼', '閣' => '阁',
+        '宮' => '宫', '廟' => '庙', '島' => '岛', '峽' => '峡', '漢' => '汉', '濤' => '涛',
+        '瀾' => '澜', '霧' => '雾', '凍' => '冻', '晝' => '昼', '曉' => '晓', '紀' => '纪',
+        '歷' => '历', '傳' => '传', '話' => '话', '談' => '谈', '論' => '论', '評' => '评',
+        '訴' => '诉', '認' => '认', '識' => '识', '瞭' => '了', '釋' => '释', '證' => '证',
+        '確' => '确', '決' => '决', '斷' => '断', '絕' => '绝', '續' => '续', '繼' => '继',
+        '擁' => '拥', '牽' => '牵', '掛' => '挂', '捨' => '舍', '棄' => '弃', '遺' => '遗',
+        '悅' => '悦', '醜' => '丑', '惡' => '恶', '純' => '纯', '淨' => '净', '濁' => '浊',
+        '亂' => '乱', '雜' => '杂', '簡' => '简', '險' => '险', '驚' => '惊', '嚇' => '吓',
+        '懼' => '惧', '堅' => '坚', '強' => '强', '軟' => '软', '剛' => '刚', '瘋' => '疯',
+        '癲' => '癫', '癡' => '痴', '塵' => '尘', '燼' => '烬', '燒' => '烧', '滅' => '灭',
+        '燭' => '烛', '組' => '组', '隊' => '队', '團' => '团', '圓' => '圆', '殘' => '残',
+        '縫' => '缝', '補' => '补', '復' => '复', '癒' => '愈', '顏' => '颜', '繪' => '绘',
+        '圖' => '图', '筆' => '笔', '紙' => '纸', '箋' => '笺', '郵' => '邮', '鄉' => '乡',
+        '侶' => '侣', '義' => '义', '禮' => '礼', '態' => '态', '舉' => '举', '業' => '业',
+        '務' => '务', '職' => '职', '責' => '责', '擔' => '担', '當' => '当', '應' => '应',
+        '該' => '该', '須' => '须', '準' => '准', '備' => '备', '預' => '预', '計' => '计',
+        '劃' => '划', '數' => '数', '統' => '统', '報' => '报', '據' => '据', '驗' => '验',
+        '試' => '试', '測' => '测', '價' => '价', '錢' => '钱', '幣' => '币', '買' => '买',
+        '賣' => '卖', '貨' => '货', '貿' => '贸', '廠' => '厂', '產' => '产', '質' => '质',
+        '標' => '标', '規' => '规', '則' => '则', '條' => '条', '協' => '协', '議' => '议',
+        '廳' => '厅', '簾' => '帘', '鈴' => '铃', '謠' => '谣', '觀' => '观', '眾' => '众',
+        '賞' => '赏', '讚' => '赞', '嘆' => '叹', '現' => '现',
+        _ => c,
+    }
+}
+
+fn fold_kana(c: char) -> char {
+    if ('\u{30A1}'..='\u{30F6}').contains(&c) {
+        char::from_u32(c as u32 - 0x60).unwrap_or(c)
+    } else {
+        c
+    }
+}
+
 fn match_key(text: &str) -> String {
-    text.nfkc().flat_map(char::to_lowercase).filter(|c| c.is_alphanumeric()).collect()
+    text.nfkc()
+        .map(trad_to_simp_char)
+        .map(fold_kana)
+        .flat_map(char::to_lowercase)
+        .filter(|c| c.is_alphanumeric())
+        .collect()
+}
+
+/// Detects cover / tribute / karaoke-remake versions so they are not matched
+/// automatically for an original track (unless the query itself asks for a cover).
+pub(crate) fn is_cover_version(title: &str, artist: &str, album: &str) -> bool {
+    let combined = format!("{title} {artist} {album}").to_lowercase();
+    let simp = to_simplified_chinese(&combined);
+    const COVER_MARKERS: &[&str] = &[
+        "cover",
+        "covered by",
+        "翻唱",
+        "歌ってみた",
+        "tribute",
+        "karaoke version",
+        "piano cover",
+        "acoustic cover",
+        "instrumental cover",
+        "made famous by",
+    ];
+    COVER_MARKERS.iter().any(|m| simp.contains(m))
 }
 
 fn trim_title(text: &str) -> &str {
@@ -269,7 +381,19 @@ impl LrclibHints {
         title + artist + album + duration
     }
 
+    fn song_requests_cover(&self) -> bool {
+        self.titles.iter().any(|t| is_cover_version(t, "", ""))
+            || self.artists.iter().any(|a| is_cover_version("", a, ""))
+            || is_cover_version("", "", &self.album)
+    }
+
     fn acceptable(&self, result: &LrclibCandidate) -> bool {
+        // Reject cover versions unless the user's song itself is a cover.
+        if !self.song_requests_cover()
+            && is_cover_version(&result.track_name, &result.artist_name, &result.album_name)
+        {
+            return false;
+        }
         // Similar titles may appear in the manual picker, but never
         // automatically substitute lyrics from a different song or version.
         if !self.titles.iter().any(|title| match_key(title) == match_key(&result.track_name))
@@ -369,50 +493,217 @@ fn parse_lyric_candidate(mut r: LrclibCandidate) -> Option<LrclibCandidate> {
     if r.lines.is_empty() && r.synced_lyrics.is_none() { None } else { Some(r) }
 }
 
+fn candidate_from_cached(entry: crate::lyrics_cache::CachedLyricPayload) -> Option<LrclibCandidate> {
+    let synced_lyrics = entry.synced_lyrics.or(entry.yrc_lyrics);
+    let raw = LrclibCandidate {
+        provider: entry.provider,
+        external_id: entry.external_id,
+        track_name: entry.track_name,
+        artist_name: entry.artist_name,
+        album_name: entry.album_name,
+        duration_secs: entry.duration_secs,
+        lines: Vec::new(),
+        synced_lyrics,
+        plain_lyrics: entry.plain_lyrics,
+    };
+    parse_lyric_candidate(raw)
+}
+
+fn cache_candidate_positive(
+    cache: &crate::lyrics_cache::PositiveLyricsCache,
+    key_hash: &str,
+    candidate: &LrclibCandidate,
+) {
+    let plain = if candidate.lines.is_empty() {
+        None
+    } else {
+        Some(candidate.lines.join("\n"))
+    };
+    let payload = crate::lyrics_cache::CachedLyricPayload {
+        provider: candidate.provider.clone(),
+        track_name: candidate.track_name.clone(),
+        artist_name: candidate.artist_name.clone(),
+        album_name: candidate.album_name.clone(),
+        duration_secs: candidate.duration_secs,
+        external_id: candidate.external_id.clone(),
+        synced_lyrics: candidate.synced_lyrics.clone(),
+        plain_lyrics: plain,
+        yrc_lyrics: None,
+        fetched_at: 0,
+        expires_at: 0,
+    };
+    let _ = cache.put_success(key_hash, payload);
+}
+
+fn push_unique_candidate(results: &mut Vec<LrclibCandidate>, candidate: LrclibCandidate) {
+    if !results.iter().any(|r| {
+        r.provider == candidate.provider
+            && r.track_name == candidate.track_name
+            && r.artist_name == candidate.artist_name
+            && r.album_name == candidate.album_name
+            && (r.duration_secs - candidate.duration_secs).abs() < 0.5
+            && r.lines == candidate.lines
+            && r.synced_lyrics == candidate.synced_lyrics
+    }) {
+        results.push(candidate);
+    }
+}
+
 pub(crate) fn lrclib_candidates(song: &Song) -> Vec<LrclibCandidate> {
     let hints = LrclibHints::from_song(song);
-    if hints.titles.is_empty() { return Vec::new(); }
-    let config = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(5))).build();
-    let agent = ureq::Agent::new_with_config(config);
-    let started = Instant::now();
+    if hints.titles.is_empty() {
+        return Vec::new();
+    }
+
+    let provider_cache = crate::lyrics_cache::PositiveLyricsCache::new(
+        CacheDir::new().lyrics_provider_cache_dir(),
+    );
+    let primary_title = hints.titles.first().map(String::as_str).unwrap_or(&song.title);
+    let primary_artist = hints.artists.first().map(String::as_str).unwrap_or(&song.artist);
+    let norm_title = match_key(primary_title);
+    let norm_artist = match_key(primary_artist);
+    let duration_opt = (song.duration_secs.is_finite() && song.duration_secs > 0.0)
+        .then_some(song.duration_secs);
+
+    let lrclib_cache_key =
+        crate::lyrics_cache::cache_key_hash("lrclib", &norm_title, &norm_artist, duration_opt);
+    let netease_cache_key =
+        crate::lyrics_cache::cache_key_hash("netease", &norm_title, &norm_artist, duration_opt);
+
     let mut results: Vec<LrclibCandidate> = Vec::new();
-    for query in hints.queries(&song.title, &song.artist) {
-        if started.elapsed() >= Duration::from_secs(18) { break; }
-        info!("[lrclib] Searching: {query}");
-        let url = format!("https://lrclib.net/api/search?{query}");
-        let resp = match agent.get(&url).header("User-Agent", "Nightingale/1.0").call() {
-            Ok(r) => r,
-            Err(e) => {
-                warn!("[lrclib] Search request failed: {e}");
+
+    // 1. Check positive-only cache for LRCLIB.
+    let mut lrclib_hit = false;
+    if let Some(cached) = provider_cache.get(&lrclib_cache_key)
+        && let Some(cand) = candidate_from_cached(cached)
+    {
+        info!("[lyrics] Positive cache hit for lrclib: {}", cand.track_name);
+        push_unique_candidate(&mut results, cand);
+        lrclib_hit = true;
+    }
+
+    // 2. Live LRCLIB query on cache miss (never negative-cached on miss/error).
+    if !lrclib_hit {
+        let config = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(5)))
+            .build();
+        let agent = ureq::Agent::new_with_config(config);
+        let started = Instant::now();
+        let mut live_lrclib: Vec<LrclibCandidate> = Vec::new();
+        for query in hints.queries(&song.title, &song.artist) {
+            if started.elapsed() >= Duration::from_secs(18) {
                 break;
             }
-        };
-        // Decode each record separately: instrumental or malformed entries
-        // must never discard a good lyric returned alongside them.
-        let values: Vec<serde_json::Value> = match resp.into_body().read_json() {
-            Ok(r) => r,
-            Err(e) => {
-                warn!("[lrclib] Failed to parse search results: {e}");
-                continue;
+            info!("[lrclib] Searching: {query}");
+            let url = format!("https://lrclib.net/api/search?{query}");
+            let resp = match agent.get(&url).header("User-Agent", "Nightingale/1.0").call() {
+                Ok(r) => r,
+                Err(e) => {
+                    warn!("[lrclib] Search request failed: {e}");
+                    break;
+                }
+            };
+            let values: Vec<serde_json::Value> = match resp.into_body().read_json() {
+                Ok(r) => r,
+                Err(e) => {
+                    warn!("[lrclib] Failed to parse search results: {e}");
+                    continue;
+                }
+            };
+            for value in values {
+                let Ok(mut candidate) = serde_json::from_value::<LrclibCandidate>(value) else {
+                    continue;
+                };
+                candidate.provider = "lrclib".to_string();
+                let Some(candidate) = parse_lyric_candidate(candidate) else {
+                    continue;
+                };
+                push_unique_candidate(&mut live_lrclib, candidate);
             }
-        };
-        for value in values {
-            let Ok(candidate) = serde_json::from_value::<LrclibCandidate>(value) else { continue; };
-            let Some(candidate) = parse_lyric_candidate(candidate) else { continue; };
-            if !results.iter().any(|r| r.track_name == candidate.track_name
-                && r.artist_name == candidate.artist_name && r.album_name == candidate.album_name
-                && r.duration_secs == candidate.duration_secs && r.lines == candidate.lines
-                && r.synced_lyrics == candidate.synced_lyrics)
+            if hints
+                .best(&live_lrclib)
+                .is_some_and(|r| hints.artist_matches(&r.artist_name))
             {
-                results.push(candidate);
+                break;
             }
         }
-        // A confident artist+title match doesn't need additional network calls.
-        if hints.best(&results).is_some_and(|r| hints.artist_matches(&r.artist_name)) { break; }
+        if let Some(best) = hints.best(&live_lrclib) {
+            cache_candidate_positive(&provider_cache, &lrclib_cache_key, best);
+        }
+        for cand in live_lrclib {
+            push_unique_candidate(&mut results, cand);
+        }
     }
-    results.sort_by_key(|r| std::cmp::Reverse(hints.score(r)));
-    info!("[lrclib] Search returned {} results with lyrics", results.len());
+
+    // 3. Optional unauthenticated NetEase Cloud Music provider.
+    let netease_enabled = crate::config::AppConfig::load().netease_lyrics_enabled();
+    let has_confident_lrclib = hints
+        .best(&results)
+        .is_some_and(|r| hints.artist_matches(&r.artist_name) && r.synced_lyrics.is_some());
+
+    if netease_enabled && !has_confident_lrclib {
+        if let Some(cached) = provider_cache.get(&netease_cache_key)
+            && let Some(cand) = candidate_from_cached(cached)
+        {
+            info!("[lyrics] Positive cache hit for netease: {}", cand.track_name);
+            push_unique_candidate(&mut results, cand);
+        } else {
+            let simp_title = to_simplified_chinese(primary_title);
+            let simp_artist = to_simplified_chinese(primary_artist);
+            match crate::lyrics_netease::search_and_fetch_best_netease(
+                &simp_title,
+                &simp_artist,
+                song.duration_secs,
+                hints.song_requests_cover(),
+            ) {
+                Ok(Some((hit, lyric))) => {
+                    let synced = lyric.synced_lrc.or_else(|| {
+                        lyric.yrc_lyrics.as_deref().and_then(|raw| {
+                            crate::yrc::parse_yrc(raw)
+                                .ok()
+                                .map(|parsed| crate::yrc::yrc_to_lrc(&parsed))
+                        })
+                    });
+                    let plain_lines: Vec<String> = synced
+                        .as_deref()
+                        .and_then(|lrc| lrc::parse_lrc(lrc).ok())
+                        .map(|p| p.segments.into_iter().map(|s| s.text).collect())
+                        .unwrap_or_default();
+                    let cleaned_lines = lrc::clean_lrc_credits(plain_lines);
+                    if !cleaned_lines.is_empty() || synced.is_some() {
+                        let cand = LrclibCandidate {
+                            provider: "netease".to_string(),
+                            external_id: Some(hit.id.to_string()),
+                            track_name: hit.track_name,
+                            artist_name: hit.artist_name,
+                            album_name: hit.album_name,
+                            duration_secs: hit.duration_secs,
+                            lines: cleaned_lines,
+                            synced_lyrics: synced,
+                            plain_lyrics: None,
+                        };
+                        cache_candidate_positive(&provider_cache, &netease_cache_key, &cand);
+                        push_unique_candidate(&mut results, cand);
+                    }
+                }
+                Ok(None) => {
+                    info!("[netease] No matching lyrics found (not cached)");
+                }
+                Err(err) => {
+                    warn!("[netease] Lookup failed ({err:?}); not cached");
+                }
+            }
+        }
+    }
+
+    results.sort_by_key(|r| {
+        let synced_bonus: i64 = if r.synced_lyrics.is_some() { 250 } else { 0 };
+        std::cmp::Reverse(hints.score(r) + synced_bonus)
+    });
+    info!(
+        "[lyrics] Combined search returned {} results with lyrics",
+        results.len()
+    );
     results
 }
 
@@ -846,5 +1137,55 @@ mod lrclib_search_tests {
             "trackName": "Example", "plainLyrics": null, "syncedLyrics": null
         })).unwrap();
         assert!(parse_lyric_candidate(instrumental).is_none());
+    }
+
+    #[test]
+    fn trad_to_simp_and_cover_filtering() {
+        assert_eq!(to_simplified_chinese("周杰倫 愛你"), "周杰伦 爱你");
+        let hints = LrclibHints::new("愛你", "王心凌", "", 210.0, false);
+        let simp_cand = candidate("爱你", "王心凌", 210.0);
+        assert!(hints.acceptable(&simp_cand));
+
+        let cover_cand = candidate("爱你 (翻唱)", "某翻唱歌手", 210.0);
+        assert!(!hints.acceptable(&cover_cand));
+
+        let cover_en = candidate("Love Story (Acoustic Cover)", "Cover Band", 210.0);
+        let orig_hints = LrclibHints::new("Love Story", "Taylor Swift", "", 210.0, false);
+        assert!(!orig_hints.acceptable(&cover_en));
+    }
+
+    #[test]
+    fn positive_cache_stores_hit_and_refuses_negative_cache() {
+        let tmp = std::env::temp_dir().join(format!(
+            "nightingale_lyrics_cache_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let cache = crate::lyrics_cache::PositiveLyricsCache::new(tmp.clone());
+        let key = crate::lyrics_cache::cache_key_hash("lrclib", "test", "artist", Some(200.0));
+
+        // Empty candidate must NOT be cached (no negative caching).
+        let empty = LrclibCandidate {
+            provider: "lrclib".to_string(),
+            external_id: None,
+            track_name: "Test".to_string(),
+            artist_name: "Artist".to_string(),
+            album_name: String::new(),
+            duration_secs: 200.0,
+            lines: Vec::new(),
+            synced_lyrics: None,
+            plain_lyrics: None,
+        };
+        cache_candidate_positive(&cache, &key, &empty);
+        assert!(cache.get(&key).is_none());
+
+        // Non-empty candidate IS cached and round-trips cleanly.
+        let good = candidate("Test", "Artist", 200.0);
+        cache_candidate_positive(&cache, &key, &good);
+        let loaded = cache.get(&key).expect("positive hit should be cached");
+        let restored = candidate_from_cached(loaded).expect("cached candidate should restore");
+        assert_eq!(restored.track_name, "Test");
+        assert_eq!(restored.lines, vec!["Test text"]);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -983,6 +983,82 @@ async fn dispatch_inner(state: CommandState, name: &str, payload: Value, owner: 
             app_core::load_transcript(&args.file_hash)
                 .map_err(|e| ApiError::internal(e.to_string()))
         }
+        "load_pitch_reference" => {
+            let args: FileHashArgs = deserialize(payload)?;
+            let val = tokio::task::spawn_blocking(move || {
+                app_core::load_pitch_reference(&args.file_hash)
+            })
+            .await
+            .map_err(blocking_task_err)?
+            .map_err(ApiError::internal)?;
+            Ok(serde_json::to_value(val).map_err(serde_err)?)
+        }
+        "score_voice_recording" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Args {
+                file_hash: String,
+                voice_path: String,
+                #[serde(default)]
+                key_offset: i32,
+            }
+            let args: Args = deserialize(payload)?;
+            let val = tokio::task::spawn_blocking(move || {
+                app_core::score_voice_recording(&args.file_hash, &args.voice_path, args.key_offset)
+            })
+            .await
+            .map_err(blocking_task_err)?
+            .map_err(ApiError::internal)?;
+            Ok(val)
+        }
+        "score_voice_stream_chunk" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Args {
+                file_hash: String,
+                pcm_f32: Vec<f32>,
+                sample_rate: u32,
+                start_sec: f64,
+                #[serde(default)]
+                key_offset: i32,
+            }
+            let args: Args = deserialize(payload)?;
+            let val = tokio::task::spawn_blocking(move || {
+                app_core::score_voice_stream_chunk(
+                    &args.file_hash,
+                    args.pcm_f32,
+                    args.sample_rate,
+                    args.start_sec,
+                    args.key_offset,
+                )
+            })
+            .await
+            .map_err(blocking_task_err)?
+            .map_err(ApiError::internal)?;
+            Ok(val)
+        }
+        "list_karaoke_models" => {
+            let val = tokio::task::spawn_blocking(app_core::list_karaoke_models)
+                .await
+                .map_err(blocking_task_err)?
+                .map_err(ApiError::internal)?;
+            Ok(val)
+        }
+        "download_karaoke_model" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Args {
+                model_id: String,
+            }
+            let args: Args = deserialize(payload)?;
+            let val = tokio::task::spawn_blocking(move || {
+                app_core::download_karaoke_model(&args.model_id)
+            })
+            .await
+            .map_err(blocking_task_err)?
+            .map_err(ApiError::internal)?;
+            Ok(val)
+        }
         "get_audio_paths" => {
             let args: FileHashArgs = deserialize(payload)?;
             Ok(

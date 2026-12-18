@@ -1065,5 +1065,21 @@
   "remote.manage.active": "Active",
   "remote.manage.whisperModel": "Whisper model",
   "remote.manage.rescan": "Rescan",
-  "remote.onlineQueue.waiting_analysis": "Waiting for AI analysis"
+  "remote.onlineQueue.waiting_analysis": "Waiting for AI analysis",
+  "settings.constants.roformer2Stage": "Mel-Band + BS-RoFormer Karaoke (Default)",
+  "settings.constants.roformer2StageDescription": "Two-stage vocal/backing separation that preserves backing harmonies in the karaoke track; falls back to Demucs or UVR if unavailable.",
+  "settings.constants.qwen3Asr": "Qwen3-ASR 1.7B (Apache-2.0)",
+  "settings.constants.qwen3AsrDescription": "Multilingual ASR used for lyrics verification and transcription fallback; falls back to Whisper if unavailable.",
+  "settings.constants.mmsForcedAligner": "MMS-300M Forced Aligner (Default, CC-BY-NC-4.0)",
+  "settings.constants.mmsForcedAlignerDescription": "High-accuracy word and character forced alignment (non-commercial model downloaded on demand); falls back to wav2vec2 or CTC.",
+  "settings.constants.wav2vec2Apache": "wav2vec2 Forced Aligner (Apache-2.0)",
+  "settings.constants.wav2vec2ApacheDescription": "Commercial-friendly Apache-2.0 forced alignment alternative with word and character timing.",
+  "settings.backingVocalsInKaraoke": "Keep Backing Harmonies in Karaoke",
+  "settings.backingVocalsInKaraokeDescription": "Uses BS-RoFormer Karaoke to remove only the lead vocal while retaining backing vocals and chorus harmonies.",
+  "settings.rmvpePitchScoring": "RMVPE 50 Hz Pitch Reference & Scoring",
+  "settings.rmvpePitchScoringDescription": "Extracts a 50 Hz pitch contour from isolated lead vocals for official realtime microphone and recorded vocal scoring.",
+  "settings.asrVerifyLyrics": "Qwen3-ASR Lyrics Verification & Fallback",
+  "settings.asrVerifyLyricsDescription": "Cross-checks provider lyrics against singing audio and transcribes missing lyrics without overwriting verified lyrics.",
+  "settings.neteaseLyrics": "NetEase Cloud Music Lyrics (Unauthenticated)",
+  "settings.neteaseLyricsDescription": "Queries public unauthenticated NetEase endpoints alongside LRCLIB with positive-only caching (no account or cookies)."
 }

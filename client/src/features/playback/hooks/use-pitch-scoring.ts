@@ -8,6 +8,7 @@ import {
   PITCH_WINDOW_SAMPLES,
 } from '@/features/playback/lib/pitch/constants';
 import { createPitchDetector, detectPitchFromSamples } from '@/features/playback/lib/pitch/detect';
+import { LiveRmvpeScorer } from '@/features/playback/lib/pitch/score-engine';
 import type { PitchSeries, ReferencePitchTrack } from '@/features/playback/lib/pitch/state';
 import {
   analyzeReferencePitches,
@@ -17,16 +18,26 @@ import {
   sampleVocalsWindow,
 } from '@/features/playback/lib/pitch/state';
 import { useLatestRef } from '@/shared/hooks/use-latest-ref';
+import type { PitchReference } from '@/types/PitchReference';
 
 export type PitchScoringSource = {
   isReady: boolean;
   duration: number;
   getReferenceBuffer: () => AudioBuffer | null;
   subscribe: (fn: TimeSubscriber) => () => void;
+  pitchReference?: PitchReference | null;
+  keyOffset?: number;
 };
 
 export function usePitchScoring(
-  { isReady, duration, getReferenceBuffer, subscribe }: PitchScoringSource,
+  {
+    isReady,
+    duration,
+    getReferenceBuffer,
+    subscribe,
+    pitchReference = null,
+    keyOffset = 0,
+  }: PitchScoringSource,
   micPitch: number | null,
   latencyCompensationSec = DEFAULT_MIC_LATENCY_COMPENSATION_SEC,
 ) {
@@ -34,6 +45,7 @@ export function usePitchScoring(
   const scratchRef = useRef(new Float32Array(PITCH_WINDOW_SAMPLES));
   const bufferRef = useRef(new PitchStateBuffer());
   const scoringRef = useRef(new PitchScoring(1));
+  const rmvpeScorerRef = useRef<LiveRmvpeScorer | null>(null);
   const referenceTrackRef = useRef<ReferencePitchTrack | null>(null);
   const micPitchRef = useLatestRef(micPitch);
   const latencyRef = useLatestRef(
@@ -65,10 +77,14 @@ export function usePitchScoring(
     bufferRef.current.setOctaveAnchor(track?.octaveAnchorSemitone ?? null);
     referenceTrackRef.current = track;
     scoringRef.current = new PitchScoring(track?.singableTime ?? duration);
+    rmvpeScorerRef.current =
+      pitchReference !== null && pitchReference.midi.length > 0
+        ? new LiveRmvpeScorer(pitchReference, keyOffset)
+        : null;
 
     setSeries(bufferRef.current.snapshot());
     setScore(0);
-  }, [isReady, duration, getReferenceBuffer]);
+  }, [isReady, duration, getReferenceBuffer, pitchReference, keyOffset]);
 
   useEffect(() => {
     if (!isReady) {
@@ -80,21 +96,35 @@ export function usePitchScoring(
       const track = referenceTrackRef.current;
       const mp = micPitchRef.current;
       const referenceTime = Math.max(0, t - latencyRef.current);
-      const refHz =
-        reference && sampleVocalsWindow(reference, t, scratchRef.current, latencyRef.current)
-          ? detectPitchFromSamples(refDetector.current, scratchRef.current, reference.sampleRate)
-          : null;
-      const sim = refHz !== null && mp !== null ? pitchSimilarity(refHz, mp) : 0;
+      const rmvpeScorer = rmvpeScorerRef.current;
+
+      let refHz: number | null;
+      let sim: number;
+      let nextScore: number;
+
+      if (rmvpeScorer !== null) {
+        const obs = rmvpeScorer.observe(referenceTime, mp);
+        refHz = obs.refHz;
+        sim = obs.similarity;
+        nextScore = rmvpeScorer.score();
+      } else {
+        refHz =
+          reference && sampleVocalsWindow(reference, t, scratchRef.current, latencyRef.current)
+            ? detectPitchFromSamples(refDetector.current, scratchRef.current, reference.sampleRate)
+            : null;
+        sim = refHz !== null && mp !== null ? pitchSimilarity(refHz, mp) : 0;
+        scoringRef.current.accumulate(t, refHz, mp, sim);
+        nextScore = scoringRef.current.score();
+      }
 
       bufferRef.current.tryPush(refHz, mp, sim, t);
-      scoringRef.current.accumulate(t, refHz, mp, sim);
 
       const snapshot = bufferRef.current.snapshot();
       snapshot.referenceTrack = track;
       snapshot.referenceTime = referenceTime;
       snapshot.currentTime = t;
       setSeries(snapshot);
-      setScore(scoringRef.current.score());
+      setScore(nextScore);
     };
 
     return subscribe(run);

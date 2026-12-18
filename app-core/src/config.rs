@@ -228,7 +228,8 @@ impl LibrarySource {
     }
 }
 
-pub(crate) const ANALYZER_SETUP_REFRESH_VERSION: u32 = 1;
+pub(crate) const ANALYZER_SETUP_REFRESH_VERSION: u32 = 2;
+pub(crate) const CONFIG_SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, TS, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -303,8 +304,18 @@ pub struct AppConfig {
     pub pitch_graph_scale: Option<f64>,
     pub lyrics_romanization_mode: Option<String>,
     pub lyrics_chinese_script: Option<ChineseLyricsScript>,
+    #[serde(default)]
+    pub config_schema_version: Option<u32>,
     pub separator: Option<String>,
+    #[serde(default)]
+    pub backing_vocals_in_karaoke: Option<bool>,
+    #[serde(default)]
+    pub rmvpe_pitch_enabled: Option<bool>,
     pub asr_engine: Option<String>,
+    #[serde(default)]
+    pub asr_verify_lyrics: Option<bool>,
+    #[serde(default)]
+    pub netease_lyrics_enabled: Option<bool>,
     pub align_backend: Option<String>,
     pub vocal_detection_threshold_pct: Option<f64>,
     pub auto_analyze: Option<bool>,
@@ -387,8 +398,13 @@ impl Default for AppConfig {
             pitch_graph_scale: None,
             lyrics_romanization_mode: None,
             lyrics_chinese_script: None,
+            config_schema_version: Some(CONFIG_SCHEMA_VERSION),
             separator: None,
+            backing_vocals_in_karaoke: Some(true),
+            rmvpe_pitch_enabled: Some(true),
             asr_engine: None,
+            asr_verify_lyrics: Some(true),
+            netease_lyrics_enabled: Some(true),
             align_backend: None,
             vocal_detection_threshold_pct: None,
             auto_analyze: None,
@@ -424,6 +440,28 @@ impl AppConfig {
 
     pub fn analyzer_setup_refresh_needed(&self) -> bool {
         self.analyzer_setup_version.unwrap_or(0) < ANALYZER_SETUP_REFRESH_VERSION
+    }
+
+    /// Migrates persisted settings from older schema versions while preserving
+    /// any explicit user overrides (e.g. a legacy `separator` or `align_backend`).
+    pub fn migrate_settings(&mut self) -> bool {
+        if self.config_schema_version.unwrap_or(0) >= CONFIG_SCHEMA_VERSION {
+            return false;
+        }
+        if self.backing_vocals_in_karaoke.is_none() {
+            self.backing_vocals_in_karaoke = Some(true);
+        }
+        if self.rmvpe_pitch_enabled.is_none() {
+            self.rmvpe_pitch_enabled = Some(true);
+        }
+        if self.asr_verify_lyrics.is_none() {
+            self.asr_verify_lyrics = Some(true);
+        }
+        if self.netease_lyrics_enabled.is_none() {
+            self.netease_lyrics_enabled = Some(true);
+        }
+        self.config_schema_version = Some(CONFIG_SCHEMA_VERSION);
+        true
     }
 
     fn with_defaults(mut self) -> Self {
@@ -589,6 +627,9 @@ impl AppConfig {
             None => (Self::default().with_defaults(), true, false),
         };
 
+        if config.migrate_settings() {
+            should_save = true;
+        }
         if allow_db_source_migration && config.migrate_from_library_db() {
             should_save = true;
         }
@@ -640,15 +681,31 @@ impl AppConfig {
     }
 
     pub fn separator(&self) -> &str {
-        self.separator.as_deref().unwrap_or("karaoke")
+        self.separator.as_deref().unwrap_or("roformer_2stage")
+    }
+
+    pub fn backing_vocals_in_karaoke(&self) -> bool {
+        self.backing_vocals_in_karaoke.unwrap_or(true)
+    }
+
+    pub fn rmvpe_pitch_enabled(&self) -> bool {
+        self.rmvpe_pitch_enabled.unwrap_or(true)
     }
 
     pub fn asr_engine(&self) -> &str {
         self.asr_engine.as_deref().unwrap_or("whisper")
     }
 
+    pub fn asr_verify_lyrics(&self) -> bool {
+        self.asr_verify_lyrics.unwrap_or(true)
+    }
+
+    pub fn netease_lyrics_enabled(&self) -> bool {
+        self.netease_lyrics_enabled.unwrap_or(true)
+    }
+
     pub fn align_backend(&self) -> &str {
-        self.align_backend.as_deref().unwrap_or("whisperx")
+        self.align_backend.as_deref().unwrap_or("mms")
     }
 
     pub fn vocal_detection_threshold_pct(&self) -> f64 {
@@ -703,3 +760,43 @@ fn has_plaintext_secret(src: &LibrarySource) -> bool {
     !secret.is_empty() && !secret::is_encrypted(secret)
 }
 
+
+#[cfg(test)]
+mod migration_tests {
+    use super::*;
+
+    #[test]
+    fn default_config_uses_miyoria_defaults() {
+        let cfg = AppConfig::default();
+        assert_eq!(cfg.separator(), "roformer_2stage");
+        assert_eq!(cfg.align_backend(), "mms");
+        assert!(cfg.backing_vocals_in_karaoke());
+        assert!(cfg.rmvpe_pitch_enabled());
+        assert!(cfg.asr_verify_lyrics());
+        assert!(cfg.netease_lyrics_enabled());
+        assert_eq!(cfg.config_schema_version, Some(CONFIG_SCHEMA_VERSION));
+    }
+
+    #[test]
+    fn legacy_v1_config_migrates_without_overwriting_user_choices() {
+        let raw = r#"{
+            "separator": "demucs",
+            "align_backend": "whisperx",
+            "asr_engine": "whisper"
+        }"#;
+        let mut cfg: AppConfig = serde_json::from_str(raw).expect("legacy config should deserialize");
+        assert_eq!(cfg.config_schema_version, None);
+        assert!(cfg.migrate_settings());
+        assert_eq!(cfg.config_schema_version, Some(CONFIG_SCHEMA_VERSION));
+        // Explicit user overrides must be preserved.
+        assert_eq!(cfg.separator(), "demucs");
+        assert_eq!(cfg.align_backend(), "whisperx");
+        // New optional toggles get safe defaults.
+        assert!(cfg.backing_vocals_in_karaoke());
+        assert!(cfg.rmvpe_pitch_enabled());
+        assert!(cfg.asr_verify_lyrics());
+        assert!(cfg.netease_lyrics_enabled());
+        // Second migration call is a no-op.
+        assert!(!cfg.migrate_settings());
+    }
+}

@@ -25,6 +25,11 @@ export const SETTINGS_TABS: { value: SettingsTab; label: TranslationKey }[] = [
 
 export const SEPARATORS: SettingsOption[] = [
   {
+    value: 'roformer_2stage',
+    label: 'settings.constants.roformer2Stage',
+    description: 'settings.constants.roformer2StageDescription',
+  },
+  {
     value: 'karaoke',
     label: 'settings.constants.uvrKaraoke',
     description: 'settings.constants.usuallySeparatesMoreCleanlyButDescription',
@@ -43,6 +48,11 @@ export const ASR_ENGINES: SettingsOption[] = [
     description: 'settings.constants.worksInAnyLanguageAndDescription',
   },
   {
+    value: 'qwen3_asr',
+    label: 'settings.constants.qwen3Asr',
+    description: 'settings.constants.qwen3AsrDescription',
+  },
+  {
     value: 'parakeet',
     label: 'settings.constants.parakeetV3Experimental',
     description: 'settings.constants.muchFasterAndProducesItsDescription',
@@ -50,6 +60,16 @@ export const ASR_ENGINES: SettingsOption[] = [
 ];
 
 export const ALIGN_BACKENDS: SettingsOption[] = [
+  {
+    value: 'mms',
+    label: 'settings.constants.mmsForcedAligner',
+    description: 'settings.constants.mmsForcedAlignerDescription',
+  },
+  {
+    value: 'wav2vec2',
+    label: 'settings.constants.wav2vec2Apache',
+    description: 'settings.constants.wav2vec2ApacheDescription',
+  },
   {
     value: 'whisperx',
     label: 'settings.constants.whisperx',
@@ -105,9 +125,13 @@ export const LYRICS_ROMANIZATION_MODES: SettingsOption[] = [
 ];
 
 export const DEFAULTS = {
-  separator: 'karaoke',
+  separator: 'roformer_2stage',
+  backing_vocals_in_karaoke: true,
+  rmvpe_pitch_enabled: true,
   asr_engine: 'whisper',
-  align_backend: 'whisperx',
+  asr_verify_lyrics: true,
+  netease_lyrics_enabled: true,
+  align_backend: 'mms',
   vocal_detection_threshold_pct: 0.15,
   whisper_model: 'large-v3',
   beam_size: 8,
@@ -128,7 +152,11 @@ export const DEFAULTS = {
 } satisfies Pick<
   AppConfig,
   | 'separator'
+  | 'backing_vocals_in_karaoke'
+  | 'rmvpe_pitch_enabled'
   | 'asr_engine'
+  | 'asr_verify_lyrics'
+  | 'netease_lyrics_enabled'
   | 'align_backend'
   | 'vocal_detection_threshold_pct'
   | 'whisper_model'
@@ -193,23 +221,31 @@ export function getAnalysisNav(isParakeet: boolean) {
   return isParakeet
     ? {
         separator: 1,
-        asrEngine: 2,
+        backingVocalsInKaraoke: 2,
+        rmvpePitch: 3,
+        asrEngine: 4,
         whisperModel: -1,
         beamSize: -1,
-        alignBackend: 3,
-        autoAnalyze: 4,
-        vocalThreshold: 5,
-        batchSize: 6,
+        asrVerifyLyrics: 5,
+        neteaseLyrics: 6,
+        alignBackend: 7,
+        autoAnalyze: 8,
+        vocalThreshold: 9,
+        batchSize: 10,
       }
     : {
         separator: 1,
-        asrEngine: 2,
-        whisperModel: 3,
-        beamSize: 4,
-        alignBackend: 5,
-        autoAnalyze: 6,
-        vocalThreshold: 7,
-        batchSize: 8,
+        backingVocalsInKaraoke: 2,
+        rmvpePitch: 3,
+        asrEngine: 4,
+        whisperModel: 5,
+        beamSize: 6,
+        asrVerifyLyrics: 7,
+        neteaseLyrics: 8,
+        alignBackend: 9,
+        autoAnalyze: 10,
+        vocalThreshold: 11,
+        batchSize: 12,
       };
 }
 
@@ -231,7 +267,7 @@ export function getSettingsStops(
   }
 
   return isParakeet
-    ? [tabs, 1, 1, 1, 2, 1, NUMBER_PICKER_SIZE, 2]
-    : [tabs, 1, 1, 1, NUMBER_PICKER_SIZE, 1, 2, 1, NUMBER_PICKER_SIZE, 2];
+    ? [tabs, 1, 2, 2, 1, 2, 2, 1, 2, 1, NUMBER_PICKER_SIZE, 2]
+    : [tabs, 1, 2, 2, 1, 1, NUMBER_PICKER_SIZE, 2, 2, 1, 2, 1, NUMBER_PICKER_SIZE, 2];
 }
 

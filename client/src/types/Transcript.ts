@@ -1,3 +1,5 @@
+import type { CharPitchSummary, PitchRun } from './PitchReference';
+
 export type Word = {
   word: string;
   start: number;
@@ -5,6 +7,7 @@ export type Word = {
   score?: number;
   estimated?: boolean;
   reading?: string;
+  chars?: readonly CharPitchSummary[];
 };
 
 export type Segment = {
@@ -14,10 +17,18 @@ export type Segment = {
   words: Word[];
 };
 
+export type LyricsVerificationMeta = {
+  verdict?: string;
+  mean_similarity?: number;
+  engine?: string;
+};
+
 export type Transcript = {
   language: string;
   segments: Segment[];
   source?: string;
+  pitch_runs?: readonly PitchRun[];
+  lyrics_verification?: LyricsVerificationMeta;
 };
 
 export type AudioPaths = {

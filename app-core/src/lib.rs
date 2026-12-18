@@ -8,6 +8,9 @@ mod library_menu;
 mod library_model;
 mod lrc;
 mod lyrics;
+mod lyrics_cache;
+mod lyrics_netease;
+mod yrc;
 mod youtube_captions;
 pub mod media_server;
 pub mod nge_format;
@@ -31,8 +34,10 @@ mod vendor;
 mod vendor_scripts;
 
 pub use analyzer::{
-    AnalysisQueue, QueuedStatus, cancel_analysis, delete_cache, enqueue, realign, reanalyze_force_transcribe,
-    reanalyze_full, reanalyze_transcript, refresh_metadata, shutdown_server,
+    AnalysisQueue, QueuedStatus, cancel_analysis, delete_cache, download_karaoke_model, enqueue,
+    list_karaoke_models, load_pitch_reference, realign, reanalyze_force_transcribe, reanalyze_full,
+    reanalyze_transcript, refresh_metadata, score_voice_recording, score_voice_stream_chunk,
+    shutdown_server,
 };
 pub use backgrounds::{
     BackgroundSelection, CustomBackground, CustomBackgroundKind, CustomBackgroundSource,

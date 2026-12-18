@@ -1065,5 +1065,21 @@
   "remote.manage.active": "Actif",
   "remote.manage.whisperModel": "Modèle Whisper",
   "remote.manage.rescan": "Rescanner",
-  "remote.onlineQueue.waiting_analysis": "En attente de l’analyse IA"
+  "remote.onlineQueue.waiting_analysis": "En attente de l’analyse IA",
+  "settings.constants.roformer2Stage": "Mel-Band + BS-RoFormer Karaoké (Défaut)",
+  "settings.constants.roformer2StageDescription": "Séparation vocale en deux étapes préservant les chœurs dans la piste karaoké ; bascule vers Demucs ou UVR si indisponible.",
+  "settings.constants.qwen3Asr": "Qwen3-ASR 1.7B (Apache-2.0)",
+  "settings.constants.qwen3AsrDescription": "ASR multilingue pour vérifier les paroles et transcrire en secours ; bascule vers Whisper si indisponible.",
+  "settings.constants.mmsForcedAligner": "MMS-300M Forced Aligner (Défaut, CC-BY-NC-4.0)",
+  "settings.constants.mmsForcedAlignerDescription": "Alignement précis par mot et caractère (modèle non commercial téléchargé à la demande) ; bascule vers wav2vec2 ou CTC.",
+  "settings.constants.wav2vec2Apache": "wav2vec2 Forced Aligner (Apache-2.0)",
+  "settings.constants.wav2vec2ApacheDescription": "Alternative Apache-2.0 à usage commercial avec synchronisation mot et caractère.",
+  "settings.backingVocalsInKaraoke": "Conserver les chœurs en karaoké",
+  "settings.backingVocalsInKaraokeDescription": "Utilise BS-RoFormer Karaoke pour retirer uniquement la voix principale tout en gardant les harmonies.",
+  "settings.rmvpePitchScoring": "Référence tonale RMVPE 50 Hz et score",
+  "settings.rmvpePitchScoringDescription": "Extrait la hauteur vocale à 50 Hz de la voix principale pour le score micro en temps réel et enregistré.",
+  "settings.asrVerifyLyrics": "Vérification et secours paroles Qwen3-ASR",
+  "settings.asrVerifyLyricsDescription": "Vérifie les paroles fournies par rapport au chant et transcrit si absentes sans écraser de bonnes paroles.",
+  "settings.neteaseLyrics": "Paroles NetEase Cloud Music (Sans compte)",
+  "settings.neteaseLyricsDescription": "Interroge les endpoints publics NetEase avec LRCLIB et cache positif uniquement (sans compte ni cookies)."
 }

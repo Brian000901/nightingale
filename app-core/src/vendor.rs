@@ -709,6 +709,7 @@ pub fn step_install_packages() -> Result<(), String> {
         "demucs>=4.0.0",
         whisperx_pkg,
         "soundfile",
+        "pyyaml>=6.0",
         "huggingface_hub>=0.27.0",
         "transformers>=5.13.0",
         audio_sep_pkg,

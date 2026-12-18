@@ -950,7 +950,10 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
         "beam_size": config.beam_size(),
         "batch_size": config.batch_size(),
         "separator": config.separator(),
+        "backing_vocals_in_karaoke": config.backing_vocals_in_karaoke(),
+        "rmvpe_pitch_enabled": config.rmvpe_pitch_enabled(),
         "engine": config.asr_engine(),
+        "asr_verify_lyrics": config.asr_verify_lyrics(),
         "align_backend": config.align_backend(),
         "vocal_detection_threshold_pct": config.vocal_detection_threshold_pct(),
     });
@@ -1384,3 +1387,152 @@ fn send_and_monitor(
     }
 }
 
+
+// ─── Miyoria pitch reference, scoring, and model management IPC ──────
+
+/// Load the cached 50 Hz RMVPE pitch reference JSON for a song, if present.
+/// Returns `Ok(None)` for older analyzed songs that predate RMVPE extraction.
+pub fn load_pitch_reference(file_hash: &str) -> Result<Option<serde_json::Value>, String> {
+    let cache = CacheDir::new();
+    let path = cache.pitch_ref_path(file_hash);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let bytes = std::fs::read(&path)
+        .map_err(|e| format!("Failed to read pitch reference: {e}"))?;
+    let val: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("Failed to parse pitch reference JSON: {e}"))?;
+    Ok(Some(val))
+}
+
+fn send_sync_command(cmd_json: &serde_json::Value) -> Result<serde_json::Value, String> {
+    let json_str = serde_json::to_string(cmd_json)
+        .map_err(|e| format!("Failed to serialize analyzer command: {e}"))?;
+    let mut guard = lock_unpoisoned(&ANALYZER_SERVER);
+    ensure_server(&mut guard).map_err(|e| e.to_string())?;
+    let server = guard
+        .as_mut()
+        .ok_or_else(|| "Analyzer server unavailable".to_string())?;
+
+    if let Err(e) = server
+        .writer
+        .write_all(json_str.as_bytes())
+        .and_then(|()| server.writer.write_all(b"\n"))
+        .and_then(|()| server.writer.flush())
+    {
+        *guard = None;
+        return Err(format!("Failed to send command to analyzer server: {e}"));
+    }
+
+    let mut line_buf = String::new();
+    loop {
+        line_buf.clear();
+        let bytes = match server.reader.read_line(&mut line_buf) {
+            Ok(n) => n,
+            Err(e) => {
+                *guard = None;
+                return Err(format!("Analyzer server read error: {e}"));
+            }
+        };
+        if bytes == 0 {
+            *guard = None;
+            return Err("Analyzer server closed connection unexpectedly".to_string());
+        }
+        let line = line_buf.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(ev) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        match ev.get("type").and_then(|v| v.as_str()) {
+            Some("progress") => {
+                if let Some(msg) = ev.get("msg").and_then(|v| v.as_str())
+                    && !msg.is_empty()
+                {
+                    info!("[analyzer] {msg}");
+                }
+            }
+            Some("result") => {
+                return Ok(ev.get("data").cloned().unwrap_or(serde_json::Value::Null));
+            }
+            Some("done") => {
+                return Ok(ev);
+            }
+            Some("error") => {
+                let msg = ev
+                    .get("msg")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Analyzer error")
+                    .to_string();
+                return Err(msg);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Score a full recorded vocal performance file against the song's RMVPE pitch
+/// reference using the Python analyzer worker.
+pub fn score_voice_recording(
+    file_hash: &str,
+    voice_path: &str,
+    key_offset: i32,
+) -> Result<serde_json::Value, String> {
+    let cache = CacheDir::new();
+    let ref_path = cache.pitch_ref_path(file_hash);
+    if !ref_path.is_file() {
+        return Err("Pitch reference not available for this song".to_string());
+    }
+    let cmd = serde_json::json!({
+        "type": "score_voice",
+        "voice_path": voice_path,
+        "pitch_ref_path": ref_path.to_string_lossy(),
+        "key_offset": key_offset,
+    });
+    send_sync_command(&cmd)
+}
+
+/// Score a short realtime microphone PCM chunk (`f32` mono samples) against the
+/// song's 50 Hz RMVPE pitch reference.
+pub fn score_voice_stream_chunk(
+    file_hash: &str,
+    pcm_f32: Vec<f32>,
+    sample_rate: u32,
+    start_sec: f64,
+    key_offset: i32,
+) -> Result<serde_json::Value, String> {
+    let cache = CacheDir::new();
+    let ref_path = cache.pitch_ref_path(file_hash);
+    if !ref_path.is_file() {
+        return Err("Pitch reference not available for this song".to_string());
+    }
+    let cmd = serde_json::json!({
+        "type": "score_voice_chunk",
+        "pcm_f32": pcm_f32,
+        "sample_rate": sample_rate,
+        "start_sec": start_sec,
+        "pitch_ref_path": ref_path.to_string_lossy(),
+        "key_offset": key_offset,
+    });
+    send_sync_command(&cmd)
+}
+
+/// Query installation & license status for all managed Miyoria pipeline models.
+pub fn list_karaoke_models() -> Result<serde_json::Value, String> {
+    let cmd = serde_json::json!({
+        "type": "model_status",
+        "models_dir": models_dir().to_string_lossy(),
+    });
+    send_sync_command(&cmd)
+}
+
+/// Trigger an on-demand download of a specific managed karaoke model.
+pub fn download_karaoke_model(model_id: &str) -> Result<serde_json::Value, String> {
+    let cmd = serde_json::json!({
+        "type": "download_model",
+        "model_id": model_id,
+        "models_dir": models_dir().to_string_lossy(),
+    });
+    send_sync_command(&cmd)
+}

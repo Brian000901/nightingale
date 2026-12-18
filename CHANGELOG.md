@@ -11,6 +11,17 @@ GitHub Release body. If a section is missing the release is still created
 with a fallback body, but ideally every tagged version has its own entry
 below.
 
+## [Unreleased]
+
+### Features
+
+- Upgraded karaoke vocal separation to a two-stage Mel-Band RoFormer + BS-RoFormer Karaoke pipeline that keeps backing harmonies in the karaoke track, with automatic fallback to Demucs and UVR.
+- Added 50 Hz RMVPE lead-vocal pitch extraction and wired it into official scoring for both realtime microphone singing and recorded vocal performances, with seamless fallback for previously analyzed songs.
+- Added unauthenticated NetEase Cloud Music lyrics lookup (including YRC word-timed parsing and credit-line cleanup) alongside LRCLIB, with Traditional-to-Simplified matching, cover-version filtering, and positive-only local caching (no negative caching).
+- Added Qwen3-ASR-1.7B lyrics verification and fallback transcription so missing lyrics are transcribed without silently overwriting verified provider lyrics, keeping Whisper/Parakeet as fallback.
+- Added MMS-300M (CC-BY-NC-4.0, on-demand) and Apache-2.0 wav2vec2 forced alignment with word-level and character-level timing plus per-character pitch slicing, keeping CTC/WhisperX as fallback.
+- Added Analysis Settings toggles and persisted config migration for all new karaoke pipeline stages, plus on-demand model status/download management and third-party license notices (`THIRD_PARTY_NOTICES.md`).
+
 ## [1.5.0] - 2026-12-08
 
 ### Features
