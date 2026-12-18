@@ -3658,7 +3658,7 @@ mod online_download_progress_tests {
     fn streams_progress_lines_without_losing_subprocess_output() {
         let bytes = b"one\rtwo\r\nthree\nfour";
         let (tx, rx) = mpsc::channel();
-        let full = read_command_pipe(std::io::Cursor::new(bytes), Some(tx));
+        let full = read_command_pipe(io::Cursor::new(bytes), Some(tx));
         assert_eq!(full.as_slice(), bytes.as_slice());
         assert_eq!(rx.try_iter().collect::<Vec<_>>(), vec!["one", "two", "three", "four"]);
     }

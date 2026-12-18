@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { Loader2Icon, MinusIcon, Maximize2Icon } from 'lucide-react';
 import { useState } from 'react';
+import { useLocation } from 'react-router';
 import prettyBytes from 'pretty-bytes';
 
 import { invoke } from '@/bridge/runtime';
@@ -19,9 +20,12 @@ type ModelDownloadProgress = {
 /** Host-only floating status. Remote clients show their inline queue status. */
 export const ModelDownloadIndicator = () => {
   const { t } = useTranslation();
+  const { pathname } = useLocation();
+  const playback = pathname.replace(/\/+$/, '') === '/playback';
   const [minimized, setMinimized] = useState(false);
   const { data, isError } = useQuery({
     queryKey: ['model-download-progress'],
+    enabled: !playback,
     queryFn: () => invoke<ModelDownloadProgress | null>('load_model_download_progress'),
     refetchInterval: (progress) => (progress ? 1000 : 2000),
     retry: false,
@@ -29,12 +33,13 @@ export const ModelDownloadIndicator = () => {
 
   const { data: analysis } = useQuery({
     queryKey: ['room-analysis-progress'],
+    enabled: !playback,
     queryFn: () => invoke<{ title: string | null; percent: number } | null>('load_room_analysis_progress'),
     refetchInterval: 2000,
     retry: false,
   });
   const model = isError ? null : data;
-  if (!model && !analysis) return null;
+  if (playback || (!model && !analysis)) return null;
 
   const toggleLabel = t(minimized ? 'analysis.modelDownload.expand' : 'analysis.modelDownload.minimize');
   const panelPosition = 'fixed right-4 bottom-[max(1rem,env(safe-area-inset-bottom))] z-50';

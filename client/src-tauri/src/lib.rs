@@ -1,6 +1,8 @@
 mod backgrounds;
 mod logging;
 mod microphones;
+#[cfg(target_os = "windows")]
+mod windows_fullscreen;
 
 use std::{
     collections::HashMap,
@@ -189,6 +191,8 @@ fn register_window_state(window: &WebviewWindow, state: WindowState) {
     }
     let app = window.app_handle().clone();
     let tracked_window = window.clone();
+    #[cfg(target_os = "windows")]
+    let native_handle = windows_fullscreen::handle(window).ok();
     window.on_window_event(move |event| match event {
         WindowEvent::Resized(size) => {
             if is_immersive(&tracked_window).unwrap_or(false) {
@@ -197,6 +201,18 @@ fn register_window_state(window: &WebviewWindow, state: WindowState) {
             if let Ok(mut states) = states.lock() {
                 if let Some(state) = states.get_mut(&label) {
                     state.latest_size = Some(*size);
+                }
+            }
+        }
+        #[cfg(target_os = "windows")]
+        WindowEvent::Focused(focused) => {
+            // A fullscreen player may be left open on Alt+Tab. Do not leave
+            // that window above the newly active app, and reassert its layer
+            // when the user intentionally returns to it.
+            let fullscreen = *focused && is_immersive(&tracked_window).unwrap_or(false);
+            if let Some(handle) = native_handle {
+                if let Err(error) = windows_fullscreen::reconcile(handle, fullscreen, false) {
+                    tracing::warn!(%error, "failed to update fullscreen layer on focus change");
                 }
             }
         }
@@ -209,7 +225,15 @@ fn register_window_state(window: &WebviewWindow, state: WindowState) {
                 save_window_state(&label, state);
             }
         }
-        WindowEvent::Destroyed if label == "main" => app.exit(0),
+        WindowEvent::Destroyed => {
+            #[cfg(target_os = "windows")]
+            if let Some(handle) = native_handle {
+                windows_fullscreen::forget(handle);
+            }
+            if label == "main" {
+                app.exit(0);
+            }
+        }
         _ => {}
     });
 }
@@ -328,6 +352,15 @@ fn set_immersive(window: &WebviewWindow, fullscreen: bool) -> Result<(), String>
     if let Err(error) = window.set_shadow(false) {
         tracing::warn!(%error, "failed to disable native window shadow");
     }
+    #[cfg(target_os = "windows")]
+    if !fullscreen {
+        // Release our temporary layer before Tao restores the windowed bounds.
+        if let Err(error) = windows_fullscreen::handle(window)
+            .and_then(|handle| windows_fullscreen::reconcile(handle, false, false))
+        {
+            tracing::warn!(%error, "failed to release fullscreen layer");
+        }
+    }
     #[cfg(target_os = "macos")]
     let result = window.set_simple_fullscreen(fullscreen);
     #[cfg(not(target_os = "macos"))]
@@ -350,7 +383,8 @@ fn set_window_fullscreen(window: WebviewWindow, fullscreen: bool) -> Result<(), 
 
 /// Check the settled native client area against the webview's physical bounds.
 /// WebView2 can lag behind the window resize when changing fullscreen mid-video.
-/// Never resize the window to the work area or change global taskbar settings.
+/// On Windows also reconcile the foreground window's layer and full monitor
+/// bounds after the async native transition, without changing the taskbar.
 #[tauri::command]
 fn sync_window_viewport(
     window: WebviewWindow,
@@ -376,7 +410,16 @@ fn sync_window_viewport(
             "fullscreen viewport check"
         );
 
+        let hwnd = windows_fullscreen::handle(&window)?;
         window.with_webview(move |webview| {
+            if let Err(error) = windows_fullscreen::reconcile(hwnd, fullscreen, true) {
+                tracing::warn!(%error, "failed to reconcile native fullscreen layer");
+            }
+            // Read the settled client size after native positioning. A size
+            // captured before SetWindowPos can leave WebView2 at the work area.
+            let Some(size) = windows_fullscreen::client_size(hwnd) else {
+                return;
+            };
             let controller = webview.controller();
             // SAFETY: with_webview runs on the owning UI thread. The
             // controller stays alive in this closure and bounds is initialized.
@@ -420,6 +463,12 @@ fn sync_window_viewport(
 /// macOS simple fullscreen clears `Miniaturizable`; exit that mode before minimizing.
 #[tauri::command]
 fn minimize_window(window: WebviewWindow) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    if let Err(error) = windows_fullscreen::handle(&window)
+        .and_then(|handle| windows_fullscreen::reconcile(handle, false, false))
+    {
+        tracing::warn!(%error, "failed to release fullscreen layer before minimizing");
+    }
     #[cfg(target_os = "macos")]
     {
         let _ = window.set_simple_fullscreen(false);

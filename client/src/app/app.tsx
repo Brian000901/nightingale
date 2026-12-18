@@ -55,10 +55,10 @@ const InnerWrapper = () => (
             <Route path="/playback" element={<Playback />} />
           </Routes>
         </TauriAppShell>
+        <ModelDownloadIndicator />
       </BrowserRouter>
     </MenuFocusProvider>
     <Toaster />
-    <ModelDownloadIndicator />
     {UPDATES_SUPPORTED && <UpdateAutoCheck />}
   </>
 );
