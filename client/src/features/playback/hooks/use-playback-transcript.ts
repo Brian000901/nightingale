@@ -2,15 +2,19 @@
  * Loads the transcript for the current track and normalizes segments for display.
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
 import { loadTranscript } from '@/bridge/playback';
+import { useChineseLyricsScript } from '@/features/playback/hooks/use-chinese-lyrics-script';
+import { convertChineseLyrics } from '@/features/playback/utils/chinese-lyrics';
 import { splitLongSegments } from '@/features/playback/utils/transcript-segments';
 import { t } from '@/i18n';
 import type { Segment, Transcript } from '@/types/Transcript';
 
 export function usePlaybackTranscript(fileHash: string) {
-  const [segments, setSegments] = useState<Segment[]>([]);
+  const [rawSegments, setRawSegments] = useState<Segment[]>([]);
+  const [language, setLanguage] = useState('');
+  const { script } = useChineseLyricsScript();
   const [transcriptSource, setTranscriptSource] = useState('generated');
   const [isReady, setIsReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -21,7 +25,8 @@ export function usePlaybackTranscript(fileHash: string) {
     void loadTranscript(fileHash)
       .then((transcript: Transcript) => {
         if (!cancelled) {
-          setSegments(splitLongSegments(transcript.segments));
+          setRawSegments(transcript.segments);
+          setLanguage(transcript.language);
           setTranscriptSource(transcript.source ?? 'generated');
           setIsReady(true);
         }
@@ -42,5 +47,6 @@ export function usePlaybackTranscript(fileHash: string) {
     };
   }, [fileHash]);
 
+  const segments = useMemo(() => splitLongSegments(convertChineseLyrics(rawSegments, language, script)), [rawSegments, language, script]);
   return { segments, transcriptSource, isReady, error };
 }

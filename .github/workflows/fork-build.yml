@@ -157,10 +157,13 @@ jobs:
         run: pnpm --dir client install --frozen-lockfile
       - name: Build frontend
         run: pnpm --dir client build
+      - name: Test lyric display conversion
+        run: node --experimental-strip-types --test client/tests/chinese-lyrics.test.mjs
       - name: Test permission and session logic
         run: |
           cargo test --locked -p server -p app-api --lib
           cargo test --locked -p app-core --lib online_search_tests
+          cargo test --locked -p app-core --lib lrclib_search_tests
       - name: Build Web Server
         run: cargo build --release --locked -p server
       - name: Package server

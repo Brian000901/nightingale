@@ -181,6 +181,7 @@ export const NAV = {
     lyricsScale: 6,
     pitchGraphScale: 7,
     lyricsRomanizationMode: 8,
+    lyricsChineseScript: 9,
   },
 } as const;
 
@@ -223,7 +224,7 @@ export function getSettingsStops(
     return [tabs, 2, 2, hasMultiChannelInput ? 2 : 1, 1, 2, 2, 1, 2];
   }
   if (tab === 'playback') {
-    return [tabs, 2, 1, 1, 1, 1, 1, 1, 2, 2];
+    return [tabs, 3, 1, 1, 1, 1, 1, 1, 2, 1, 2];
   }
   if (tab === 'tools' || tab === 'log') {
     return [tabs, 2];
@@ -233,3 +234,4 @@ export function getSettingsStops(
     ? [tabs, 1, 1, 1, 2, 1, NUMBER_PICKER_SIZE, 2]
     : [tabs, 1, 1, 1, NUMBER_PICKER_SIZE, 1, 2, 1, NUMBER_PICKER_SIZE, 2];
 }
+

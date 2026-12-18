@@ -9,6 +9,7 @@ import { createProfile, deleteProfile, loadProfiles, switchProfile } from '@/bri
 import { invoke } from '@/bridge/runtime';
 import { loadAnalysisQueue, loadSongs } from '@/bridge/songs';
 import { AlbumArt } from '@/features/library/components/song/album-art';
+import { ChineseLyricsScriptSelect } from '@/features/playback/components/chinese-lyrics-script-select';
 import { useAddPlaybackQueueEntry } from '@/features/playback-queue/use-playback-queue';
 import { ALIGN_BACKENDS, ASR_ENGINES, MODELS, SEPARATORS, LYRICS_HORIZONTAL_POSITIONS, LYRICS_VERTICAL_POSITIONS, LYRICS_ROMANIZATION_MODES } from '@/features/settings/components/constants';
 import { t, type TranslationKey } from '@/i18n';
@@ -59,6 +60,7 @@ function SettingsPanel() {
       {field('lyrics_vertical_position', 'settings.lyricsVerticalPosition', options(LYRICS_VERTICAL_POSITIONS))}
       {field('lyrics_horizontal_position', 'settings.lyricsHorizontalPosition', options(LYRICS_HORIZONTAL_POSITIONS))}
       {field('lyrics_romanization_mode', 'settings.romanizeLyrics', options(LYRICS_ROMANIZATION_MODES))}
+      <ChineseLyricsScriptSelect />
       {toggle('auto_continue_queue', 'playback.dialogs.result.autoContinue')}
     </div>
     <h3 className="font-medium">{t('settings.constants.analysis')}</h3>

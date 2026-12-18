@@ -240,6 +240,16 @@ pub enum BackgroundFit {
     Fill,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ChineseLyricsScript {
+    Original,
+    #[default]
+    Traditional,
+    Simplified,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct AppConfig {
@@ -292,6 +302,7 @@ pub struct AppConfig {
     pub lyrics_scale: Option<f64>,
     pub pitch_graph_scale: Option<f64>,
     pub lyrics_romanization_mode: Option<String>,
+    pub lyrics_chinese_script: Option<ChineseLyricsScript>,
     pub separator: Option<String>,
     pub asr_engine: Option<String>,
     pub align_backend: Option<String>,
@@ -375,6 +386,7 @@ impl Default for AppConfig {
             lyrics_scale: None,
             pitch_graph_scale: None,
             lyrics_romanization_mode: None,
+            lyrics_chinese_script: None,
             separator: None,
             asr_engine: None,
             align_backend: None,

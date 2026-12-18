@@ -176,6 +176,7 @@ export const appConfigSchema: z.ZodType<AppConfig> = z.object({
   lyrics_scale: nullableNumber,
   pitch_graph_scale: nullableNumber,
   lyrics_romanization_mode: nullableString,
+  lyrics_chinese_script: z.enum(['original', 'traditional', 'simplified']).nullable(),
   separator: nullableString,
   asr_engine: nullableString,
   align_backend: nullableString,

@@ -33,6 +33,7 @@ const DiscordIcon = (props: React.SVGProps<SVGSVGElement>) => (
 const attributions = [
   { name: 'menu.info.attributions.videoBackgrounds', value: 'Pixabay (pixabay.com)' },
   { name: 'menu.info.attributions.lyricsData', value: 'LRCLIB (lrclib.net)' },
+  { name: 'settings.chineseLyricsScript', value: 'OpenCC / opencc-js (MIT, Apache-2.0)' },
   {
     name: 'menu.info.attributions.stemSeparation',
     value: 'UVR — MIT / Demucs by Meta Research — MIT',
@@ -136,3 +137,4 @@ export const InfoDialog = () => {
     </Dialog>
   );
 };
+

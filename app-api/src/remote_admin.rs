@@ -27,6 +27,7 @@ pub(super) fn settings(config: &AppConfig) -> Value {
         "lyrics_vertical_position": config.lyrics_vertical_position.as_deref().unwrap_or("bottom"),
         "lyrics_horizontal_position": config.lyrics_horizontal_position.as_deref().unwrap_or("center"),
         "lyrics_romanization_mode": config.lyrics_romanization_mode.as_deref().unwrap_or("enabled"),
+        "lyrics_chinese_script": config.lyrics_chinese_script.unwrap_or_default(),
     })
 }
 
@@ -46,6 +47,7 @@ fn valid(key: &str, value: &Value) -> bool {
         "lyrics_vertical_position" => choice(value, &["bottom", "center", "top"]),
         "lyrics_horizontal_position" => choice(value, &["left", "center", "right"]),
         "lyrics_romanization_mode" => choice(value, &["enabled", "disabled"]),
+        "lyrics_chinese_script" => choice(value, &["original", "traditional", "simplified"]),
         _ => false,
     }
 }
@@ -90,6 +92,15 @@ mod tests {
         assert!(valid("master_volume", &json!(0.5)));
         assert!(valid("whisper_model", &json!("small")));
         assert!(valid("auto_analyze", &json!(true)));
+        for script in ["original", "traditional", "simplified"] {
+            assert!(valid("lyrics_chinese_script", &json!(script)));
+            let mut config = serde_json::to_value(AppConfig::default()).unwrap();
+            config["lyrics_chinese_script"] = json!(script);
+            let config: AppConfig = serde_json::from_value(config).unwrap();
+            assert_eq!(settings(&config)["lyrics_chinese_script"], json!(script));
+        }
+        assert_eq!(settings(&AppConfig::default())["lyrics_chinese_script"], json!("traditional"));
+        assert!(!valid("lyrics_chinese_script", &json!("invalid")));
         for fit in ["contain", "cover", "fill"] {
             assert!(valid("background_fit", &json!(fit)));
             let mut config = serde_json::to_value(AppConfig::default()).unwrap();

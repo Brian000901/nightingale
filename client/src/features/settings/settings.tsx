@@ -3,6 +3,8 @@ import { useNavigate } from 'react-router';
 
 import { setFullScreen, isFullScreen as tauriIsFullScreen } from '@/bridge/fullScreen';
 import { openUrl } from '@/bridge/opener';
+import { ChineseLyricsScriptSelect } from '@/features/playback/components/chinese-lyrics-script-select';
+import { useChineseLyricsScript } from '@/features/playback/hooks/use-chinese-lyrics-script';
 import { clampPlaybackScale, DEFAULT_PLAYBACK_SCALE } from '@/features/playback/lib/display-scale';
 import { BackgroundSettings } from '@/features/settings/components/background-settings';
 import {
@@ -131,6 +133,7 @@ export const SettingsPage = () => {
   const navigate = useNavigate();
   const { data: config } = useConfig();
   const { mutate } = useConfigMutation();
+  const { setScript } = useChineseLyricsScript();
   const { preference, setLanguage } = useTranslation();
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -230,6 +233,7 @@ export const SettingsPage = () => {
 
   const resetDefaults = () => {
     mutate(DEFAULTS);
+    setScript('traditional');
     setMicMonitorGain(DEFAULTS.mic_monitor_gain);
     setMicLatencySec(DEFAULTS.mic_latency_compensation_sec);
     setMasterVolume(DEFAULTS.master_volume);
@@ -506,6 +510,9 @@ export const SettingsPage = () => {
                       mutate({ lyrics_romanization_mode });
                     }}
                   />
+                </Field>
+                <Field>
+                  <ChineseLyricsScriptSelect className={`w-full ${getFocusClassName(NAV.playback.lyricsChineseScript) ?? ''}`} />
                 </Field>
               </FieldGroup>
             </div>

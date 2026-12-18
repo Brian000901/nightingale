@@ -2,6 +2,7 @@
 import type { BackgroundFit } from './BackgroundFit';
 import type { BackgroundSelection } from './BackgroundSelection';
 import type { CachePaths } from './CachePaths';
+import type { ChineseLyricsScript } from './ChineseLyricsScript';
 import type { CustomBackground } from './CustomBackground';
 import type { LibrarySource } from './LibrarySource';
 import type { LibrarySourceEntry } from './LibrarySourceEntry';
@@ -51,6 +52,7 @@ export type AppConfig = {
   lyrics_scale: number | null;
   pitch_graph_scale: number | null;
   lyrics_romanization_mode: string | null;
+  lyrics_chinese_script: ChineseLyricsScript | null;
   separator: string | null;
   asr_engine: string | null;
   align_backend: string | null;

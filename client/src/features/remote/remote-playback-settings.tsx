@@ -3,6 +3,7 @@ import { useState } from 'react';
 
 import type { PlaybackControl, PlaybackOptions } from '@/bridge/playback-remote';
 import { BackgroundFitSelect } from '@/features/playback/components/background-fit-select';
+import { ChineseLyricsScriptSelect } from '@/features/playback/components/chinese-lyrics-script-select';
 import { t } from '@/i18n';
 import { Button } from '@/shared/components/ui/button';
 import {
@@ -195,6 +196,7 @@ export function RemotePlaybackSettings({ options, onControl }: RemotePlaybackSet
           </ControlRow>
 
           <BackgroundFitSelect />
+          <ChineseLyricsScriptSelect />
 
           <ControlRow label={t('playback.playbackHud.flavor')}>
             <Select

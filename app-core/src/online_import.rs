@@ -207,6 +207,15 @@ pub fn search_online_videos(platform: OnlineVideoPlatform, query: &str) -> Resul
 
 #[cfg(test)]
 mod online_search_tests {
+    #[test]
+    fn music_tags_take_precedence_over_video_title_and_channel() {
+        let parsed = super::parse_online_url("https://youtu.be/abcdefghijk").unwrap();
+        let tags = r#"{"title":"Long video title (Official MV)", "track":"Real song", "artists":["Singer","Guest"], "uploader":"Channel", "duration":235}"#;
+        let meta = super::parse_yt_dlp_metadata_json(&parsed, tags).unwrap();
+        assert_eq!(meta.title, "Real song");
+        assert_eq!(meta.artist, "Singer + Guest");
+    }
+
     use super::*;
     #[test]
     fn default_online_media_limits() {
@@ -1663,25 +1672,21 @@ pub fn parse_yt_dlp_metadata_json(
         return Err(OnlineImportError::AgeRestricted("Age-restricted videos are not supported".to_string()));
     }
 
-    let title = value
-        .get("title")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(&parsed.video_id)
-        .to_string();
-
-    let artist = ["artist", "track_artist", "creator", "uploader", "channel"]
-        .into_iter()
-        .find_map(|key| {
-            value
-                .get(key)
-                .and_then(serde_json::Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        })
-        .unwrap_or("Unknown Artist")
-        .to_string();
+    let text = |key: &str| value.get(key).and_then(serde_json::Value::as_str)
+        .map(str::trim).filter(|s| !s.is_empty());
+    // YouTube's video title and channel name are often marketing text. Prefer
+    // yt-dlp's actual music tags whenever the extractor supplies them.
+    let title = text("track").or_else(|| text("title"))
+        .unwrap_or(&parsed.video_id).to_owned();
+    let artist_list = value.get("artists").and_then(serde_json::Value::as_array)
+        .map(|artists| artists.iter().filter_map(serde_json::Value::as_str)
+            .map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" + "))
+        .filter(|artists| !artists.is_empty());
+    let artist = text("artist").map(str::to_owned)
+        .or(artist_list)
+        .or_else(|| ["track_artist", "creator", "uploader", "channel"].into_iter()
+            .find_map(text).map(str::to_owned))
+        .unwrap_or_else(|| "Unknown Artist".to_owned());
 
     let duration_secs = value
         .get("duration")
