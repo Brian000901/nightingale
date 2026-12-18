@@ -72,7 +72,7 @@ function AddToQueueButton({ song, tempo, keyOffset, ready, preparing }: AddToQue
   );
 }
 
-export const SongDetailsSidebar = ({ song, queueStatus, onClose }: SongDetailsSidebarProps) => {
+export const SongDetailsSidebar = ({ song, queueStatus, analysisProgress, onClose }: SongDetailsSidebarProps) => {
   const queryClient = useQueryClient();
   const bestScores = useBestScoresBySongForActiveProfile();
   const { detailsRef, closeDetails } = useSongDetailsNav(onClose);
