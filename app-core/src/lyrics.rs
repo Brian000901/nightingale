@@ -131,10 +131,6 @@ fn match_key(text: &str) -> String {
     simplified(&text.nfkc().flat_map(char::to_lowercase).filter(|c| c.is_alphanumeric()).collect::<String>())
 }
 
-fn trim_title(text: &str) -> &str {
-    text.trim_matches(|c: char| c.is_whitespace() || "-–—|｜:：\"'「」『』《》【】[]()（）".contains(c))
-}
-
 // Featured artists are credits, not a different recording/version. Remove
 // only credit suffixes, never arbitrary parenthesized text.
 fn strip_feature_credit(title: &str) -> &str {
@@ -157,9 +153,10 @@ fn track_key(text: &str) -> String {
 }
 
 fn push_title(titles: &mut Vec<String>, title: &str) {
-    let title = trim_title(title);
-    let key = match_key(title);
-    if !key.is_empty() && !titles.iter().any(|old| match_key(old) == key) {
+    // Search spellings are not comparison keys. A dot, bracket or semicolon
+    // may be part of the official title (e.g. world.execute(me);).
+    let title = title.trim();
+    if !match_key(title).is_empty() && !titles.iter().any(|old| old == title) {
         titles.push(title.to_owned());
     }
 }
@@ -352,8 +349,9 @@ impl LrclibHints {
             // Some promotional MVs omit part of the studio version. Extend
             // the duration window only for a distinctive primary clean title
             // extracted from a decorated online title; best() rejects ambiguity.
-            let cleaned_primary = self.online && self.titles.len() > 1
+            let cleaned_primary = self.online
                 && self.titles.first().is_some_and(|t| track_key(t) == key)
+                && self.titles.iter().skip(1).any(|t| track_key(t) != key)
                 && len >= 5;
             len >= 4 && (delta <= 8.0
                 || (cleaned_primary && delta <= 30.0 && delta / self.duration <= 0.15))
@@ -385,34 +383,44 @@ impl LrclibHints {
             if !urls.contains(&query) { urls.push(query); }
         };
         let track = |title: &str| format!("track_name={}", urlencoding::encode(title));
+        let keyword_query = |title: &str| format!("q={}", urlencoding::encode(title));
+        let raw_title = raw_title.trim();
         let known = !raw_artist.trim().is_empty() && !raw_artist.eq_ignore_ascii_case("Unknown Artist");
-        if known {
-            add(format!("{}&artist_name={}", track(raw_title), urlencoding::encode(raw_artist)));
-        }
         if let Some(title) = self.titles.first() {
+            // Use the same full-keyword search as LRCLIB's search UI first.
+            // Never pass match_key() or a punctuation-stripped value here.
+            add(keyword_query(title));
             let artist = self.vocal_credits.first().or(self.artists.get(1)).or(self.artists.first());
             if let Some(artist) = artist {
                 add(format!("{}&artist_name={}", track(title), urlencoding::encode(artist)));
             }
-            // Title-only identifies music even if the channel name is wrong.
             add(track(title));
+            if !raw_title.is_empty() {
+                add(keyword_query(raw_title));
+            }
             let folded = simplified(title);
             if folded != *title { add(track(&folded)); }
-            add(track(raw_title));
-            // Try the next cleaned spelling, then keyword search. CJK titles
-            // can differ solely in punctuation (e.g. a middle dot).
+            // Preserve the short CJK keyword fallback for differing middle
+            // dots, scripts and other punctuation in database records.
+            if title.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)) {
+                let chars: Vec<_> = title.chars().filter(|c| c.is_alphanumeric()).collect();
+                let keyword: String = chars.iter().take(chars.len().div_ceil(2).max(2)).copied().collect();
+                if !keyword.is_empty() {
+                    add(keyword_query(&keyword));
+                }
+            }
+            // A second legitimate spelling must not disappear just because
+            // its normalized comparison key is identical.
             if let Some(next) = self.titles.get(1) {
+                add(keyword_query(next));
                 add(track(next));
             }
-            let keyword: String = if title.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)) {
-                let chars: Vec<_> = title.chars().filter(|c| c.is_alphanumeric()).collect();
-                chars.iter().take(chars.len().div_ceil(2).max(2)).copied().collect()
-            } else {
-                title.to_owned()
-            };
-            if !keyword.is_empty() {
-                add(format!("q={}", urlencoding::encode(&keyword)));
+        }
+        if !raw_title.is_empty() {
+            if known {
+                add(format!("{}&artist_name={}", track(raw_title), urlencoding::encode(raw_artist)));
             }
+            add(track(raw_title));
         }
         urls.truncate(8);
         urls
@@ -454,6 +462,13 @@ fn parse_lyric_candidate(mut r: LrclibCandidate) -> Option<LrclibCandidate> {
 pub(crate) fn lrclib_candidates(song: &Song) -> Vec<LrclibCandidate> {
     lrclib_candidates_with_hints(song, &LrclibHints::from_song(song))
 }
+// A rejected query or timed-out request is not evidence that the other
+// spellings have no lyrics. Respect rate limits/authentication errors and
+// avoid repeated requests when the service is unavailable.
+fn lrclib_try_next_query(error: &ureq::Error) -> bool {
+    matches!(error, ureq::Error::StatusCode(400 | 404 | 422 | 500) | ureq::Error::Timeout(_))
+}
+
 fn lrclib_candidates_with_hints(song: &Song, hints: &LrclibHints) -> Vec<LrclibCandidate> {
     if hints.titles.is_empty() { return Vec::new(); }
     let config = ureq::Agent::config_builder()
@@ -465,10 +480,13 @@ fn lrclib_candidates_with_hints(song: &Song, hints: &LrclibHints) -> Vec<LrclibC
         if started.elapsed() >= Duration::from_secs(18) { break; }
         info!("[lrclib] Searching: {query}");
         let url = format!("https://lrclib.net/api/search?{query}");
-        let resp = match agent.get(&url).header("User-Agent", "Nightingale/1.0").call() {
+        let resp = match agent.get(&url)
+            .header("User-Agent", "Nightingale/1.0 (https://github.com/Brian000901/nightingale)")
+            .call() {
             Ok(r) => r,
             Err(e) => {
                 warn!("[lrclib] Search request failed: {e}");
+                if lrclib_try_next_query(&e) { continue; }
                 break;
             }
         };
@@ -1032,6 +1050,55 @@ mod lrclib_search_tests {
             candidate("Lockdown (feat. NEONA)", "PIKASONIC & Tatsunoshin", 211.0)];
         assert_eq!(hints.best(&records).unwrap().track_name, "Lockdown (feat. NEONA)");
         assert!(hints.queries("raw", "PIKASONIC").iter().any(|q| q.starts_with("track_name=Lockdown&")));
+    }
+
+    #[test]
+    fn punctuation_is_kept_in_exact_keyword_and_track_queries() {
+        let title = "world.execute(me);";
+        for (raw, artist, online) in [
+            (title, "Mili", false),
+            (title, "Unknown Artist", true),
+            ("Mili - world.execute(me); (Official MV)", "Mili", true),
+        ] {
+            let hints = LrclibHints::new(raw, artist, "", 210.0, online);
+            assert_eq!(hints.titles.first().map(String::as_str), Some(title));
+            let queries = hints.queries(raw, artist);
+            assert_eq!(queries.first(), Some(&"q=world.execute%28me%29%3B".to_owned()));
+            assert!(queries.iter().any(|q| q == "track_name=world.execute%28me%29%3B"));
+            assert!(queries.iter().any(|q| q == &format!("q={}", urlencoding::encode(raw))));
+            assert!(queries.len() <= 8);
+            let records = [candidate(title, "Mili", 210.0)];
+            assert_eq!(hints.best(&records).map(|r| r.track_name.as_str()), Some(title));
+        }
+        let hints = LrclibHints::new("world.execute(me)", "Mili", "", 210.0, true);
+        assert_eq!(hints.titles.first().map(String::as_str), Some("world.execute(me)"));
+        assert_eq!(hints.queries("world.execute(me)", "Mili")[0], "q=world.execute%28me%29");
+    }
+
+    #[test]
+    fn equal_comparison_keys_do_not_discard_search_spellings_or_expand_duration() {
+        let mut titles = Vec::new();
+        push_title(&mut titles, "world.execute(me);");
+        push_title(&mut titles, "world.execute(me)");
+        push_title(&mut titles, "world.execute(me);");
+        assert_eq!(titles, ["world.execute(me);", "world.execute(me)"]);
+        assert_eq!(track_key(&titles[0]), track_key(&titles[1]));
+
+        let mut hints = LrclibHints::new("world.execute(me);", "Unknown Artist", "", 210.0, true);
+        hints.titles = titles;
+        let queries = hints.queries("world.execute(me);", "Unknown Artist");
+        assert!(queries.iter().any(|q| q == "q=world.execute%28me%29"));
+        assert!(!hints.acceptable(&candidate("world.execute(me);", "Other Singer", 230.0)));
+    }
+
+    #[test]
+    fn query_specific_errors_allow_fallback_but_rate_limits_stop_search() {
+        for status in [400, 404, 422, 500] {
+            assert!(lrclib_try_next_query(&ureq::Error::StatusCode(status)));
+        }
+        for status in [401, 403, 429, 503] {
+            assert!(!lrclib_try_next_query(&ureq::Error::StatusCode(status)));
+        }
     }
 
     #[test]
