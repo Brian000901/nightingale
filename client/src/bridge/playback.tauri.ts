@@ -7,8 +7,8 @@ export const loadTranscript = async (fileHash: string): Promise<Transcript> => {
   return await invoke<Transcript>('load_transcript', { fileHash });
 };
 
-export const getAudioPaths = async (fileHash: string): Promise<AudioPaths> => {
-  return await invoke<AudioPaths>('get_audio_paths', { fileHash });
+export const getAudioPaths = async (fileHash: string, instrumental = false): Promise<AudioPaths> => {
+  return await invoke<AudioPaths>('get_audio_paths', { fileHash, instrumental });
 };
 
 export const ensureMp3Stems = (fileHash: string): void => {
@@ -60,3 +60,4 @@ export const onPixabayVideoDownloaded = async (
       }),
   );
 };
+

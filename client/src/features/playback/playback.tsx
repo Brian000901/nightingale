@@ -60,6 +60,7 @@ function PlaybackSessionView({
     <PlaybackInner
       key={session.playbackId ?? session.song.file_hash}
       song={session.song}
+      instrumental={session.instrumental}
       config={config ?? null}
       queuePlayback={session.queuePlayback}
       sessionPlayback={sessionPlayback}
@@ -80,10 +81,10 @@ export const Playback = () => {
     return <Navigate to="/" replace />;
   }
 
-  const { song, queuePlayback = false, playbackId, players } = parsedState.data;
+  const { song, queuePlayback = false, playbackId, players, instrumental } = parsedState.data;
   return (
     <PlaybackSessionView
-      session={{ song, queuePlayback, playbackId, players }}
+      session={{ song, queuePlayback, playbackId, players, instrumental }}
       sessionPlayback={false}
     />
   );

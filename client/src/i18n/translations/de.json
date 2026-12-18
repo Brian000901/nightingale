@@ -1050,6 +1050,8 @@
   "onlineSearch.enterQuery": "Titel oder Interpret eingeben.",
   "onlineSearch.searching": "Online-Suche …",
   "onlineSearch.failed": "Suche fehlgeschlagen. Erneut versuchen oder Videolink einfügen.",
+  "onlineSearch.instrumental": "Instrumental",
+  "onlineSearch.instrumentalHint": "Als Instrumentalstück einreihen (ohne Text oder KI-Trennung)",
   "onlineSearch.queue": "Zur Warteschlange",
   "onlineSearch.import": "Importieren",
   "onlineSearch.imported": "In die Mediathek importiert",

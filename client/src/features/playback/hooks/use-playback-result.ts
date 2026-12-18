@@ -79,6 +79,7 @@ export function usePlaybackResult(
   song: Song,
   queuePlayback: boolean,
   players: readonly PlaybackPlayer[],
+  instrumental = false,
 ): PlaybackResult {
   const fileHash = song.file_hash;
   const queryClient = useQueryClient();
@@ -89,7 +90,8 @@ export function usePlaybackResult(
   const { isFinished, masterVolume } = usePlaybackTransportState();
   const { handleExit } = usePlaybackTransportActions();
   const { rawScore, players: micPlayers, multiplayer } = usePlaybackMicState();
-  const { skipOutroPending } = usePlaybackTranscriptState();
+  const { skipOutroPending, segments } = usePlaybackTranscriptState();
+  const noLyrics = instrumental || segments.length === 0;
   const { clearSkipOutroPending } = usePlaybackTranscriptActions();
 
   const [showResult, setShowResult] = useState(false);
@@ -123,12 +125,12 @@ export function usePlaybackResult(
 
     void (async () => {
       try {
-        await Promise.all(
+        if (!noLyrics) await Promise.all(
           finalResults.flatMap((result) =>
             result.profile === null ? [] : [addScore(fileHash, result.score, result.profile)],
           ),
         );
-        if (finalResults.some((result) => result.profile !== null)) {
+        if (!noLyrics && finalResults.some((result) => result.profile !== null)) {
           await queryClient.invalidateQueries({ queryKey: PROFILES });
         }
       } catch (error) {
@@ -148,6 +150,7 @@ export function usePlaybackResult(
     isFinished,
     micPlayersRef,
     multiplayer,
+    noLyrics,
     profileData?.active,
     profilesLoading,
     queryClient,
@@ -190,3 +193,4 @@ export function usePlaybackResult(
     onNext: hasNext ? onNext : undefined,
   };
 }
+

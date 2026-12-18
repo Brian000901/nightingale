@@ -15,6 +15,7 @@ struct Request {
     status: &'static str,
     hash: Option<String>,
     error_code: Option<String>,
+    instrumental: bool,
 }
 
 const DOWNLOAD_SLOTS: u32 = 5;
@@ -49,12 +50,12 @@ fn owned(request: &Request, owner: Option<&str>) -> bool {
 pub(super) fn load(state: &CommandState, owner: Option<&str>) -> CmdResult {
     let requests = state.online_queue.requests.lock().map_err(|_| ApiError::internal("online queue unavailable"))?;
     Ok(json!(requests.iter().map(|r| json!({
-        "id": r.id, "url": r.url, "title": r.title, "status": r.status, "canRemove": owned(r, owner), "errorCode": r.error_code,
+        "id": r.id, "url": r.url, "title": r.title, "status": r.status, "canRemove": owned(r, owner), "errorCode": r.error_code, "instrumental": r.instrumental,
     })).collect::<Vec<_>>()))
 }
 pub(super) fn submit(state: CommandState, payload: Value, owner: Option<&str>) -> CmdResult {
     #[derive(Deserialize)]
-    struct Args { url: String }
+    struct Args { url: String, #[serde(default)] instrumental: bool }
     let args: Args = deserialize(payload)?;
     let parsed = app_core::parse_online_url(&args.url).map_err(|_| ApiError::bad_request("Only supported YouTube and Bilibili video URLs are allowed"))?;
     let id = app_core::RemoteControl::default().token;
@@ -65,12 +66,12 @@ pub(super) fn submit(state: CommandState, payload: Value, owner: Option<&str>) -
         if requests.len() >= MAX_PENDING {
             return Err(ApiError::bad_request("Too many pending song requests"));
         }
-        requests.push(Request { id: id.clone(), owner: owner.clone(), url: parsed.canonical_url.clone(), title: None, status: "queued", hash: None, error_code: None });
+        requests.push(Request { id: id.clone(), owner: owner.clone(), url: parsed.canonical_url.clone(), title: None, status: "queued", hash: None, error_code: None, instrumental: args.instrumental });
     }
     let queue = state.clone();
     let url = parsed.canonical_url;
     tokio::spawn(async move {
-        if let Err(code) = run(&queue, &id, &url, owner.as_deref()).await {
+        if let Err(code) = run(&queue, &id, &url, owner.as_deref(), args.instrumental).await {
             if let Ok(mut requests) = queue.online_queue.requests.lock()
                 && let Some(request) = requests.iter_mut().find(|request| request.id == id)
             {
@@ -88,7 +89,7 @@ fn update(state: &CommandState, id: &str, status: &'static str, title: Option<St
     if title.is_some() { request.title = title; }
     true
 }
-async fn run(state: &CommandState, id: &str, url: &str, owner: Option<&str>) -> Result<(), String> {
+async fn run(state: &CommandState, id: &str, url: &str, owner: Option<&str>, instrumental: bool) -> Result<(), String> {
     let failure = || "request_failed".to_string();
     let song = {
         let permit = state.online_queue.imports.clone().acquire_owned().await.map_err(|_| failure())?;
@@ -112,6 +113,17 @@ async fn run(state: &CommandState, id: &str, url: &str, owner: Option<&str>) -> 
     };
     let hash = song.file_hash;
     let source = song.source_id;
+    if instrumental {
+        // The request owns this mode, not the song hash. A simultaneous
+        // normal karaoke request can still analyze/use the same download.
+        let _lifecycle = state.online_queue.lifecycle.lock().map_err(|_| failure())?;
+        let mut requests = state.online_queue.requests.lock().map_err(|_| failure())?;
+        let Some(index) = requests.iter().position(|r| r.id == id) else { return Ok(()); };
+        let entries = state.playback_queue.add_with_mode(&hash, source.as_deref(), 1.0, 0, false, owner, true).map_err(|_| failure())?;
+        requests.remove(index);
+        EventEmitter(state.runtime.clone()).emit("playback-queue-changed", &entries);
+        return Ok(());
+    }
     if !song.is_analyzed {
         let _guard = state.online_queue.lifecycle.lock().map_err(|_| failure())?;
         if !state.online_queue.requests.lock().map_err(|_| failure())?.iter().any(|request| request.id == id) {

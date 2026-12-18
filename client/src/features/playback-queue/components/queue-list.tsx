@@ -97,7 +97,7 @@ function QueueItem({ entry, index, disabled, onRemove, dragFromRow, readOnly, al
             </span>
           ) : null}
         </div>
-        <p className="truncate text-xs text-muted-foreground">{entry.song.artist || '—'}</p>
+        <p className="truncate text-xs text-muted-foreground">{entry.song.artist || '—'}{entry.instrumental ? ` · ${t('onlineSearch.instrumental')}` : ''}</p>
       </div>
       {!allowRemove ? null : (
         <Button
@@ -178,3 +178,4 @@ export function QueueList({
     </DndContext>
   );
 }
+

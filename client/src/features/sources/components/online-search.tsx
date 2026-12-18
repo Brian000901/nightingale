@@ -60,14 +60,14 @@ export function OnlineSearchResults({ platform, query, url, queue }: {
     refetchOnReconnect: false,
   });
   const submit = useMutation({
-    mutationFn: async (link: string) => {
-      if (queue) await invoke('submit_online_queue_request', { url: link });
+    mutationFn: async ({ link, instrumental = false }: { link: string; instrumental?: boolean }) => {
+      if (queue || instrumental) await invoke('submit_online_queue_request', { url: link, instrumental });
       else await importOnlineSong(link, true);
-      return link;
+      return { link, instrumental };
     },
-    onSuccess: (link) => {
-      if (!queue) setAccepted((previous) => [...previous, link]);
-      if (queue) {
+    onSuccess: ({ link, instrumental }) => {
+      if (!queue && !instrumental) setAccepted((previous) => [...previous, link]);
+      if (queue || instrumental) {
         void client.invalidateQueries({ queryKey: ONLINE_REQUESTS });
         toast.success(t('remote.onlineQueue.accepted'));
       } else {
@@ -82,9 +82,12 @@ export function OnlineSearchResults({ platform, query, url, queue }: {
   const action = t(queue ? 'onlineSearch.queue' : 'onlineSearch.import');
   if (url) {
     const link = normalizeVideoLink(url);
-    return <Button className="w-full" disabled={submit.isLoading || accepted.includes(link)} onClick={() => submit.mutate(link)}>
-      <LinkIcon />{accepted.includes(link) ? t('onlineSearch.added') : submit.isLoading ? t('common.loading') : action}
-    </Button>;
+    return <div className="flex gap-2">
+      <Button className="min-w-0 flex-1" disabled={submit.isLoading || accepted.includes(link)} onClick={() => submit.mutate({ link })}>
+        <LinkIcon />{accepted.includes(link) ? t('onlineSearch.added') : submit.isLoading ? t('common.loading') : action}
+      </Button>
+      <Button variant="outline" disabled={submit.isLoading} title={t('onlineSearch.instrumentalHint')} onClick={() => submit.mutate({ link, instrumental: true })}>{t('onlineSearch.instrumental')}</Button>
+    </div>;
   }
   if (!query) return <p className="text-sm text-muted-foreground">{t('onlineSearch.enterQuery')}</p>;
   if (results.isFetching && !results.data) return <p role="status" className="py-2 text-sm">{t('onlineSearch.searching')}</p>;
@@ -104,9 +107,12 @@ export function OnlineSearchResults({ platform, query, url, queue }: {
             <p className="line-clamp-2 text-sm font-medium">{item.title}</p>
             <p className="truncate text-xs text-muted-foreground">{[item.artist, duration].filter(Boolean).join(' · ')}</p>
           </div>
-          <Button size="sm" variant="outline" disabled={submit.isLoading || done} onClick={() => submit.mutate(item.url)} aria-label={`${action}: ${item.title}`}>
-            {!done && <PlusIcon />}{done ? t('onlineSearch.added') : submit.isLoading && submit.variables === item.url ? t('common.loading') : action}
-          </Button>
+          <div className="flex shrink-0 flex-col gap-1 sm:flex-row">
+            <Button size="sm" variant="outline" disabled={submit.isLoading || done} onClick={() => submit.mutate({ link: item.url })} aria-label={`${action}: ${item.title}`}>
+              {!done && <PlusIcon />}{done ? t('onlineSearch.added') : submit.isLoading && submit.variables?.link === item.url ? t('common.loading') : action}
+            </Button>
+            <Button size="sm" variant="outline" disabled={submit.isLoading} title={t('onlineSearch.instrumentalHint')} aria-label={`${t('onlineSearch.instrumentalHint')}: ${item.title}`} onClick={() => submit.mutate({ link: item.url, instrumental: true })}>{t('onlineSearch.instrumental')}</Button>
+          </div>
         </li>;
       })}
     </ul>

@@ -1,6 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { ListPlusIcon, PlayIcon, UsersIcon } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { toast } from 'sonner';
 
 import type { PlaybackPlayer } from '@/bridge/playback-session';
 import { useAddPlaybackQueueEntry } from '@/features/playback-queue/use-playback-queue';
@@ -57,6 +58,7 @@ function AddToQueueButton({ song, tempo, keyOffset, ready, preparing }: AddToQue
   const { mutate: addToQueue, isLoading } = useAddPlaybackQueueEntry();
 
   return (
+    <>
     <Button
       variant="outline"
       size="icon-lg"
@@ -67,6 +69,14 @@ function AddToQueueButton({ song, tempo, keyOffset, ready, preparing }: AddToQue
     >
       <ListPlusIcon />
     </Button>
+    <Button variant="outline" size="sm" disabled={preparing || isLoading}
+      title={t('onlineSearch.instrumentalHint')}
+      onClick={() => addToQueue({ song, tempo: 1, keyOffset: 0, instrumental: true }, {
+        onSuccess: () => toast.success(t('remote.queue.added')),
+      })}>
+      {t('onlineSearch.instrumental')}
+    </Button>
+    </>
   );
 }
 

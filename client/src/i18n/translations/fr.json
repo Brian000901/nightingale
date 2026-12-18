@@ -1050,6 +1050,8 @@
   "onlineSearch.enterQuery": "Saisissez un titre ou un artiste.",
   "onlineSearch.searching": "Recherche en ligne…",
   "onlineSearch.failed": "Échec de la recherche. Réessayez ou collez un lien vidéo.",
+  "onlineSearch.instrumental": "Instrumental",
+  "onlineSearch.instrumentalHint": "Ajouter en instrumental (sans paroles ni séparation IA)",
   "onlineSearch.queue": "Ajouter à la file",
   "onlineSearch.import": "Importer",
   "onlineSearch.imported": "Importé dans la bibliothèque",

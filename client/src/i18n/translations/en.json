@@ -1050,6 +1050,8 @@
   "onlineSearch.enterQuery": "Enter a song or artist, then search.",
   "onlineSearch.searching": "Searching online…",
   "onlineSearch.failed": "Search failed. Retry or paste a video link.",
+  "onlineSearch.instrumental": "Instrumental",
+  "onlineSearch.instrumentalHint": "Queue as instrumental (no lyrics or AI separation)",
   "onlineSearch.queue": "Add to queue",
   "onlineSearch.import": "Import",
   "onlineSearch.imported": "Imported into the library",

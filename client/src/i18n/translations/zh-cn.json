@@ -1050,6 +1050,8 @@
   "onlineSearch.enterQuery": "输入歌名或歌手，再搜索。",
   "onlineSearch.searching": "正在搜索在线视频…",
   "onlineSearch.failed": "搜索失败，请重试或粘贴视频链接。",
+  "onlineSearch.instrumental": "纯音乐",
+  "onlineSearch.instrumentalHint": "以纯音乐加入队列（跳过歌词与 AI 分离）",
   "onlineSearch.queue": "加入队列",
   "onlineSearch.import": "导入曲库",
   "onlineSearch.imported": "已导入曲库",

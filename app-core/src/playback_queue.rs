@@ -15,6 +15,8 @@ pub struct PlaybackQueueEntry {
     pub key_offset: i32,
     #[serde(default)]
     pub requested_by: Option<String>,
+    #[serde(default)]
+    pub instrumental: bool,
 }
 
 #[derive(Debug, Default)]
@@ -40,6 +42,19 @@ impl PlaybackQueue {
         add_to_front: bool,
         requested_by: Option<&str>,
     ) -> Result<Vec<PlaybackQueueEntry>, String> {
+        self.add_with_mode(file_hash, source_id, tempo, key_offset, add_to_front, requested_by, false)
+    }
+
+    pub fn add_with_mode(
+        &self,
+        file_hash: &str,
+        source_id: Option<&str>,
+        tempo: f64,
+        key_offset: i32,
+        add_to_front: bool,
+        requested_by: Option<&str>,
+        instrumental: bool,
+    ) -> Result<Vec<PlaybackQueueEntry>, String> {
         let song = SongsStore::load_by_hash(file_hash, source_id)
             .ok_or_else(|| "song not found".to_string())?;
         if matches!(song.origin, crate::SongOrigin::OnlineVideo { .. }) {
@@ -47,7 +62,7 @@ impl PlaybackQueue {
                 song.duration_secs, crate::online_import::ImportLimits::from_env().max_duration_secs,
             ).map_err(|error| error.to_string())?;
         }
-        if !song.is_analyzed {
+        if !song.is_analyzed && !instrumental {
             return Err("song must be analyzed before it can be queued".to_string());
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed).to_string();
@@ -58,10 +73,11 @@ impl PlaybackQueue {
 
         let entry = PlaybackQueueEntry {
             id,
-            tempo: if requested_by.is_some() { song.tempo } else { tempo },
-            key_offset: if requested_by.is_some() { song.key_offset } else { key_offset },
+            tempo: if instrumental { 1.0 } else if requested_by.is_some() { song.tempo } else { tempo },
+            key_offset: if instrumental { 0 } else if requested_by.is_some() { song.key_offset } else { key_offset },
             song,
             requested_by: requested_by.map(str::to_owned),
+            instrumental,
         };
         if add_to_front && requested_by.is_none() {
             entries.push_front(entry);

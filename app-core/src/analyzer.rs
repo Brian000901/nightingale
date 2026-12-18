@@ -15,7 +15,7 @@ use crate::config::AppConfig;
 use crate::error::NightingaleError;
 use crate::library_db;
 use crate::library_model::{LibraryMenuFilters, SongTarget};
-use crate::lyrics::{fetch_automatic_lyrics, write_lyrics_file};
+use crate::lyrics::{AutomaticLyrics, fetch_automatic_lyrics, write_lyrics_file};
 use crate::song::{Song, SongOrigin, TranscriptSource, compute_file_hash, read_transcript_meta};
 use crate::source::{remote_media_path, source_for_song};
 
@@ -935,10 +935,26 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
 
     let config = AppConfig::load();
     let skip_automatic_lyrics = stems_only || lock_unpoisoned(&FORCE_TRANSCRIBE).remove(file_hash);
-    let lyrics_path = if skip_automatic_lyrics {
+    let automatic = if skip_automatic_lyrics {
         None
     } else {
         fetch_automatic_lyrics(&song, cache)
+    };
+
+    let (lyrics_path, instrumental) = match automatic {
+        Some(AutomaticLyrics::Lyrics(path)) => (Some(path), false),
+        Some(AutomaticLyrics::Instrumental) => {
+            // Keep an empty transcript in the usual format. The key-only
+            // Python pass stamps the key/tempo without loading any stem/ASR model.
+            let result = std::fs::write(cache.transcript_path(file_hash),
+                serde_json::json!({"language": "unknown", "source": "generated", "segments": [], "no_stems": true}).to_string());
+            if let Err(error) = result {
+                update_queue_status(file_hash, QueuedStatus::Failed(error.to_string()));
+                return;
+            }
+            (None, true)
+        }
+        None => (None, false),
     };
 
     let mut cmd_json = serde_json::json!({
@@ -951,8 +967,11 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
         "vocal_detection_threshold_pct": config.vocal_detection_threshold_pct(),
     });
 
-    if stems_only {
+    if stems_only || instrumental {
         cmd_json["skip_transcription"] = serde_json::json!(true);
+    }
+    if instrumental {
+        cmd_json["skip_separation"] = serde_json::json!(true);
     }
 
     if let Some(ref lp) = lyrics_path {

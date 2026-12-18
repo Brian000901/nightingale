@@ -48,6 +48,7 @@ const EMPTY_RESULT: PlaybackPlayerResult = {
 type Props = {
   open: boolean;
   results: PlaybackPlayerResult[];
+  noLyrics?: boolean;
   song: Song;
   scores: ScoreRecord[];
   nextPending: boolean;
@@ -456,6 +457,7 @@ function ResultActions({
 export const ResultDialog = ({
   open,
   results,
+  noLyrics = false,
   song,
   scores,
   nextPending,
@@ -483,7 +485,7 @@ export const ResultDialog = ({
             <DialogDescription className="text-sm">{song.artist}</DialogDescription>
           </DialogHeader>
 
-          {multiplayer ? (
+          {noLyrics ? null : multiplayer ? (
             <MultiplayerResults results={results} />
           ) : (
             <SoloResults result={soloResult} board={board} />
@@ -504,3 +506,4 @@ export const ResultDialog = ({
     </Dialog>
   );
 };
+

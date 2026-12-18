@@ -46,16 +46,18 @@ const TranscriptActionsContext = createContext<PlaybackTranscriptActions | null>
 
 type PlaybackTranscriptProviderProps = {
   fileHash: string;
+  instrumental?: boolean;
   children: ReactNode;
 };
 
 export function PlaybackTranscriptProvider({
   fileHash,
+  instrumental = false,
   children,
 }: PlaybackTranscriptProviderProps) {
   const navigate = useNavigate();
   const { seek, pauseAudio } = usePlaybackTransportActions();
-  const { segments, transcriptSource, isReady, error } = usePlaybackTranscript(fileHash);
+  const { segments, transcriptSource, isReady, error } = usePlaybackTranscript(fileHash, instrumental);
   const [skipOutroPending, setSkipOutroPending] = useState(false);
 
   useEffect(() => {
@@ -77,11 +79,12 @@ export function PlaybackTranscriptProvider({
   }, [seek, firstSegmentStart, segments.length]);
 
   const handleSkipOutro = useCallback(() => {
+    if (segments.length === 0) return;
     // Pause the audio engine WITHOUT raising the user-facing `paused` flag,
     // otherwise PauseOverlay would flash open when the result dialog closes.
     pauseAudio();
     setSkipOutroPending(true);
-  }, [pauseAudio]);
+  }, [pauseAudio, segments.length]);
 
   const clearSkipOutroPending = useCallback(() => {
     setSkipOutroPending(false);

@@ -9,6 +9,7 @@ const playbackQueueEntrySchema = z.object({
   tempo: z.number(),
   keyOffset: z.number(),
   requestedBy: z.string().nullable().optional(),
+  instrumental: z.boolean().optional(),
 });
 const playbackQueueSchema = z.array(playbackQueueEntrySchema);
 
@@ -25,6 +26,7 @@ type AddPlaybackQueueEntryArgs = {
   tempo: number;
   keyOffset: number;
   addToFront?: boolean;
+  instrumental?: boolean;
 };
 
 export const addPlaybackQueueEntry = async ({
@@ -33,6 +35,7 @@ export const addPlaybackQueueEntry = async ({
   tempo,
   keyOffset,
   addToFront = false,
+  instrumental = false,
 }: AddPlaybackQueueEntryArgs): Promise<PlaybackQueueEntry[]> =>
   parseQueue(
     await invoke('add_playback_queue_entry', {
@@ -41,6 +44,7 @@ export const addPlaybackQueueEntry = async ({
       tempo,
       keyOffset,
       addToFront,
+      instrumental,
     }),
   );
 
@@ -60,3 +64,4 @@ export const onPlaybackQueueChanged = async (
   callback: (entries: PlaybackQueueEntry[]) => void,
 ): Promise<UnlistenFn> =>
   await listen<unknown>('playback-queue-changed', ({ payload }) => callback(parseQueue(payload)));
+

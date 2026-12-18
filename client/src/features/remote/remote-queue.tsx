@@ -205,7 +205,7 @@ function PlaybackControl({ entryCount }: { entryCount: number }) {
   );
 }
 
-type OnlineRequest = { id: string; url: string; title: string | null; status: 'queued' | 'downloading' | 'waiting_analysis' | 'analyzing' | 'failed'; canRemove: boolean; errorCode?: string | null };
+type OnlineRequest = { id: string; url: string; title: string | null; status: 'queued' | 'downloading' | 'waiting_analysis' | 'analyzing' | 'failed'; canRemove: boolean; instrumental?: boolean; errorCode?: string | null };
 function onlineRequestStatus(request: OnlineRequest): string {
   if (request.status === 'failed' && request.errorCode) {
     const error = parseOnlineImportError(`[${request.errorCode}]`, null);
@@ -234,7 +234,7 @@ function OnlineRequests() {
         <div key={request.id} className="flex min-w-0 items-center gap-2 border-t py-2">
           <div className="min-w-0 flex-1">
             <p className="truncate text-sm">{request.title ?? request.url}</p>
-            <p className="text-xs text-muted-foreground">{onlineRequestStatus(request)}</p>
+            <p className="text-xs text-muted-foreground">{onlineRequestStatus(request)}{request.instrumental ? ` · ${t('onlineSearch.instrumental')}` : ''}</p>
           </div>
           {request.canRemove && <Button variant="ghost" size="icon" disabled={remove.isLoading} aria-label={t('common.actions.remove')} onClick={() => remove.mutate(request.id)}><Trash2Icon /></Button>}
         </div>
@@ -324,7 +324,7 @@ function RemoteSearch({ admin }: { admin: boolean }) {
           ) : (
             <ul className="flex flex-col">
               {results.map((song) => (
-                <li key={song.file_hash}>
+                <li key={song.file_hash} className="flex min-w-0 items-center gap-1">
                   <button
                     type="button"
                     disabled={adding || isPreviousData}
@@ -340,7 +340,7 @@ function RemoteSearch({ admin }: { admin: boolean }) {
                         { onSuccess: () => toast.success(t('remote.queue.added')) },
                       )
                     }
-                    className="flex w-full items-center gap-2 rounded-md px-1 py-1 text-left transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none active:bg-accent disabled:pointer-events-none disabled:opacity-50"
+                    className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-1 text-left transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none active:bg-accent disabled:pointer-events-none disabled:opacity-50"
                   >
                     <AlbumArt song={song} className="size-9 rounded-sm" />
                     <div className="min-w-0 flex-1">
@@ -349,6 +349,10 @@ function RemoteSearch({ admin }: { admin: boolean }) {
                     </div>
                     <PlusIcon className="size-5 shrink-0" aria-hidden="true" />
                   </button>
+                  <Button size="sm" variant="outline" disabled={adding || isPreviousData} title={t('onlineSearch.instrumentalHint')}
+                    onClick={() => add({ song, tempo: 1, keyOffset: 0, instrumental: true }, { onSuccess: () => toast.success(t('remote.queue.added')) })}>
+                    {t('onlineSearch.instrumental')}
+                  </Button>
                 </li>
               ))}
             </ul>

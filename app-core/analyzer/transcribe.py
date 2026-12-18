@@ -3,7 +3,7 @@
 import re
 
 import cjk
-from audio import ALIGNMENT_SAMPLE_RATE, detect_vocal_region, highpass_filter, normalize_rms
+from audio import ALIGNMENT_SAMPLE_RATE, detect_vocal_region, highpass_filter, normalize_rms, confidently_instrumental
 from gpu import hard_free_gpu
 from hallucination import is_hallucination, remove_hallucinated_words
 from whisper_compat import progress, align_with_fallback, get_align_backend
@@ -25,6 +25,15 @@ def transcribe_vocals(
     duration_secs = len(full_audio) / ALIGNMENT_SAMPLE_RATE
     if not len(full_audio):
         return {"language": language_override or "unknown", "segments": [], "source": "generated"}
+    # Do this before gain normalization, which amplifies separation leakage.
+    try:
+        original_audio = whisperx.load_audio(original_audio_path)
+        if confidently_instrumental(full_audio, original_audio):
+            progress(90, "Nearly silent vocal stem; skipping transcription")
+            return {"language": "unknown", "segments": [], "source": "generated", "no_stems": True}
+        del original_audio
+    except (OSError, RuntimeError) as error:
+        print(f"[nightingale:LOG] Instrumental check inconclusive: {error}", flush=True)
     progress(56, "Detecting vocal region...")
     vocal_start, vocal_end = detect_vocal_region(full_audio)
     start_sample = int(vocal_start * ALIGNMENT_SAMPLE_RATE)

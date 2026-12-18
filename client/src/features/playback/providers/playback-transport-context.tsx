@@ -65,6 +65,7 @@ const TransportActionsContext = createContext<PlaybackTransportActions | null>(n
 
 type PlaybackTransportProviderProps = {
   fileHash: string;
+  instrumental?: boolean;
   initialGuideVolume: number;
   initialMasterVolume: number;
   children: ReactNode;
@@ -72,6 +73,7 @@ type PlaybackTransportProviderProps = {
 
 export function PlaybackTransportProvider({
   fileHash,
+  instrumental = false,
   initialGuideVolume,
   initialMasterVolume,
   children,
@@ -86,6 +88,7 @@ export function PlaybackTransportProvider({
   const [paused, setPaused] = useState(false);
 
   useEffect(() => {
+    if (instrumental) { setStemsReady(true); return undefined; }
     let unlisten: (() => void) | null = null;
     let cancelled = false;
 
@@ -122,12 +125,14 @@ export function PlaybackTransportProvider({
       cancelled = true;
       unlisten?.();
     };
-  }, [fileHash, navigate]);
+  }, [fileHash, instrumental, navigate]);
 
   const audio = useAudioPlayer(
     fileHash,
     { guide: initialGuideVolumeSnapshot, master: initialMasterVolumeSnapshot },
     stemsReady,
+    undefined,
+    instrumental,
   );
 
   useEffect(() => {
@@ -243,3 +248,4 @@ export function usePlaybackTransportActions(): PlaybackTransportActions {
   }
   return ctx;
 }
+
