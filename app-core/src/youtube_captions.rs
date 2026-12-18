@@ -1,0 +1,254 @@
+//! Optional, original-language YouTube CC inputs to the existing lyric aligner.
+//! Never download video again, and never let a caption failure fail analysis.
+use std::{fs, path::Path, process::Command, time::Duration};
+
+use serde_json::Value;
+use url::Url;
+
+use crate::{
+    CacheDir, Song, SongOrigin,
+    online_auth::{apply_yt_dlp_auth_args, resolve_yt_dlp_auth_args},
+    online_import::{
+        OnlineVideoPlatform, ParsedOnlineUrl, TempDirGuard, apply_yt_dlp_js_runtime_args,
+        find_yt_dlp, parse_online_url, parse_yt_dlp_metadata_json, run_command_with_timeout,
+    },
+    vendor::silent_command,
+};
+
+const TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_CAPTION_BYTES: u64 = 2 * 1024 * 1024;
+
+pub(crate) struct YoutubeCaptions {
+    video: ParsedOnlineUrl,
+    manual: Option<String>,
+    automatic: Option<String>,
+}
+
+fn command(video: &ParsedOnlineUrl) -> Option<Command> {
+    // The media importer has already installed yt-dlp for these songs.
+    let mut cmd = silent_command(&find_yt_dlp()?);
+    let auth = resolve_yt_dlp_auth_args(video.platform).ok()?;
+    cmd.args([
+        "--no-config", "--no-exec", "--no-playlist", "--age-limit", "0",
+        "--socket-timeout", "10", "--retries", "1", "--extractor-retries", "1",
+        "--skip-download",
+    ]);
+    apply_yt_dlp_auth_args(&mut cmd, &auth);
+    let _ = apply_yt_dlp_js_runtime_args(&mut cmd, video.platform);
+    Some(cmd)
+}
+
+fn safe_language(language: &str) -> bool {
+    !language.is_empty()
+        && language.len() <= 40
+        && language.as_bytes()[0].is_ascii_alphabetic()
+        && language.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        && !language.split('-').any(str::is_empty)
+}
+
+fn base_language(language: &str) -> &str {
+    language.split('-').next().unwrap_or(language)
+}
+
+fn is_original_track(formats: &Value) -> bool {
+    formats.as_array().is_some_and(|formats| {
+        formats.iter().any(|format| {
+            format.get("ext").and_then(Value::as_str) == Some("json3")
+                && format.get("url").and_then(Value::as_str)
+                    .and_then(|url| Url::parse(url).ok())
+                    .is_some_and(|url| {
+                        url.scheme() == "https"
+                            && !url.query_pairs().any(|(key, _)| key == "tlang")
+                    })
+        })
+    })
+}
+
+fn tracks(metadata: &Value, key: &str) -> Vec<String> {
+    let mut result: Vec<String> = metadata.get(key).and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|tracks| tracks.iter())
+        .filter(|(language, formats)| safe_language(language) && is_original_track(formats))
+        .map(|(language, _)| language.clone())
+        .collect();
+    result.sort();
+    result
+}
+
+fn pick_language(tracks: &[String], original: Option<&str>) -> Option<String> {
+    if let Some(original) = original {
+        let original = original.strip_suffix("-orig").unwrap_or(original);
+        let base = base_language(original);
+        return tracks.iter()
+            .find(|tag| tag.strip_suffix("-orig").unwrap_or(tag).eq_ignore_ascii_case(original))
+            .or_else(|| tracks.iter().find(|tag| base_language(tag).eq_ignore_ascii_case(base)))
+            .cloned();
+    }
+    // No reliable language hint: prefer explicitly original tracks, or one
+    // unambiguous manually authored language. Do not choose a random translation.
+    tracks.iter().find(|tag| tag.ends_with("-orig")).cloned()
+        .or_else(|| (tracks.len() == 1).then(|| tracks[0].clone()))
+}
+
+fn select_tracks(metadata: &Value) -> (Option<String>, Option<String>) {
+    let manual = tracks(metadata, "subtitles");
+    let automatic = tracks(metadata, "automatic_captions");
+    let original = automatic.iter().find(|tag| tag.ends_with("-orig")).map(String::as_str)
+        .or_else(|| metadata.get("language").and_then(Value::as_str).filter(|tag| safe_language(tag)))
+        // With no explicit language, a single untranslated ASR track is a
+        // better hint than the video's title or the uploader's language.
+        .or_else(|| (automatic.len() == 1).then(|| automatic[0].as_str()));
+    (pick_language(&manual, original), pick_language(&automatic, original))
+}
+
+impl YoutubeCaptions {
+    pub(crate) fn probe(song: &Song) -> Option<Self> {
+        let SongOrigin::OnlineVideo { platform: OnlineVideoPlatform::YouTube, source_url, .. } = &song.origin else {
+            return None;
+        };
+        let video = parse_online_url(source_url).ok()?;
+        if video.platform != OnlineVideoPlatform::YouTube {
+            return None;
+        }
+        let mut cmd = command(&video)?;
+        cmd.args(["--dump-single-json", "--", &video.canonical_url]);
+        let output = run_command_with_timeout(&mut cmd, TIMEOUT).ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let json = std::str::from_utf8(&output.stdout).ok()?;
+        // Reapply the same age/duration/live checks as the media importer.
+        let checked = parse_yt_dlp_metadata_json(&video, json).ok()?;
+        if checked.is_live || checked.duration_secs <= 0.0 {
+            return None;
+        }
+        let metadata: Value = serde_json::from_str(json).ok()?;
+        if metadata.get("id").and_then(Value::as_str) != Some(video.video_id.as_str()) {
+            return None;
+        }
+        let (manual, automatic) = select_tracks(&metadata);
+        Some(Self { video, manual, automatic })
+    }
+
+    pub(crate) fn download(&self, cache: &CacheDir, automatic: bool) -> Option<Vec<String>> {
+        let language = (if automatic { &self.automatic } else { &self.manual }).as_deref()?;
+        if !safe_language(language) {
+            return None;
+        }
+        let temp = TempDirGuard::new_in(&cache.path, "captions").ok()?;
+        let mut cmd = command(&self.video)?;
+        if automatic {
+            cmd.args(["--no-write-subs", "--write-auto-subs"]);
+        } else {
+            cmd.args(["--write-subs", "--no-write-auto-subs"]);
+        }
+        cmd.args(["--sub-format", "json3", "--sub-langs"])
+            // yt-dlp uses regex for language selectors. The validated language
+            // tag contains no metacharacters; anchor it to one exact track.
+            .arg(format!("^{language}$"))
+            .arg("-o").arg(temp.path().join("caption.%(ext)s"))
+            .arg("--").arg(&self.video.canonical_url);
+        let output = run_command_with_timeout(&mut cmd, TIMEOUT).ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let path = temp.path().join(format!("caption.{language}.json3"));
+        let lines = read_caption(&path)?;
+        tracing::info!(automatic, language, lines = lines.len(), "Using YouTube lyric captions");
+        Some(lines)
+    }
+}
+
+fn read_caption(path: &Path) -> Option<Vec<String>> {
+    let metadata = fs::symlink_metadata(path).ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_CAPTION_BYTES {
+        return None;
+    }
+    let bytes = fs::read(path).ok()?;
+    if bytes.len() as u64 > MAX_CAPTION_BYTES {
+        return None;
+    }
+    parse_json3(&serde_json::from_slice(&bytes).ok()?)
+}
+
+fn clean_line(line: &str) -> Option<String> {
+    let text = line.trim_matches(|c: char| c.is_whitespace() || matches!(c, '♪' | '♫' | '\u{200b}' | '\u{feff}'));
+    // Standalone closed captions such as [Music] are not lyrics.
+    if text.is_empty()
+        || (text.starts_with('[') && text.ends_with(']'))
+        || (text.starts_with('(') && text.ends_with(')'))
+        || (text.starts_with('【') && text.ends_with('】'))
+        || (text.starts_with('（') && text.ends_with('）'))
+        || !text.chars().any(char::is_alphanumeric)
+    {
+        return None;
+    }
+    Some(text.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// JSON3 events contain pieces of text, not necessarily complete lyric lines.
+/// Strip standalone sound cues, keep repeated lyrics at different times, and
+/// collapse repeated/extended rolling caption events when their times overlap.
+fn parse_json3(value: &Value) -> Option<Vec<String>> {
+    let mut lines: Vec<(String, u64, u64)> = Vec::new();
+    for event in value.get("events")?.as_array()? {
+        let Some(segments) = event.get("segs").and_then(Value::as_array) else { continue; };
+        let Some(start) = event.get("tStartMs").and_then(Value::as_u64) else { continue; };
+        let end = start.saturating_add(event.get("dDurationMs").and_then(Value::as_u64).unwrap_or(0));
+        let text: String = segments.iter().filter_map(|segment| segment.get("utf8").and_then(Value::as_str)).collect();
+        for line in text.lines().filter_map(clean_line) {
+            if let Some((previous, last_start, last_end)) = lines.last_mut()
+                && start < *last_end
+                && start >= *last_start
+            {
+                if previous.as_str() == line.as_str() || previous.starts_with(line.as_str()) {
+                    *last_end = (*last_end).max(end);
+                    continue;
+                }
+                if line.starts_with(previous.as_str()) {
+                    *previous = line;
+                    *last_end = (*last_end).max(end);
+                    continue;
+                }
+            }
+            lines.push((line, start, end));
+        }
+    }
+    let lines: Vec<String> = lines.into_iter().map(|(text, _, _)| text).collect();
+    // Sparse/empty CC frequently consists of an intro or a music label. Let
+    // the next lyric source handle those rather than suppressing transcription.
+    if lines.len() < 2 || lines.iter().map(|line| line.chars().count()).sum::<usize>() < 12 {
+        return None;
+    }
+    Some(lines)
+}
+
+#[cfg(test)]
+mod online_search_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn choose_original_language_and_exclude_translated_tracks() {
+        let original = json!([{"ext":"json3", "url":"https://www.youtube.com/api/timedtext?lang=ja"}]);
+        let translated = json!([{"ext":"json3", "url":"https://www.youtube.com/api/timedtext?lang=ja&tlang=en"}]);
+        let metadata = json!({
+            "language":"en",
+            "subtitles":{"ja":original.clone(),"en":translated.clone(),"live_chat":original.clone()},
+            "automatic_captions":{"ja-orig":original,"en":translated}
+        });
+        assert_eq!(select_tracks(&metadata), (Some("ja".into()), Some("ja-orig".into())));
+    }
+
+    #[test]
+    fn parse_captions_and_keep_later_repetitions() {
+        let captions = json!({"events":[
+            {"tStartMs":0,"dDurationMs":1000,"segs":[{"utf8":"[Music]"}]},
+            {"tStartMs":1000,"dDurationMs":2000,"segs":[{"utf8":"A sample "},{"utf8":"line"}]},
+            {"tStartMs":1500,"dDurationMs":2000,"segs":[{"utf8":"A sample line extended"}]},
+            {"tStartMs":5000,"dDurationMs":1000,"segs":[{"utf8":"A sample line extended"}]}
+        ]});
+        assert_eq!(parse_json3(&captions).unwrap(), vec!["A sample line extended", "A sample line extended"]);
+        assert!(parse_json3(&json!({"events":[]})).is_none());
+    }
+}

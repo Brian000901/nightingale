@@ -510,36 +510,51 @@ fn write_lyrics_json(
     Ok(out)
 }
 
-pub(crate) fn fetch_lrclib_lyrics(song: &Song, cache: &CacheDir) -> Option<PathBuf> {
+/// Respect an existing lyric sidecar (including manual edits), then try
+/// original-language human CC, LRCLIB, original-language automatic CC, ASR.
+pub(crate) fn fetch_automatic_lyrics(song: &Song, cache: &CacheDir) -> Option<PathBuf> {
     let existing = cache.lyrics_path(&song.file_hash);
-    if existing.is_file() {
-        info!(
-            "[lrclib] Using existing lyrics file at {}",
-            existing.display()
-        );
+    if std::fs::read(&existing).ok()
+        .and_then(|bytes| serde_json::from_slice::<LyricsFile>(&bytes).ok())
+        .is_some_and(|lyrics| lyrics.lines.iter().any(|line| !line.trim().is_empty()))
+    {
         return Some(existing);
     }
+    let captions = crate::youtube_captions::YoutubeCaptions::probe(song);
+    let from_cc = |automatic| {
+        let lines = captions.as_ref()?.download(cache, automatic)?;
+        // Realign the supplied words against separated vocals, rather than
+        // assuming the video's line-level display timestamps are word timing.
+        write_lyrics_file(cache, &song.file_hash, &lines).ok()
+    };
+    from_cc(false)
+        .or_else(|| fetch_lrclib_lyrics(song, cache))
+        .or_else(|| from_cc(true))
+}
 
-    let candidates = lrclib_candidates(song);
-    let pick = candidates.into_iter().next()?;
-
-    info!(
-        "[lrclib] Picked \"{}\" from \"{}\" (duration {:.0}s, delta {:.1}s)",
-        pick.track_name,
-        pick.album_name,
-        pick.duration_secs,
-        (pick.duration_secs - song.duration_secs).abs()
-    );
-    info!("[lrclib] Extracted {} lines", pick.lines.len());
-
-    match write_lyrics_file(cache, &song.file_hash, &pick.lines) {
-        Ok(out) => {
-            info!("[lrclib] Lyrics saved to {}", out.display());
-            Some(out)
+fn fetch_lrclib_lyrics(song: &Song, cache: &CacheDir) -> Option<PathBuf> {
+    for pick in lrclib_candidates(song) {
+        // LRCLIB can return synced-only entries. Don't pass an empty lyric
+        // sidecar to the aligner or suppress the automatic CC fallback.
+        let lines = if pick.lines.is_empty() {
+            let Some(parsed) = pick.synced_lyrics.as_deref().and_then(|lrc| lrc::parse_lrc(lrc).ok()) else {
+                continue;
+            };
+            parsed.segments.into_iter().map(|segment| segment.text).filter(|line| !line.trim().is_empty()).collect()
+        } else {
+            pick.lines
+        };
+        if lines.is_empty() {
+            continue;
         }
-        Err(e) => {
-            warn!("[lrclib] Failed to write lyrics: {e}");
-            None
+        info!("[lrclib] Extracted {} lines", lines.len());
+        match write_lyrics_file(cache, &song.file_hash, &lines) {
+            Ok(out) => return Some(out),
+            Err(e) => {
+                warn!("[lrclib] Failed to write lyrics: {e}");
+                return None;
+            }
         }
     }
+    None
 }

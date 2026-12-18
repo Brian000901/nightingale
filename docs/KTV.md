@@ -151,3 +151,17 @@ page at / retains the existing full host interface.
   temporary downloads because the queue is not persisted. Existing imports
   from older versions are treated as permanent rather than guessing whether
   they are safe to remove.
+
+
+## Automatic lyric sources
+
+New analysis preserves already supplied lyrics. For YouTube video imports it
+then tries original-language manually authored CC, LRCLIB, original-language
+automatic CC, and finally the configured speech-recognition engine. Captions
+are retrieved as optional JSON3 text and aligned against separated vocals;
+translated tracks, empty captions, and standalone sound cues are excluded.
+Caption downloads use the host's existing yt-dlp authentication and bounded
+timeouts. A failed caption fetch falls through to the next source. Bilibili
+and local songs retain the LRCLIB/speech-recognition path. Existing analyses
+are not overwritten. Explicit force-transcription still bypasses supplied
+lyrics and online lyric lookups.

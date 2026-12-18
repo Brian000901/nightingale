@@ -8,6 +8,7 @@ mod library_menu;
 mod library_model;
 mod lrc;
 mod lyrics;
+mod youtube_captions;
 pub mod media_server;
 pub mod nge_format;
 pub mod online_auth;
