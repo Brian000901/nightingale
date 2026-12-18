@@ -100,40 +100,30 @@ def separate_and_cache(audio_path, output_dir, file_hash, separator, device, key
 
 def transcribe_or_align(
     vocals_path, audio_path, device, *,
-    model_name, beam_size=5, batch_size=16,
-    engine="whisper",
     lyrics_path=None, language_override=None,
-    whisper_model=None, pre_align_cleanup=None,
+    pre_align_cleanup=None,
 ):
     """Choose between lyrics alignment and full transcription."""
     if lyrics_path and os.path.isfile(lyrics_path):
         print(f"[nightingale:LOG] Using pre-fetched lyrics: {lyrics_path}", flush=True)
         return align_lyrics(
             lyrics_path, vocals_path, device,
-            model_name=model_name,
             language_override=language_override,
-            whisper_model=whisper_model,
             pre_align_cleanup=pre_align_cleanup,
         )
 
     return transcribe_vocals(
         vocals_path, audio_path, device,
-        model_name=model_name,
-        beam_size=beam_size,
-        batch_size=batch_size,
-        engine=engine,
         language_override=language_override,
-        whisper_model=whisper_model,
         pre_align_cleanup=pre_align_cleanup,
     )
 
 
 def run_pipeline(
     audio_path, output_dir, file_hash, device, *,
-    model_name="large-v3", beam_size=5, batch_size=16,
-    separator="karaoke", engine="whisper",
+    separator="karaoke",
     lyrics_path=None, language_override=None,
-    whisper_model=None, pre_align_cleanup=None, free_gpu_fn=None,
+    pre_align_cleanup=None, free_gpu_fn=None,
     skip_transcription=False,
     skip_separation=False,
 ):
@@ -186,18 +176,10 @@ def run_pipeline(
                 json.dump(transcript, f, ensure_ascii=False, indent=2)
             return
 
-        if callable(whisper_model):
-            whisper_model = whisper_model()
-
         transcript = transcribe_or_align(
             vocals_path, audio_path, device,
-            model_name=model_name,
-            beam_size=beam_size,
-            batch_size=batch_size,
-            engine=engine,
             lyrics_path=lyrics_path,
             language_override=language_override,
-            whisper_model=whisper_model,
             pre_align_cleanup=pre_align_cleanup,
         )
         log_vram("phase:after_transcribe_or_align")

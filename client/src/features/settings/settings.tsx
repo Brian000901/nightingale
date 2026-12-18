@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 
 import { setFullScreen, isFullScreen as tauriIsFullScreen } from '@/bridge/fullScreen';
@@ -9,12 +9,11 @@ import { clampPlaybackScale, DEFAULT_PLAYBACK_SCALE } from '@/features/playback/
 import { BackgroundSettings } from '@/features/settings/components/background-settings';
 import {
   ALIGN_BACKENDS,
-  ASR_ENGINES,
+  ASR_MODEL,
   DEFAULTS,
   LYRICS_HORIZONTAL_POSITIONS,
   LYRICS_ROMANIZATION_MODES,
   LYRICS_VERTICAL_POSITIONS,
-  MODELS,
   NAV,
   PLAYBACK_MODES,
   PLAYBACK_SCALE_MAX,
@@ -32,7 +31,6 @@ import { MicrophoneSettings } from '@/features/settings/components/microphone-se
 import { PlaybackPreview } from '@/features/settings/components/playback-preview';
 import {
   Hint,
-  NumberButtonGroup,
   PageHeader,
   SettingsButtonGroup,
   SettingsSelect,
@@ -103,25 +101,17 @@ const pendingValue = <T,>(input: T | null, saved: T): T => input ?? saved;
 const analysisSettings = (config: AppConfig | undefined) => {
   if (!config) {
     return {
-      asrEngine: DEFAULTS.asr_engine,
       separator: DEFAULTS.separator,
-      whisperModel: DEFAULTS.whisper_model,
-      beamSize: DEFAULTS.beam_size,
       alignBackend: DEFAULTS.align_backend,
       autoAnalyze: DEFAULTS.auto_analyze,
-      batchSize: DEFAULTS.batch_size,
       vocalThreshold: DEFAULTS.vocal_detection_threshold_pct,
     };
   }
 
   return {
-    asrEngine: config.asr_engine ?? DEFAULTS.asr_engine,
     separator: config.separator ?? DEFAULTS.separator,
-    whisperModel: config.whisper_model ?? DEFAULTS.whisper_model,
-    beamSize: config.beam_size ?? DEFAULTS.beam_size,
     alignBackend: config.align_backend ?? DEFAULTS.align_backend,
     autoAnalyze: config.auto_analyze === true,
-    batchSize: config.batch_size ?? DEFAULTS.batch_size,
     vocalThreshold: config.vocal_detection_threshold_pct ?? DEFAULTS.vocal_detection_threshold_pct,
   };
 };
@@ -170,17 +160,12 @@ export const SettingsPage = () => {
   const close = (): void => {
     void navigate('/');
   };
-  const asrEngine = analysis.asrEngine;
-  const isParakeet = asrEngine === 'parakeet';
-  const analysisNav = getAnalysisNav(isParakeet);
+  const analysisNav = getAnalysisNav();
 
-  const modelOptions = useMemo(() => MODELS.map((model) => ({ value: model, label: model })), []);
   const masterVolumePct = Math.round(masterVolume * 100);
   const lyricsScalePct = Math.round(lyricsScale * 100);
   const pitchGraphScalePct = Math.round(pitchGraphScale * 100);
   const vocalThresholdDisplayPct = Math.round(vocalThresholdPct * 100);
-  const batchSize = analysis.batchSize;
-  const beamSize = analysis.beamSize;
 
   useEffect(() => {
     const updateIsFullScreen = async () => {
@@ -249,7 +234,6 @@ export const SettingsPage = () => {
     containerRef,
     enabled: !backgroundDialogOpen && !onlineAuthDialogOpen,
     tab,
-    isParakeet,
     hasMultiChannelInput,
     micMonitorGain,
     micLatencySec,
@@ -535,48 +519,10 @@ export const SettingsPage = () => {
               </Field>
 
               <Field>
-                <Label htmlFor="asr-engine-1">{t('settings.transcriptionModel')}</Label>
+                <Label>{t('settings.transcriptionModel')}</Label>
                 <Hint>{t('settings.turnsTheVocalsIntoLyrics')}</Hint>
-                <SettingsSelect
-                  id="settings.asrEngine1"
-                  label={t('settings.asrEngine')}
-                  placeholder={t('settings.selectAnEngine')}
-                  value={asrEngine}
-                  options={ASR_ENGINES}
-                  triggerClassName={getFocusClassName(analysisNav.asrEngine)}
-                  onValueChange={(asr_engine) => mutate({ asr_engine })}
-                />
+                <div className="rounded-md border border-input px-3 py-2 text-sm">{ASR_MODEL}</div>
               </Field>
-
-              {!isParakeet && (
-                <>
-                  <Field>
-                    <Label htmlFor="model-1">{t('settings.modelSize')}</Label>
-                    <Hint>{t('settings.smallerModelsAreFasterButDescription')}</Hint>
-                    <SettingsSelect
-                      id="settings.model1"
-                      label={t('settings.modelSize')}
-                      placeholder={t('settings.selectAModelSize')}
-                      value={analysis.whisperModel}
-                      options={modelOptions}
-                      triggerClassName={getFocusClassName(analysisNav.whisperModel)}
-                      onValueChange={(whisper_model) => mutate({ whisper_model })}
-                    />
-                  </Field>
-
-                  <Field>
-                    <Label>{t('settings.beamSize')}</Label>
-                    <Hint>{t('settings.higherValuesImproveAccuracyAtDescription')}</Hint>
-                    <NumberButtonGroup
-                      name="beam_size"
-                      value={beamSize}
-                      segment={analysisNav.beamSize}
-                      getFocusClassName={getFocusClassName}
-                      onChange={(beam_size) => mutate({ beam_size })}
-                    />
-                  </Field>
-                </>
-              )}
 
               <Field>
                 <Label htmlFor="align-backend-1">{t('settings.alignmentModel')}</Label>
@@ -630,17 +576,6 @@ export const SettingsPage = () => {
                 />
               </Field>
 
-              <Field>
-                <Label>{t('settings.batchSize')}</Label>
-                <Hint>{t('settings.higherValuesUseMoreMemoryDescription')}</Hint>
-                <NumberButtonGroup
-                  name="batch_size"
-                  value={batchSize}
-                  segment={analysisNav.batchSize}
-                  getFocusClassName={getFocusClassName}
-                  onChange={(batch_size) => mutate({ batch_size })}
-                />
-              </Field>
             </FieldGroup>
           </TabsContent>
 

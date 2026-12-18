@@ -177,3 +177,18 @@ Terminal media HTTP 403 and 567 failures are displayed separately from login,
 membership and generic network failures; the response does not establish that
 an IP address has been blocked. No proxy, alternate account or access-policy
 override is selected automatically.
+
+## Lyrics transcription
+
+The sole transcription model is Qwen3-ASR-1.7B (Hugging Face Transformers).
+Whisper and Parakeet are no longer selectable or used as ASR fallbacks.
+Existing manual lyrics, human YouTube CC, matched provider lyrics and automatic
+CC retain their existing priority. If no lyrics are found, Qwen transcribes
+the separated vocal stem in bounded, pause-aware audio chunks. Word timestamps
+are still produced by the selected existing forced aligner (WhisperX/wav2vec2
+by default, not the Whisper transcription model). Model weights download on
+first use (about 4.1 GB). CUDA uses BF16 where supported and FP16 otherwise;
+an out-of-memory error retries the same model on CPU. The single analysis
+worker and sequential eviction of model weights are unchanged. Previously
+downloaded model files and cached song transcripts are not automatically
+deleted; use reanalysis to regenerate a song with Qwen.

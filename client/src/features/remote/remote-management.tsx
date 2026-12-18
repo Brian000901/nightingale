@@ -11,7 +11,7 @@ import { loadAnalysisQueue, loadSongs } from '@/bridge/songs';
 import { AlbumArt } from '@/features/library/components/song/album-art';
 import { ChineseLyricsScriptSelect } from '@/features/playback/components/chinese-lyrics-script-select';
 import { useAddPlaybackQueueEntry } from '@/features/playback-queue/use-playback-queue';
-import { ALIGN_BACKENDS, ASR_ENGINES, MODELS, SEPARATORS, LYRICS_HORIZONTAL_POSITIONS, LYRICS_VERTICAL_POSITIONS, LYRICS_ROMANIZATION_MODES } from '@/features/settings/components/constants';
+import { ALIGN_BACKENDS, ASR_MODEL, SEPARATORS, LYRICS_HORIZONTAL_POSITIONS, LYRICS_VERTICAL_POSITIONS, LYRICS_ROMANIZATION_MODES } from '@/features/settings/components/constants';
 import { t, type TranslationKey } from '@/i18n';
 import { Button } from '@/shared/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/shared/components/ui/dialog';
@@ -66,11 +66,11 @@ function SettingsPanel() {
     <h3 className="font-medium">{t('settings.constants.analysis')}</h3>
     <div className="grid gap-3 sm:grid-cols-2">
       {field('separator', 'settings.vocalSeparator', options(SEPARATORS))}
-      {field('asr_engine', 'settings.transcriptionModel', options(ASR_ENGINES))}
-      {data.asr_engine === 'whisper' && field('whisper_model', 'remote.manage.whisperModel', MODELS.map((model) => ({ value: model, label: model })))}
+      <div className="grid min-w-0 gap-1 text-sm">
+        <span>{t('settings.transcriptionModel')}</span>
+        <div className="rounded-md border border-input px-3 py-2">{ASR_MODEL}</div>
+      </div>
       {field('align_backend', 'settings.alignmentModel', options(ALIGN_BACKENDS))}
-      {data.asr_engine === 'whisper' && <NumberField label={t('settings.beamSize')} value={Number(data.beam_size)} min={1} max={16} step={1} disabled={mutation.isLoading} onSave={(value) => set('beam_size', value)} />}
-      <NumberField label={t('settings.batchSize')} value={Number(data.batch_size)} min={1} max={16} step={1} disabled={mutation.isLoading} onSave={(value) => set('batch_size', value)} />
       <NumberField label={t('settings.vocalDetectionSensitivity')} value={Number(data.vocal_detection_threshold_pct)} min={0} max={0.6} step={0.01} scale={100} suffix="%" disabled={mutation.isLoading} onSave={(value) => set('vocal_detection_threshold_pct', value)} />
       {toggle('auto_analyze', 'settings.autoAnalyze')}
     </div>

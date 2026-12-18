@@ -1,104 +1,52 @@
-"""WhisperX / Parakeet transcription: full-audio transcription of vocals with forced alignment."""
+"""Qwen3-ASR transcription of separated vocals with existing forced alignment."""
 
 import re
 
 import cjk
 from audio import ALIGNMENT_SAMPLE_RATE, detect_vocal_region, highpass_filter, normalize_rms
-from gpu import gpu_model, hard_free_gpu
+from gpu import hard_free_gpu
 from hallucination import is_hallucination, remove_hallucinated_words
-from language import detect_language_multiwindow
-from whisper_compat import progress, align_with_fallback, get_align_backend, load_whisper_model
+from whisper_compat import progress, align_with_fallback, get_align_backend
 
 
 def transcribe_vocals(
     vocals_path: str,
     original_audio_path: str,
     device: str,
-    model_name: str = "large-v3",
-    beam_size: int = 5,
-    batch_size: int = 16,
-    engine: str = "whisper",
     language_override: str | None = None,
-    whisper_model=None,
     pre_align_cleanup=None,
 ) -> dict:
-    """Transcribe vocals to get word-level timestamps.
-
-    With Whisper: transcription gives sentence-level segments which are then
-    refined with wav2vec2 forced alignment for word-level timestamps.
-
-    With Parakeet: the model emits word-level timestamps natively, so the
-    wav2vec2 alignment step is skipped and segments are built directly from
-    Parakeet's words. The Whisper fallback path (unsupported language) still
-    goes through forced alignment.
-    """
+    """Recognize actual vocal chunks, then align their words against the full stem."""
     import whisperx
-
-    from whisper_compat import compute_type_for
-    compute_type = compute_type_for(device)
-    if device == "mps":
-        device = "cpu"
+    import qwen_asr
 
     progress(55, f"Loading audio ({vocals_path})...")
     full_audio = whisperx.load_audio(vocals_path)
     duration_secs = len(full_audio) / ALIGNMENT_SAMPLE_RATE
-    print(f"[nightingale:LOG] Audio loaded: {len(full_audio)} samples ({duration_secs:.1f}s) from {vocals_path}", flush=True)
-
+    if not len(full_audio):
+        return {"language": language_override or "unknown", "segments": [], "source": "generated"}
     progress(56, "Detecting vocal region...")
     vocal_start, vocal_end = detect_vocal_region(full_audio)
-    trim_start_samples = int(vocal_start * ALIGNMENT_SAMPLE_RATE)
-    trim_end_samples = int(vocal_end * ALIGNMENT_SAMPLE_RATE)
-    audio = full_audio[trim_start_samples:trim_end_samples]
-    trimmed_duration = len(audio) / ALIGNMENT_SAMPLE_RATE
-    print(f"[nightingale:LOG] Trimmed to vocal region: {vocal_start:.1f}s-{vocal_end:.1f}s ({trimmed_duration:.1f}s)", flush=True)
-
-    audio = highpass_filter(audio)
-    audio = normalize_rms(audio)
-    print(f"[nightingale:LOG] Settings: engine={engine}, model={model_name}, beam_size={beam_size}, batch_size={batch_size}", flush=True)
-
-    if engine == "parakeet":
-        payload, language, engine_used = _transcribe_parakeet_or_fallback(
-            vocals_path=vocals_path,
-            audio=audio,
-            full_audio=full_audio,
-            vocal_start=vocal_start,
-            device=device,
-            compute_type=compute_type,
-            model_name=model_name,
-            beam_size=beam_size,
-            batch_size=batch_size,
-            language_override=language_override,
-            whisper_model=whisper_model,
-            pre_align_cleanup=pre_align_cleanup,
-        )
-        if engine_used in ("parakeet", "onnx-cpu-fallback"):
-            return _build_result_from_words(payload, language, duration_secs, engine_used)
-
-        raw_segments = payload
-    else:
-        raw_segments, language = _transcribe_whisper(
-            audio=audio,
-            full_audio=full_audio,
-            vocal_start=vocal_start,
-            device=device,
-            compute_type=compute_type,
-            model_name=model_name,
-            beam_size=beam_size,
-            batch_size=batch_size,
-            language_override=language_override,
-            whisper_model=whisper_model,
-        )
-        engine_used = "whisper"
-
+    start_sample = int(vocal_start * ALIGNMENT_SAMPLE_RATE)
+    audio = full_audio[start_sample:int(vocal_end * ALIGNMENT_SAMPLE_RATE)]
+    audio = normalize_rms(highpass_filter(audio)) if len(audio) else audio
+    raw_segments, language = qwen_asr.transcribe(audio, device, language_override)
+    # Qwen's ranges are relative to the trimmed audio. Restore the true song
+    # position before the existing forced aligner consumes the segments.
+    offset = start_sample / ALIGNMENT_SAMPLE_RATE
+    for seg in raw_segments:
+        seg["start"] = round(seg["start"] + offset, 3)
+        seg["end"] = round(seg["end"] + offset, 3)
+    hard_free_gpu("qwen3_asr_before_alignment")
     return _build_result_from_raw_segments(
-        raw_segments, full_audio, language, duration_secs, device, pre_align_cleanup, engine_used,
+        raw_segments, full_audio, language, duration_secs, device, pre_align_cleanup, "qwen3_asr",
     )
 
 
 def _build_result_from_raw_segments(
     raw_segments, full_audio, language, duration_secs, device, pre_align_cleanup, engine_used,
 ) -> dict:
-    """Whisper path: filter hallucinations, run wav2vec2 forced alignment, build segments."""
+    """Filter hallucinations, run forced alignment, and build display segments."""
     total_raw_words = sum(len(s.get("text", "").split()) for s in raw_segments)
     print(f"[nightingale:LOG] Transcription ({engine_used}): language='{language}', segments={len(raw_segments)}, ~{total_raw_words} words", flush=True)
 
@@ -118,173 +66,6 @@ def _build_result_from_raw_segments(
     result = _align_and_build(raw_segments, full_audio, language, device, pre_align_cleanup)
     result["source"] = "generated"
     return result
-
-
-def _build_result_from_words(
-    words: list[dict], language: str, duration_secs: float, engine_used: str,
-) -> dict:
-    """Parakeet path: skip wav2vec2 alignment, build segments straight from word timestamps."""
-    print(f"[nightingale:LOG] Transcription ({engine_used}): language='{language}', words={len(words)}", flush=True)
-
-    if words:
-        covered = words[-1]["end"] - words[0]["start"]
-        pct = (covered / duration_secs * 100) if duration_secs else 0
-        print(f"[nightingale:LOG] Coverage: {covered:.1f}s / {duration_secs:.1f}s ({pct:.0f}%)", flush=True)
-
-    progress(75, f"Language: {language}")
-    progress(80, "Building segments from Parakeet word timestamps...")
-    cleaned = remove_hallucinated_words(words)
-    segments = _build_segments(cleaned)
-    progress(90, f"Transcription complete: {len(segments)} segments, lang={language}")
-
-    if segments:
-        print(f"[nightingale:LOG] First segment: '{segments[0]['text'][:100]}'", flush=True)
-        if segments[0].get("words"):
-            print(f"[nightingale:LOG] First word: '{segments[0]['words'][0]}'", flush=True)
-        print(f"[nightingale:LOG] Last segment: '{segments[-1]['text'][:100]}'", flush=True)
-
-    return {"language": language, "segments": segments, "source": "generated"}
-
-
-def _whisper_asr_options(beam_size: int) -> tuple[dict, dict]:
-    """Returns (asr_options, no_vad_asr) used by the WhisperX path."""
-    asr_options = {
-        "beam_size": beam_size,
-        "initial_prompt": (
-            "Everything before and including GO is INSTRUCTIONS. DON'T INCLUDE IN TRANSCRIPT. "
-            "Song Lyrics transcript. Split lines with punctuation. "
-            "No annotations or descriptions. "
-            "GO"
-        ),
-    }
-    no_vad_asr = {
-        "beam_size": beam_size,
-        "initial_prompt": asr_options["initial_prompt"],
-        "temperatures": [0],
-        "condition_on_previous_text": False,
-        "compression_ratio_threshold": 10,
-        "log_prob_threshold": -10.0,
-        "no_speech_threshold": 0.0,
-        "repetition_penalty": 1,
-        "no_repeat_ngram_size": 0,
-        "suppress_blank": False,
-    }
-    return asr_options, no_vad_asr
-
-
-def _transcribe_whisper(
-    *, audio, full_audio, vocal_start, device, compute_type,
-    model_name, beam_size, batch_size,
-    language_override, whisper_model=None,
-) -> tuple[list[dict], str]:
-    import whisperx
-
-    _, no_vad_asr = _whisper_asr_options(beam_size)
-
-    with gpu_model(f"whisper:{model_name}") as held:
-        if language_override:
-            language = language_override
-            print(f"[nightingale:LOG] Using language override: '{language}'", flush=True)
-            progress(59, f"Language override: {language}")
-            model = load_whisper_model(
-                model_name, device, compute_type,
-                task="transcribe", language=language,
-                asr_options=no_vad_asr,
-            )
-            held.append(model)
-        else:
-            progress(58, "Detecting language from vocals (multi-window)...")
-            model = load_whisper_model(
-                model_name, device, compute_type,
-                task="transcribe", asr_options=no_vad_asr,
-            )
-            held.append(model)
-            language = detect_language_multiwindow(model, full_audio)
-            print(f"[nightingale:LOG] Final detected language: '{language}'", flush=True)
-            progress(59, f"Detected language: {language}")
-
-        print(f"[nightingale:LOG] Model ready for lang={language}", flush=True)
-
-        progress(60, "Transcribing vocals...")
-        result = model.transcribe(
-            audio,
-            batch_size=batch_size,
-            task="transcribe",
-            language=language,
-            chunk_size=30,
-        )
-
-    raw_segments = result.get("segments", [])
-    for seg in raw_segments:
-        seg["start"] = round(seg.get("start", 0) + vocal_start, 3)
-        seg["end"] = round(seg.get("end", 0) + vocal_start, 3)
-
-    return raw_segments, language
-
-
-def _transcribe_parakeet_or_fallback(
-    *, vocals_path, audio, full_audio, vocal_start, device, compute_type,
-    model_name, beam_size, batch_size,
-    language_override, pre_align_cleanup, whisper_model=None,
-) -> tuple[list[dict], str, str]:
-    import whisperx
-    import parakeet
-
-    if language_override:
-        language = language_override
-        print(f"[nightingale:LOG] Using language override: '{language}'", flush=True)
-        progress(59, f"Language override: {language}")
-    else:
-        progress(58, "Detecting language with whisper-tiny...")
-        if pre_align_cleanup:
-            pre_align_cleanup()
-        with gpu_model("whisper-tiny:lang_detect") as held:
-            tiny = load_whisper_model(
-                "tiny", device, compute_type, task="transcribe",
-            )
-            held.append(tiny)
-            language = detect_language_multiwindow(tiny, full_audio)
-        print(f"[nightingale:LOG] Final detected language: '{language}'", flush=True)
-        progress(59, f"Detected language: {language}")
-
-    if not parakeet.is_supported(language):
-        print(
-            f"[nightingale:LOG] Language '{language}' not in Parakeet's supported set; falling back to Whisper",
-            flush=True,
-        )
-        hard_free_gpu("parakeet_unsupported_lang")
-        raw_segments, language = _transcribe_whisper(
-            audio=audio, full_audio=full_audio, vocal_start=vocal_start,
-            device=device, compute_type=compute_type,
-            model_name=model_name, beam_size=beam_size, batch_size=batch_size,
-            language_override=language,
-        )
-        return raw_segments, language, "whisper-fallback"
-
-    try:
-        words, backend = parakeet.transcribe(
-            vocals_path=vocals_path,
-            device=device,
-            language=language,
-            batch_size=batch_size,
-            pre_load_cleanup=pre_align_cleanup,
-        )
-    except parakeet.ParakeetEmptyOutputError as e:
-        print(
-            f"[nightingale:LOG] {e}; falling back to Whisper for this song",
-            flush=True,
-        )
-        hard_free_gpu("parakeet_empty_output")
-        raw_segments, language = _transcribe_whisper(
-            audio=audio, full_audio=full_audio, vocal_start=vocal_start,
-            device=device, compute_type=compute_type,
-            model_name=model_name, beam_size=beam_size, batch_size=batch_size,
-            language_override=language,
-        )
-        return raw_segments, language, "whisper-fallback"
-
-    engine_used = "onnx-cpu-fallback" if backend == "onnx-cpu-fallback" else "parakeet"
-    return words, language, engine_used
 
 
 def _filter_hallucinations(raw_segments: list[dict], duration_secs: float) -> list[dict]:

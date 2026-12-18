@@ -180,14 +180,5 @@ def gpu_model(name: str):
 
 
 def end_of_song_cleanup() -> None:
-    """Best-effort full reset between queued songs.
-
-    Calls into per-backend free hooks (kept for backwards compat) and then runs
-    the bulletproof free pass. Safe to call repeatedly.
-    """
-    try:
-        import parakeet
-        parakeet.free_models()
-    except Exception:
-        pass
+    """Free all device allocations between queued songs."""
     hard_free_gpu("end_of_song")

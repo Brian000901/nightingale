@@ -36,18 +36,7 @@ export const SEPARATORS: SettingsOption[] = [
   },
 ];
 
-export const ASR_ENGINES: SettingsOption[] = [
-  {
-    value: 'whisper',
-    label: 'settings.constants.whisper',
-    description: 'settings.constants.worksInAnyLanguageAndDescription',
-  },
-  {
-    value: 'parakeet',
-    label: 'settings.constants.parakeetV3Experimental',
-    description: 'settings.constants.muchFasterAndProducesItsDescription',
-  },
-];
+export const ASR_MODEL = 'Qwen3-ASR-1.7B';
 
 export const ALIGN_BACKENDS: SettingsOption[] = [
   {
@@ -71,8 +60,6 @@ export const ALIGN_BACKENDS: SettingsOption[] = [
     description: 'settings.constants.splitsTheSongAtNaturalDescription',
   },
 ];
-
-export const MODELS = ['large-v3', 'large-v3-turbo', 'medium', 'small', 'base', 'tiny'];
 
 export const PLAYBACK_MODES: SettingsOption[] = [
   {
@@ -106,12 +93,8 @@ export const LYRICS_ROMANIZATION_MODES: SettingsOption[] = [
 
 export const DEFAULTS = {
   separator: 'karaoke',
-  asr_engine: 'whisper',
   align_backend: 'whisperx',
   vocal_detection_threshold_pct: 0.15,
-  whisper_model: 'large-v3',
-  beam_size: 8,
-  batch_size: 8,
   mic_monitor_gain: 0.65,
   mic_latency_compensation_sec: DEFAULT_MIC_LATENCY_COMPENSATION_SEC,
   combine_multi_channel: true,
@@ -128,12 +111,8 @@ export const DEFAULTS = {
 } satisfies Pick<
   AppConfig,
   | 'separator'
-  | 'asr_engine'
   | 'align_backend'
   | 'vocal_detection_threshold_pct'
-  | 'whisper_model'
-  | 'beam_size'
-  | 'batch_size'
   | 'mic_monitor_gain'
   | 'mic_latency_compensation_sec'
   | 'combine_multi_channel'
@@ -185,39 +164,16 @@ export const NAV = {
   },
 } as const;
 
-// The Whisper-only "Model size" + "Beam Size" fields sit right after the
-// transcription model, so every later field shifts by two segments when
-// Parakeet hides them. Fields that aren't rendered map to -1 so focus rings
-// never match them.
-export function getAnalysisNav(isParakeet: boolean) {
-  return isParakeet
-    ? {
-        separator: 1,
-        asrEngine: 2,
-        whisperModel: -1,
-        beamSize: -1,
-        alignBackend: 3,
-        autoAnalyze: 4,
-        vocalThreshold: 5,
-        batchSize: 6,
-      }
-    : {
-        separator: 1,
-        asrEngine: 2,
-        whisperModel: 3,
-        beamSize: 4,
-        alignBackend: 5,
-        autoAnalyze: 6,
-        vocalThreshold: 7,
-        batchSize: 8,
-      };
+export function getAnalysisNav() {
+  return {
+    separator: 1,
+    alignBackend: 2,
+    autoAnalyze: 3,
+    vocalThreshold: 4,
+  };
 }
 
-export function getSettingsStops(
-  tab: SettingsTab,
-  isParakeet: boolean,
-  hasMultiChannelInput: boolean,
-) {
+export function getSettingsStops(tab: SettingsTab, hasMultiChannelInput: boolean) {
   const tabs = SETTINGS_TABS.length;
 
   if (tab === 'general') {
@@ -230,8 +186,5 @@ export function getSettingsStops(
     return [tabs, 2];
   }
 
-  return isParakeet
-    ? [tabs, 1, 1, 1, 2, 1, NUMBER_PICKER_SIZE, 2]
-    : [tabs, 1, 1, 1, NUMBER_PICKER_SIZE, 1, 2, 1, NUMBER_PICKER_SIZE, 2];
+  return [tabs, 1, 1, 2, 1, 2];
 }
-

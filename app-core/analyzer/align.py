@@ -7,18 +7,14 @@ import re
 
 import cjk
 from audio import ALIGNMENT_SAMPLE_RATE, detect_vocal_region, silent_gaps
-from gpu import gpu_model
-from language import detect_language_multiwindow
-from whisper_compat import progress, align_device_for, compute_type_for, align_with_fallback, get_align_backend, load_whisper_model
+from whisper_compat import progress, align_device_for, align_with_fallback, get_align_backend
 
 
 def align_lyrics(
     lyrics_path: str,
     vocals_path: str,
     device: str,
-    model_name: str = "large-v3",
     language_override: str | None = None,
-    whisper_model=None,
     pre_align_cleanup=None,
 ) -> dict:
     """Align pre-existing lyrics to vocals audio using WhisperX.
@@ -74,20 +70,15 @@ def align_lyrics(
     vocal_start, vocal_end = detect_vocal_region(audio)
 
     a_device = align_device_for(device)
-    c_type = compute_type_for(device)
 
+    import qwen_asr
     if language_override and language_override.strip().lower() not in ("unknown", "und", ""):
-        language = language_override
+        language = qwen_asr.language_code(language_override) or language_override
         print(f"[nightingale:LOG] Using language override: '{language}'", flush=True)
         progress(59, f"Language override: {language}")
     else:
         progress(58, "Detecting language...")
-        with gpu_model(f"whisper:{model_name}:lang_detect") as held:
-            model = load_whisper_model(
-                model_name, a_device, c_type, task="transcribe",
-            )
-            held.append(model)
-            language = detect_language_multiwindow(model, audio)
+        language = qwen_asr.detect_language(audio, device)
         print(f"[nightingale:LOG] Detected language: '{language}'", flush=True)
         progress(59, f"Detected language: {language}")
 

@@ -73,38 +73,6 @@ def align_device_for(device: str) -> str:
     return "cpu" if device == "mps" else device
 
 
-def compute_type_for(device: str) -> str:
-    if device != "cuda":
-        # Whisper runs on CPU for cpu/mps (see transcribe.py), where float32
-        # large-v3 costs ~6 GB RAM and is several times slower than int8.
-        # ctranslate2 int8 is the standard CPU fast path.
-        return "int8"
-    major, _ = torch.cuda.get_device_capability()
-    if major >= 7:
-        return "float16"
-    return "int8"
-
-
-def load_whisper_model(model_name, device, compute_type, **kwargs):
-    """whisperx.load_model, falling back to CPU when CTranslate2 lacks CUDA.
-
-    CTranslate2's PyPI wheels on aarch64 are CPU-only, so asking for "cuda"
-    raises "not compiled with CUDA support" even when torch itself has CUDA.
-    """
-    import whisperx
-
-    if device == "cuda":
-        import ctranslate2
-
-        if ctranslate2.get_cuda_device_count() == 0:
-            print(
-                "[nightingale:LOG] CTranslate2 has no CUDA support; running Whisper on CPU (int8)",
-                flush=True,
-            )
-            device, compute_type = "cpu", "int8"
-    return whisperx.load_model(model_name, device, compute_type=compute_type, **kwargs)
-
-
 def is_oom(err):
     lower = str(err).lower()
     return "out of memory" in lower or "outofmemoryerror" in lower

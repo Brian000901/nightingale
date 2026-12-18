@@ -388,7 +388,7 @@ impl Default for AppConfig {
             lyrics_romanization_mode: None,
             lyrics_chinese_script: None,
             separator: None,
-            asr_engine: None,
+            asr_engine: Some("qwen".to_string()),
             align_backend: None,
             vocal_detection_threshold_pct: None,
             auto_analyze: None,
@@ -424,6 +424,18 @@ impl AppConfig {
 
     pub fn analyzer_setup_refresh_needed(&self) -> bool {
         self.analyzer_setup_version.unwrap_or(0) < ANALYZER_SETUP_REFRESH_VERSION
+    }
+
+    fn normalize_asr(&mut self) -> bool {
+        let changed = self.asr_engine.as_deref() != Some("qwen")
+            || self.whisper_model.is_some()
+            || self.beam_size.is_some()
+            || self.batch_size.is_some();
+        self.asr_engine = Some("qwen".to_string());
+        self.whisper_model = None;
+        self.beam_size = None;
+        self.batch_size = None;
+        changed
     }
 
     fn with_defaults(mut self) -> Self {
@@ -589,6 +601,9 @@ impl AppConfig {
             None => (Self::default().with_defaults(), true, false),
         };
 
+        if config.normalize_asr() {
+            should_save = true;
+        }
         if allow_db_source_migration && config.migrate_from_library_db() {
             should_save = true;
         }
@@ -607,6 +622,7 @@ impl AppConfig {
             let _ = std::fs::create_dir_all(parent);
         }
         let mut for_disk = self.clone();
+        for_disk.normalize_asr();
         for_disk.normalize_library_sources();
         for entry in &mut for_disk.library_sources {
             let source = std::mem::replace(
@@ -627,24 +643,12 @@ impl AppConfig {
         }
     }
 
-    pub fn whisper_model(&self) -> &str {
-        self.whisper_model.as_deref().unwrap_or("large-v3")
-    }
-
-    pub fn beam_size(&self) -> u32 {
-        self.beam_size.unwrap_or(8)
-    }
-
-    pub fn batch_size(&self) -> u32 {
-        self.batch_size.unwrap_or(8)
-    }
-
     pub fn separator(&self) -> &str {
         self.separator.as_deref().unwrap_or("karaoke")
     }
 
     pub fn asr_engine(&self) -> &str {
-        self.asr_engine.as_deref().unwrap_or("whisper")
+        "qwen"
     }
 
     pub fn align_backend(&self) -> &str {
@@ -703,3 +707,26 @@ fn has_plaintext_secret(src: &LibrarySource) -> bool {
     !secret.is_empty() && !secret::is_encrypted(secret)
 }
 
+
+#[cfg(test)]
+mod qwen_asr_migration_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_engine_settings_are_migrated() {
+        for old in ["whisper", "parakeet"] {
+            let mut config = AppConfig::default();
+            config.asr_engine = Some(old.to_string());
+            config.whisper_model = Some("large-v3".to_string());
+            config.beam_size = Some(8);
+            config.batch_size = Some(16);
+            assert!(config.normalize_asr());
+            assert_eq!(config.asr_engine(), "qwen");
+            assert_eq!(config.asr_engine.as_deref(), Some("qwen"));
+            assert!(config.whisper_model.is_none());
+            assert!(config.beam_size.is_none());
+            assert!(config.batch_size.is_none());
+            assert!(!config.normalize_asr());
+        }
+    }
+}

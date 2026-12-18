@@ -1,0 +1,147 @@
+"""Fast regression checks that never download or execute model weights."""
+import contextlib
+from pathlib import Path
+import sys
+import tempfile
+import types
+import unittest
+from unittest.mock import Mock, patch
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import qwen_asr
+from audio import ALIGNMENT_SAMPLE_RATE as SR
+
+
+class QwenChunkTests(unittest.TestCase):
+    def test_continuous_audio_is_bounded_without_gaps(self):
+        samples = np.full(67 * SR, 0.05, dtype=np.float32)
+        chunks = qwen_asr.vocal_chunks(samples)
+        self.assertEqual(chunks[0][0], 0)
+        self.assertEqual(chunks[-1][1], len(samples))
+        self.assertTrue(all(e - s <= qwen_asr.MAX_CHUNK_SECONDS * SR for s, e in chunks))
+        self.assertTrue(all(a[1] == b[0] for a, b in zip(chunks, chunks[1:])))
+
+    def test_silence_no_model(self):
+        with patch.object(qwen_asr, "_with_cpu_retry") as model:
+            self.assertEqual(qwen_asr.transcribe(np.zeros(4*SR, dtype=np.float32), "cuda"), ([], "unknown"))
+            model.assert_not_called()
+
+    def test_long_interlude_keeps_actual_positions(self):
+        samples = np.zeros(65*SR, dtype=np.float32)
+        samples[2*SR:8*SR] = 0.05
+        samples[56*SR:62*SR] = 0.07
+        chunks = qwen_asr.vocal_chunks(samples)
+        self.assertTrue(any(s <= 2*SR < e for s, e in chunks))
+        self.assertTrue(any(s <= 56*SR < e for s, e in chunks))
+        self.assertFalse(any(s >= 12*SR and e <= 52*SR for s, e in chunks))
+
+    def test_language_names_convert_to_existing_iso_codes(self):
+        for raw, code in [("Chinese", "zh"), ("zh-TW", "zh"), ("Cantonese", "yue"),
+                          ("Japanese", "ja"), ("English", "en"), ("Korean", "ko"), ("Filipino", "fil")]:
+            self.assertEqual(qwen_asr.language_code(raw), code)
+        self.assertIsNone(qwen_asr.language_code("unknown"))
+        self.assertEqual(len(qwen_asr.LANGUAGES), 30)
+
+    def test_oom_retries_same_engine_on_cpu_other_error_propagates(self):
+        fake_gpu = types.SimpleNamespace(hard_free_gpu=Mock())
+        fake_compat = types.SimpleNamespace(is_oom=lambda e: "out of memory" in str(e))
+        result = ([{"text": "test", "start": 0, "end": 1}], "en")
+        with patch.dict(sys.modules, {"gpu": fake_gpu, "whisper_compat": fake_compat}):
+            with patch.object(qwen_asr, "_run", side_effect=[RuntimeError("out of memory"), result]) as run:
+                self.assertEqual(qwen_asr._with_cpu_retry(np.zeros(SR), [(0, SR)], "cuda", None), result)
+                self.assertEqual([c.args[2] for c in run.call_args_list], ["cuda", "cpu"])
+                fake_gpu.hard_free_gpu.assert_called_once()
+            with patch.object(qwen_asr, "_run", side_effect=RuntimeError("download failed")) as run:
+                with self.assertRaisesRegex(RuntimeError, "download failed"):
+                    qwen_asr._with_cpu_retry(np.zeros(SR), [(0, SR)], "cuda", None)
+                self.assertEqual(run.call_count, 1)
+
+    def test_language_probe_uses_loud_vocals_only(self):
+        samples = np.zeros(50*SR, dtype=np.float32)
+        samples[:3*SR] = 0.01
+        samples[45*SR:49*SR] = 0.2
+        with patch.object(qwen_asr, "_with_cpu_retry", return_value=([], "zh")) as run:
+            self.assertEqual(qwen_asr.detect_language(samples, "cuda"), "zh")
+            first = run.call_args.args[1][0]
+            self.assertGreater(first[0], 3*SR)
+            self.assertTrue(run.call_args.kwargs["language_only"])
+
+    def test_hf_inference_uses_generated_tokens_and_language(self):
+        class Batch(dict):
+            def to(self, *args):
+                return self
+
+        class Tokens:
+            def __getitem__(self, index):
+                self.index = index
+                return self
+
+            def cpu(self):
+                return self
+
+        inputs = Batch(input_ids=np.zeros((1, 4)))
+        outputs = Tokens()
+        processor = Mock()
+        processor.apply_transcription_request.return_value = inputs
+        processor.decode.side_effect = [[{"language": "Chinese", "transcription": "測試"}], ["test"]]
+        model = Mock(device="cuda", dtype="bf16")
+        model.generate.return_value = outputs
+        fake_torch = types.SimpleNamespace(inference_mode=contextlib.nullcontext)
+        audio = np.zeros(SR, dtype=np.float32)
+        with patch.dict(sys.modules, {"torch": fake_torch}):
+            self.assertEqual(qwen_asr._recognize(processor, model, audio, None), ("測試", "zh"))
+            self.assertEqual(outputs.index[1].start, 4)
+            self.assertEqual(qwen_asr._recognize(processor, model, audio, "en"), ("test", "en"))
+            self.assertEqual(processor.decode.call_args.kwargs["return_format"], "transcription_only")
+
+
+class IntegrationTests(unittest.TestCase):
+    def test_transcription_restores_song_offset_and_frees_before_alignment(self):
+        stub_gpu = types.SimpleNamespace(hard_free_gpu=Mock())
+        stub_compat = types.SimpleNamespace(progress=Mock(), align_with_fallback=Mock(), get_align_backend=Mock())
+        fake_audio = np.zeros(SR*12, dtype=np.float32)
+        stub_whisperx = types.SimpleNamespace(load_audio=Mock(return_value=fake_audio))
+        with patch.dict(sys.modules, {"gpu": stub_gpu, "whisper_compat": stub_compat, "whisperx": stub_whisperx}):
+            import transcribe
+            try:
+                with patch.object(transcribe, "detect_vocal_region", return_value=(2.5, 10)), \
+                     patch.object(transcribe, "highpass_filter", side_effect=lambda x: x), \
+                     patch.object(transcribe, "normalize_rms", side_effect=lambda x: x), \
+                     patch.object(qwen_asr, "transcribe", return_value=([{"text": "test", "start": 1, "end": 3}], "en")), \
+                     patch.object(transcribe, "_build_result_from_raw_segments") as align:
+                    def check(segments, *args):
+                        stub_gpu.hard_free_gpu.assert_called_with("qwen3_asr_before_alignment")
+                        self.assertEqual(segments, [{"text": "test", "start": 3.5, "end": 5.5}])
+                        return {"segments": [], "language": "en"}
+                    align.side_effect = check
+                    self.assertEqual(transcribe.transcribe_vocals("fake", "original", "cuda")["language"], "en")
+            finally:
+                sys.modules.pop("transcribe", None)
+
+    def test_existing_lyrics_are_not_transcribed(self):
+        stubs = {
+            "gpu": types.SimpleNamespace(hard_free_gpu=Mock(), log_vram=Mock()),
+            "whisper_compat": types.SimpleNamespace(progress=Mock()),
+            "key_detect": types.SimpleNamespace(detect_key=Mock()),
+            "stems": types.SimpleNamespace(separate_stems=Mock(), separate_stems_uvr=Mock()),
+            "transcribe": types.SimpleNamespace(transcribe_vocals=Mock()),
+            "align": types.SimpleNamespace(align_lyrics=Mock()),
+        }
+        with patch.dict(sys.modules, stubs), tempfile.TemporaryDirectory() as tmp:
+            import pipeline
+            try:
+                path = Path(tmp) / "lyrics.json"
+                path.write_text('{"lines":["test"]}')
+                pipeline.transcribe_or_align("vocals", "original", "cuda", lyrics_path=str(path))
+                stubs["align"].align_lyrics.assert_called_once()
+                stubs["transcribe"].transcribe_vocals.assert_not_called()
+                pipeline.transcribe_or_align("vocals", "original", "cuda")
+                stubs["transcribe"].transcribe_vocals.assert_called_once()
+            finally:
+                sys.modules.pop("pipeline", None)
+
+
+if __name__ == "__main__":
+    unittest.main()
