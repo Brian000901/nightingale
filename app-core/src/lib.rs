@@ -35,7 +35,8 @@ pub use backgrounds::{
     BackgroundSelection, CustomBackground, CustomBackgroundKind, CustomBackgroundSource,
     MAX_BACKGROUND_UPLOAD_BYTES, add_custom_background_url, custom_background_kind_for_name,
     custom_background_max_bytes, import_custom_background_file, load_custom_background_shader,
-    remove_custom_background, resolve_custom_background_path,
+    remove_custom_background, resolve_custom_background_path, cleanup_temporary_backgrounds,
+    replace_temporary_background, temporary_background, clear_temporary_background, save_temporary_background,
 };
 pub use cache::{
     CacheDir, CachePaths, CacheStats, cache_roots, change_app_data_path, clear_models,
@@ -199,6 +200,7 @@ pub fn clear_library_sources() -> Result<AppConfig, String> {
 }
 
 pub fn startup() -> Result<(), String> {
+    cleanup_temporary_backgrounds();
     init_library().map_err(|e| e.to_string())?;
 
     AnalysisQueue::clear();

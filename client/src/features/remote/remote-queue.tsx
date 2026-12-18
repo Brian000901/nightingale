@@ -265,7 +265,7 @@ function RemoteSearch() {
       </div>
 
       {enabled && term.trim() === search ? (
-        <div className="max-h-56 overflow-y-auto">
+        <div className="max-h-[min(45dvh,24rem)] overflow-y-auto">
           {results.length === 0 ? (
             <p className="px-1 py-2 text-sm text-muted-foreground">
               {isFetching ? t('common.loading') : t('remote.queue.noResults')}
@@ -367,8 +367,8 @@ export function RoomQueue({ admin = false, ownerId, adminHeader }: {
   };
 
   return (
-    <div className="mx-auto flex h-dvh max-w-xl flex-col overflow-x-hidden">
-      <div className="flex flex-col gap-2 border-b px-4 py-3">
+    <div className="mx-auto flex min-h-dvh w-full max-w-7xl flex-col overflow-x-hidden px-2 sm:px-4 lg:grid lg:h-dvh lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] lg:grid-rows-[auto_minmax(0,1fr)] lg:gap-x-4">
+      <div className="flex min-w-0 flex-col gap-3 border-b px-2 py-3 sm:px-4 lg:col-span-2">
         <header className="flex items-center justify-between gap-3">
           <h1 className="text-lg font-semibold">{admin ? t('remote.room.title') : t('remote.queue.title')}</h1>
           <span className="text-xs text-muted-foreground">
@@ -378,11 +378,10 @@ export function RoomQueue({ admin = false, ownerId, adminHeader }: {
 
         {adminHeader}
         {!admin && status?.active && <p className="text-sm text-muted-foreground">{status.paused ? t('remote.room.paused') : t('remote.room.playing')}{progress?.active ? ` · ${clock(progress.positionMs)} / ${clock(progress.durationMs)}` : ''}</p>}
+      </div>
+      <div className={`min-h-0 min-w-0 flex-1 space-y-3 overflow-y-auto px-2 py-3 sm:px-4 ${canControl ? 'lg:border-r' : 'lg:col-span-2'}`}>
         <RemoteSearch />
         {canControl ? <RemoteBackgrounds /> : null}
-      </div>
-
-      <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
         <QueueList
           entries={entries}
           disabled={reordering || removing}
@@ -395,7 +394,7 @@ export function RoomQueue({ admin = false, ownerId, adminHeader }: {
       </div>
 
       {canControl ? (
-        <div className="shrink-0 border-t px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+        <div className="min-w-0 shrink-0 border-t px-2 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-4 lg:min-h-0 lg:overflow-y-auto lg:border-t-0">
           <PlaybackControl entryCount={entries.length} />
         </div>
       ) : null}

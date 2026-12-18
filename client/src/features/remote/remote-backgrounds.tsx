@@ -29,6 +29,7 @@ const librarySchema = z.object({
     kind: z.enum(['image', 'video', 'shader']),
   })),
   selected: selectionSchema.nullable(),
+  temporary: z.object({ id: z.string(), name: z.string(), kind: z.enum(['image', 'video']) }).nullable(),
 });
 const BACKGROUNDS = ['remote-backgrounds'];
 const ACCEPT = '.jpg,.jpeg,.png,.webp,.mp4,.webm';
@@ -57,10 +58,12 @@ export function RemoteBackgrounds() {
     retry: false,
   });
   const mutation = useMutation({
-    mutationFn: async (input: File | BackgroundSelection) =>
+    mutationFn: async (input: File | BackgroundSelection | 'clear' | 'save') =>
       input instanceof File
         ? upload(input)
-        : librarySchema.parse(await invoke('select_remote_background', input)),
+        : librarySchema.parse(await (typeof input === 'string'
+          ? invoke(input === 'clear' ? 'clear_temporary_background' : 'save_temporary_background')
+          : invoke('select_remote_background', input))),
     onSuccess: (library) => {
       queryClient.setQueryData(BACKGROUNDS, library);
       toast.success(t('remote.background.applied'));
@@ -68,7 +71,7 @@ export function RemoteBackgrounds() {
     },
     onError: (error: Error) => toast.error(error.message),
   });
-  const selected = data?.selected ? selectionKey(data.selected) : '';
+  const selected = !data?.temporary && data?.selected ? selectionKey(data.selected) : '';
   const choices = [
     ...BUILT_IN_BACKGROUND_OPTIONS,
     ...((data?.backgrounds ?? []).map((background) => ({
@@ -84,7 +87,7 @@ export function RemoteBackgrounds() {
         {t('remote.background.title')}
       </Button>
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="max-h-[85dvh] overflow-y-auto">
+        <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>{t('remote.background.title')}</DialogTitle>
             <DialogDescription>{t('remote.background.description')}</DialogDescription>
@@ -116,7 +119,17 @@ export function RemoteBackgrounds() {
             </Button>
           ) : null}
           {isFetching && data === undefined ? <p>{t('common.loading')}</p> : null}
-          <div className="grid grid-cols-2 gap-2">
+          {data?.temporary && (
+            <div className="grid gap-2 rounded-md border p-3">
+              <p className="font-medium">{t('remote.background.temporary')}</p>
+              <p className="break-all text-muted-foreground">{data.temporary.name}</p>
+              <div className="grid grid-cols-2 gap-2">
+                <Button variant="outline" disabled={mutation.isLoading} onClick={() => mutation.mutate('save')}>{t('remote.background.saveTemporary')}</Button>
+                <Button variant="outline" disabled={mutation.isLoading} onClick={() => mutation.mutate('clear')}>{t('remote.background.clearTemporary')}</Button>
+              </div>
+            </div>
+          )}
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
             {choices.map((choice) => {
               const key = selectionKey(choice.selection);
               return (

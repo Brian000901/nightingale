@@ -472,8 +472,8 @@
   "remote.control.title": "手机遥控",
   "remote.control.unavailable": "未找到此设备的网络地址。",
   "remote.background.title": "背景",
-  "remote.background.description": "选择已有背景，或上传图片或视频后立即应用。",
-  "remote.background.upload": "上传并应用",
+  "remote.background.description": "上传图片或视频，不加入素材库。",
+  "remote.background.upload": "临时上传并应用",
   "remote.background.applied": "已选择背景",
   "remote.background.retry": "重新加载背景",
   "remote.queue.added": "已加入队列",
@@ -1020,5 +1020,8 @@
   "remote.adminSetup.confirm": "确认密码",
   "remote.adminSetup.save": "保存密码",
   "remote.adminSetup.invalid": "两次密码必须一致，长度为 8–256 个字符，首尾不得有空白。",
-  "remote.adminSetup.failed": "无法保存密码，请检查主机数据目录后重试。"
+  "remote.adminSetup.failed": "无法保存密码，请检查主机数据目录后重试。",
+  "remote.background.temporary": "临时背景",
+  "remote.background.saveTemporary": "永久保存",
+  "remote.background.clearTemporary": "清除临时背景"
 }

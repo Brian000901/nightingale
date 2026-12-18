@@ -472,8 +472,8 @@
   "remote.control.title": "手機遙控",
   "remote.control.unavailable": "找不到此裝置的網路地址。",
   "remote.background.title": "背景",
-  "remote.background.description": "選擇現有背景，或上傳圖片或影片後立即套用。",
-  "remote.background.upload": "上傳並套用",
+  "remote.background.description": "上傳圖片或影片，不加入素材庫。",
+  "remote.background.upload": "暫存上傳並套用",
   "remote.background.applied": "已套用背景",
   "remote.background.retry": "重新載入背景",
   "remote.queue.added": "已加入佇列",
@@ -1020,5 +1020,8 @@
   "remote.adminSetup.confirm": "確認密碼",
   "remote.adminSetup.save": "儲存密碼",
   "remote.adminSetup.invalid": "兩次密碼必須一致，長度為 8–256 個字元，開頭及結尾不得有空白。",
-  "remote.adminSetup.failed": "無法儲存密碼，請檢查主機資料目錄後再試。"
+  "remote.adminSetup.failed": "無法儲存密碼，請檢查主機資料目錄後再試。",
+  "remote.background.temporary": "暫存背景",
+  "remote.background.saveTemporary": "永久儲存",
+  "remote.background.clearTemporary": "清除暫存背景"
 }

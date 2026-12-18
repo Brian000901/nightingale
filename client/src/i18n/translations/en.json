@@ -472,8 +472,8 @@
   "remote.control.title": "Phone remote",
   "remote.control.unavailable": "No network address found for this device.",
   "remote.background.title": "Background",
-  "remote.background.description": "Choose an existing background or upload an image or video to apply it immediately.",
-  "remote.background.upload": "Upload & apply",
+  "remote.background.description": "Upload an image or video without adding it to the library.",
+  "remote.background.upload": "Upload and apply temporarily",
   "remote.background.applied": "Background selected",
   "remote.background.retry": "Reload backgrounds",
   "remote.queue.added": "Added to queue",
@@ -1020,5 +1020,8 @@
   "remote.adminSetup.confirm": "Confirm password",
   "remote.adminSetup.save": "Save password",
   "remote.adminSetup.invalid": "Passwords must match and contain 8–256 characters, with no leading or trailing whitespace.",
-  "remote.adminSetup.failed": "Could not save the password. Check the host data directory and try again."
+  "remote.adminSetup.failed": "Could not save the password. Check the host data directory and try again.",
+  "remote.background.temporary": "Temporary background",
+  "remote.background.saveTemporary": "Save permanently",
+  "remote.background.clearTemporary": "Clear temporary background"
 }

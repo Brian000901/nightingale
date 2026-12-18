@@ -472,8 +472,8 @@
   "remote.control.title": "Télécommande sur téléphone",
   "remote.control.unavailable": "Aucune adresse réseau trouvée pour cet appareil.",
   "remote.background.title": "Arrière-plan",
-  "remote.background.description": "Choisissez un arrière-plan ou importez une image ou une vidéo pour l’appliquer immédiatement.",
-  "remote.background.upload": "Importer et appliquer",
+  "remote.background.description": "Importez une image ou vidéo sans l’ajouter à la bibliothèque.",
+  "remote.background.upload": "Importer temporairement",
   "remote.background.applied": "Arrière-plan sélectionné",
   "remote.background.retry": "Recharger les arrière-plans",
   "remote.queue.added": "Ajouté à la file d’attente",
@@ -1020,5 +1020,8 @@
   "remote.adminSetup.confirm": "Confirmer le mot de passe",
   "remote.adminSetup.save": "Enregistrer",
   "remote.adminSetup.invalid": "Les mots de passe doivent correspondre et contenir 8 à 256 caractères, sans espaces au début ou à la fin.",
-  "remote.adminSetup.failed": "Impossible d’enregistrer le mot de passe. Vérifiez le dossier de données de l’hôte."
+  "remote.adminSetup.failed": "Impossible d’enregistrer le mot de passe. Vérifiez le dossier de données de l’hôte.",
+  "remote.background.temporary": "Arrière-plan temporaire",
+  "remote.background.saveTemporary": "Enregistrer définitivement",
+  "remote.background.clearTemporary": "Effacer le fond temporaire"
 }

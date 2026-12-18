@@ -472,8 +472,8 @@
   "remote.control.title": "Handy-Fernbedienung",
   "remote.control.unavailable": "Keine Netzwerkadresse für dieses Gerät gefunden.",
   "remote.background.title": "Hintergrund",
-  "remote.background.description": "Wähle einen Hintergrund oder lade ein Bild oder Video hoch, um es sofort anzuwenden.",
-  "remote.background.upload": "Hochladen und anwenden",
+  "remote.background.description": "Lade ein Bild oder Video hoch, ohne es zur Bibliothek hinzuzufügen.",
+  "remote.background.upload": "Temporär hochladen",
   "remote.background.applied": "Hintergrund ausgewählt",
   "remote.background.retry": "Hintergründe neu laden",
   "remote.queue.added": "Zur Warteschlange hinzugefügt",
@@ -1020,5 +1020,8 @@
   "remote.adminSetup.confirm": "Passwort bestätigen",
   "remote.adminSetup.save": "Passwort speichern",
   "remote.adminSetup.invalid": "Die Passwörter müssen übereinstimmen und 8–256 Zeichen ohne Leerzeichen am Anfang oder Ende enthalten.",
-  "remote.adminSetup.failed": "Passwort konnte nicht gespeichert werden. Prüfe den Datenordner des Hosts."
+  "remote.adminSetup.failed": "Passwort konnte nicht gespeichert werden. Prüfe den Datenordner des Hosts.",
+  "remote.background.temporary": "Temporärer Hintergrund",
+  "remote.background.saveTemporary": "Dauerhaft speichern",
+  "remote.background.clearTemporary": "Temporären Hintergrund entfernen"
 }

@@ -365,6 +365,9 @@ impl EventEmitter {
     }
 }
 
+pub fn notify_temporary_background_changed(state: &CommandState) {
+    EventEmitter(state.runtime.clone()).emit("temporary-background-changed", &());
+}
 pub fn user_command_allowed(name: &str) -> bool {
     matches!(name, "load_playback_queue" | "add_playback_queue_entry" | "remove_playback_queue_entry" |
         "load_songs" | "load_interface_language" | "load_playback_status" | "load_playback_progress")
@@ -394,6 +397,16 @@ async fn dispatch_inner(state: CommandState, name: &str, payload: Value, owner: 
 
         // ── Backgrounds ─────────────────────────────────────────────────
         "load_remote_backgrounds" => Ok(remote_backgrounds(&AppConfig::load())),
+        "get_temporary_background" => serde_json::to_value(app_core::temporary_background()).map_err(serde_err),
+        "clear_temporary_background" => {
+            app_core::clear_temporary_background().map_err(ApiError::bad_request)?;
+            events.emit("temporary-background-changed", &());
+            Ok(remote_backgrounds(&AppConfig::load()))
+        }
+        "save_temporary_background" => {
+            let saved = app_core::save_temporary_background().map_err(ApiError::bad_request)?;
+            select_remote_background_cmd(events, json!({ "kind": "custom", "id": saved.id }))
+        }
         "select_remote_background" => select_remote_background_cmd(events, payload),
         "add_custom_background_url" => add_custom_background_url_cmd(payload),
         "remove_custom_background" => remove_custom_background_cmd(payload),
@@ -1197,7 +1210,8 @@ fn remote_backgrounds(config: &AppConfig) -> Value {
             })
         })
         .collect();
-    json!({ "backgrounds": backgrounds, "selected": config.last_background })
+    let temporary = app_core::temporary_background().map(|b| json!({"id": b.id, "name": b.name, "kind": b.background_type}));
+    json!({ "backgrounds": backgrounds, "selected": config.last_background, "temporary": temporary })
 }
 
 fn select_remote_background_cmd(events: EventEmitter, payload: Value) -> CmdResult {
@@ -1217,9 +1231,11 @@ fn select_remote_background_cmd(events: EventEmitter, payload: Value) -> CmdResu
     if !valid {
         return Err(ApiError::bad_request("background not found"));
     }
+    app_core::clear_temporary_background().map_err(ApiError::bad_request)?;
     config.last_background = Some(selection.clone());
     config.save();
     events.emit("remote-background-selected", &selection);
+    events.emit("temporary-background-changed", &());
     Ok(remote_backgrounds(&config))
 }
 

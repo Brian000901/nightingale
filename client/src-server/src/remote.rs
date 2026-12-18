@@ -31,6 +31,9 @@ const ADMIN_AGE: u64 = 8 * 60 * 60;
 pub(crate) const REMOTE_COMMANDS: &[&str] = &[
     "load_playback_queue",
     "load_remote_backgrounds",
+    "get_temporary_background",
+    "clear_temporary_background",
+    "save_temporary_background",
     "select_remote_background",
     "add_playback_queue_entry",
     "move_playback_queue_entry",
