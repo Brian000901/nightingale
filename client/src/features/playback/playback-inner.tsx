@@ -46,6 +46,7 @@ import {
   usePlaybackTransportState,
 } from '@/features/playback/providers';
 import { usePlaybackStartupState } from '@/features/playback/providers/playback-startup-context';
+import { romanizationEnabled } from '@/features/playback/utils/romanization';
 import { findCurrentSegment } from '@/features/playback/utils/lyrics-gap';
 import { t } from '@/i18n';
 import type { AppConfig } from '@/types/AppConfig';
@@ -68,7 +69,6 @@ function displaySettings(config: AppConfig | null) {
     lyricsHorizontalPosition: config?.lyrics_horizontal_position ?? 'center',
     lyricsScale: config?.lyrics_scale,
     pitchGraphScale: config?.pitch_graph_scale,
-    lyricsRomanizationMode: config?.lyrics_romanization_mode ?? 'enabled',
   };
 }
 
@@ -104,7 +104,6 @@ function PlaybackLayout({
     lyricsHorizontalPosition,
     lyricsScale,
     pitchGraphScale,
-    lyricsRomanizationMode,
   } = displaySettings(config);
   const hudPosition = lyricsVerticalPosition === 'top' ? 'bottom' : 'top';
   const sessionWindowControls = sessionPlayback && isTauri;
@@ -232,7 +231,7 @@ function PlaybackLayout({
   });
 
   return (
-    <div className="fixed inset-0 overflow-hidden bg-black" style={{ contain: 'strict' }}>
+    <div className="fixed inset-0 isolate overflow-hidden bg-black">
       <Background />
       <PlaybackHud
         title={song.title}
@@ -249,7 +248,7 @@ function PlaybackLayout({
         verticalPosition={lyricsVerticalPosition}
         horizontalPosition={lyricsHorizontalPosition}
         scale={lyricsScale}
-        romanizationMode={lyricsRomanizationMode}
+        showRomanization={romanizationEnabled(transcript.language, config)}
       />
 
       {!started && <LoadingScreen song={song} />}

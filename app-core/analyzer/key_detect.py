@@ -3,9 +3,8 @@
 import math
 
 import numpy as np
-import whisperx
 
-from audio import ALIGNMENT_SAMPLE_RATE
+from audio import ALIGNMENT_SAMPLE_RATE, load_audio
 
 NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
 KRUMHANSL_MAJOR = np.array([6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88])
@@ -44,7 +43,7 @@ def _pc_profile(audio: np.ndarray, sr: int = ALIGNMENT_SAMPLE_RATE) -> np.ndarra
 
 def detect_key(audio_path: str) -> str:
     try:
-        audio = whisperx.load_audio(audio_path)
+        audio = load_audio(audio_path)
         if audio is None or len(audio) == 0:
             return "C"
 

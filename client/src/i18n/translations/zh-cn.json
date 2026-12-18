@@ -369,8 +369,6 @@
   "playback.hud.micOn": "麦克风开启",
   "playback.hud.microphoneReady": "麦克风就绪",
   "playback.hud.microphoneUnavailable": "麦克风不可用",
-  "playback.hud.aiTimingDisclaimer": "时间轴由 AI 生成，可能不完全准确",
-  "playback.hud.aiLyricsTimingDisclaimer": "歌词和时间轴由 AI 生成，可能不完全准确",
   "playback.hud.monitorOff": "监听关闭",
   "playback.hud.monitorOn": "监听开启",
   "playback.lyrics.loadError": "加载歌词失败：{{error}}",

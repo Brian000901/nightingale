@@ -25,11 +25,23 @@ def run_ffmpeg(args, what):
 ALIGNMENT_SAMPLE_RATE = 16000
 """The sample rate (Hz) the analyzer's alignment side runs at throughout --
 transcription, forced alignment, language detection, and pause/vocal-region
-detection. Matches ``whisperx.audio.SAMPLE_RATE``, which ``whisperx.load_audio``
-always resamples to regardless of a song's source rate. Stem separation is a
+detection. The loader resamples every input to mono 16 kHz. Stem separation is a
 separate concern with its own rate (see ``stems.py``); it has no reason to
 share this constant.
 """
+
+def load_audio(path):
+    """Decode mono float32 PCM using Nightingale's managed FFmpeg binary."""
+    proc = subprocess.run(
+        [os.environ.get("FFMPEG_PATH", "ffmpeg"), "-nostdin", "-v", "error",
+         "-i", os.fspath(path), "-f", "f32le", "-ac", "1", "-ar",
+         str(ALIGNMENT_SAMPLE_RATE), "pipe:1"], capture_output=True,
+    )
+    if proc.returncode:
+        detail = proc.stderr.decode("utf-8", errors="replace")[-MAX_FFMPEG_STDERR_CHARS:]
+        raise RuntimeError(f"Audio decode failed: {detail}")
+    return np.frombuffer(proc.stdout, dtype="<f4").astype(np.float32, copy=True)
+
 
 DEFAULT_VOCAL_THRESHOLD_PCT = 0.15
 _vocal_threshold_pct = DEFAULT_VOCAL_THRESHOLD_PCT

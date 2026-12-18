@@ -82,7 +82,7 @@ def _run(audio, chunks, device, language_override, *, language_only=False):
     import torch
     from transformers import AutoModelForMultimodalLM, AutoProcessor
     from gpu import gpu_model
-    from whisper_compat import progress
+    from analyzer_compat import progress
 
     hint = language_code(language_override)
     if language_override and not hint and str(language_override).lower() not in ("unknown", "und", "auto"):
@@ -124,7 +124,7 @@ def _run(audio, chunks, device, language_override, *, language_only=False):
 
 def _with_cpu_retry(audio, chunks, device, language, *, language_only=False):
     from gpu import hard_free_gpu
-    from whisper_compat import is_oom
+    from analyzer_compat import is_oom
     try:
         return _run(audio, chunks, device, language, language_only=language_only)
     except Exception as exc:

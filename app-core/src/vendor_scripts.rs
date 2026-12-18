@@ -10,12 +10,10 @@ const QWEN_ASR_PY: &str = include_str!("../analyzer/qwen_asr.py");
 const TRANSCRIBE_PY: &str = include_str!("../analyzer/transcribe.py");
 const ALIGN_PY: &str = include_str!("../analyzer/align.py");
 const CTC_ALIGN_PY: &str = include_str!("../analyzer/ctc_align.py");
-const QWEN_ALIGN_PY: &str = include_str!("../analyzer/qwen_align.py");
-const WAV2VEC2_BERT_ALIGN_PY: &str = include_str!("../analyzer/wav2vec2_bert_align.py");
-const WAV2VEC2_BERT_2PASS_PY: &str = include_str!("../analyzer/wav2vec2_bert_2pass.py");
+const WAV2VEC2_ALIGN_PY: &str = include_str!("../analyzer/wav2vec2_align.py");
 const AUDIO_PY: &str = include_str!("../analyzer/audio.py");
 const HALLUCINATION_PY: &str = include_str!("../analyzer/hallucination.py");
-const WHISPER_COMPAT_PY: &str = include_str!("../analyzer/whisper_compat.py");
+const ANALYZER_COMPAT_PY: &str = include_str!("../analyzer/analyzer_compat.py");
 const GPU_PY: &str = include_str!("../analyzer/gpu.py");
 const CJK_PY: &str = include_str!("../analyzer/cjk.py");
 
@@ -30,12 +28,10 @@ const FILES: &[(&str, &str)] = &[
     ("qwen_asr.py", QWEN_ASR_PY),
     ("align.py", ALIGN_PY),
     ("ctc_align.py", CTC_ALIGN_PY),
-    ("qwen_align.py", QWEN_ALIGN_PY),
-    ("wav2vec2_bert_align.py", WAV2VEC2_BERT_ALIGN_PY),
-    ("wav2vec2_bert_2pass.py", WAV2VEC2_BERT_2PASS_PY),
+    ("wav2vec2_align.py", WAV2VEC2_ALIGN_PY),
     ("audio.py", AUDIO_PY),
     ("hallucination.py", HALLUCINATION_PY),
-    ("whisper_compat.py", WHISPER_COMPAT_PY),
+    ("analyzer_compat.py", ANALYZER_COMPAT_PY),
     ("gpu.py", GPU_PY),
     ("cjk.py", CJK_PY),
 ];
@@ -45,6 +41,11 @@ pub(crate) fn write_scripts(dir: &Path) -> std::io::Result<()> {
 
     for (name, content) in FILES {
         std::fs::write(dir.join(name), content)?;
+    }
+
+    // Remove obsolete bundled analyzer implementations; keep model caches intact.
+    for name in ["whisper_compat.py", "qwen_align.py", "wav2vec2_bert_align.py", "wav2vec2_bert_2pass.py"] {
+        let _ = std::fs::remove_file(dir.join(name));
     }
 
     Ok(())

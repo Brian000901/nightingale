@@ -10,7 +10,7 @@ import torch
 from audio import run_ffmpeg
 from gpu import gpu_model
 from model_download import report_separator_download
-from whisper_compat import progress
+from analyzer_compat import progress
 
 KARAOKE_MODEL = "mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt"
 

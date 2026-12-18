@@ -228,7 +228,7 @@ impl LibrarySource {
     }
 }
 
-pub(crate) const ANALYZER_SETUP_REFRESH_VERSION: u32 = 1;
+pub(crate) const ANALYZER_SETUP_REFRESH_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, TS, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -301,7 +301,12 @@ pub struct AppConfig {
     pub lyrics_horizontal_position: Option<String>,
     pub lyrics_scale: Option<f64>,
     pub pitch_graph_scale: Option<f64>,
+    // Legacy global preference is ignored; these independent switches default to Japanese only.
     pub lyrics_romanization_mode: Option<String>,
+    pub lyrics_romanize_ja: Option<bool>,
+    pub lyrics_romanize_zh: Option<bool>,
+    pub lyrics_romanize_yue: Option<bool>,
+    pub lyrics_romanize_ko: Option<bool>,
     pub lyrics_chinese_script: Option<ChineseLyricsScript>,
     pub separator: Option<String>,
     pub asr_engine: Option<String>,
@@ -386,6 +391,10 @@ impl Default for AppConfig {
             lyrics_scale: None,
             pitch_graph_scale: None,
             lyrics_romanization_mode: None,
+            lyrics_romanize_ja: None,
+            lyrics_romanize_zh: None,
+            lyrics_romanize_yue: None,
+            lyrics_romanize_ko: None,
             lyrics_chinese_script: None,
             separator: None,
             asr_engine: Some("qwen".to_string()),
@@ -430,11 +439,13 @@ impl AppConfig {
         let changed = self.asr_engine.as_deref() != Some("qwen")
             || self.whisper_model.is_some()
             || self.beam_size.is_some()
-            || self.batch_size.is_some();
+            || self.batch_size.is_some()
+            || self.align_backend.as_deref() != Some("wav2vec2");
         self.asr_engine = Some("qwen".to_string());
         self.whisper_model = None;
         self.beam_size = None;
         self.batch_size = None;
+        self.align_backend = Some("wav2vec2".to_string());
         changed
     }
 
@@ -652,7 +663,7 @@ impl AppConfig {
     }
 
     pub fn align_backend(&self) -> &str {
-        self.align_backend.as_deref().unwrap_or("whisperx")
+        "wav2vec2"
     }
 
     pub fn vocal_detection_threshold_pct(&self) -> f64 {

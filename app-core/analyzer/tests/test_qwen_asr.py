@@ -66,7 +66,7 @@ class QwenChunkTests(unittest.TestCase):
         fake_gpu = types.SimpleNamespace(hard_free_gpu=Mock())
         fake_compat = types.SimpleNamespace(is_oom=lambda e: "out of memory" in str(e))
         result = ([{"text": "test", "start": 0, "end": 1}], "en")
-        with patch.dict(sys.modules, {"gpu": fake_gpu, "whisper_compat": fake_compat}):
+        with patch.dict(sys.modules, {"gpu": fake_gpu, "analyzer_compat": fake_compat}):
             with patch.object(qwen_asr, "_run", side_effect=[RuntimeError("out of memory"), result]) as run:
                 self.assertEqual(qwen_asr._with_cpu_retry(np.zeros(SR), [(0, SR)], "cuda", None), result)
                 self.assertEqual([c.args[2] for c in run.call_args_list], ["cuda", "cpu"])
@@ -120,11 +120,11 @@ class IntegrationTests(unittest.TestCase):
         stub_gpu = types.SimpleNamespace(hard_free_gpu=Mock())
         stub_compat = types.SimpleNamespace(progress=Mock(), align_with_fallback=Mock(), get_align_backend=Mock())
         fake_audio = np.zeros(SR*12, dtype=np.float32)
-        stub_whisperx = types.SimpleNamespace(load_audio=Mock(return_value=fake_audio))
-        with patch.dict(sys.modules, {"gpu": stub_gpu, "whisper_compat": stub_compat, "whisperx": stub_whisperx}):
+        with patch.dict(sys.modules, {"gpu": stub_gpu, "analyzer_compat": stub_compat}):
             import transcribe
             try:
-                with patch.object(transcribe, "detect_vocal_region", return_value=(2.5, 10)), \
+                with patch.object(transcribe, "load_audio", return_value=fake_audio), \
+                     patch.object(transcribe, "detect_vocal_region", return_value=(2.5, 10)), \
                      patch.object(transcribe, "highpass_filter", side_effect=lambda x: x), \
                      patch.object(transcribe, "normalize_rms", side_effect=lambda x: x), \
                      patch.object(qwen_asr, "transcribe", return_value=([{"text": "test", "start": 1, "end": 3}], "en")), \
@@ -141,7 +141,7 @@ class IntegrationTests(unittest.TestCase):
     def test_existing_lyrics_are_not_transcribed(self):
         stubs = {
             "gpu": types.SimpleNamespace(hard_free_gpu=Mock(), log_vram=Mock()),
-            "whisper_compat": types.SimpleNamespace(progress=Mock()),
+            "analyzer_compat": types.SimpleNamespace(progress=Mock()),
             "key_detect": types.SimpleNamespace(detect_key=Mock()),
             "stems": types.SimpleNamespace(separate_stems=Mock(), separate_stems_uvr=Mock()),
             "transcribe": types.SimpleNamespace(transcribe_vocals=Mock()),

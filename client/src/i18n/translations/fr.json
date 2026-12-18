@@ -369,8 +369,6 @@
   "playback.hud.micOn": "Micro activé",
   "playback.hud.microphoneReady": "Micro prêt",
   "playback.hud.microphoneUnavailable": "Microphone indisponible",
-  "playback.hud.aiTimingDisclaimer": "Le synchronisation est généré par l'IA et peut ne pas être parfaitement précis",
-  "playback.hud.aiLyricsTimingDisclaimer": "Les paroles et le synchronisation sont générés par l'IA et peuvent ne pas être parfaitement précis.",
   "playback.hud.monitorOff": "Retour micro désactivé",
   "playback.hud.monitorOn": "Retour micro activé",
   "playback.lyrics.loadError": "Échec du chargement des paroles : {{error}}",

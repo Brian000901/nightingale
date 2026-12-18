@@ -21,7 +21,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from whisper_compat import progress, detect_device, set_align_backend
+from analyzer_compat import progress, detect_device
 from audio import set_vocal_threshold_pct
 from pipeline import run_pipeline
 
@@ -41,12 +41,6 @@ def main():
     parser.add_argument("--hash", dest="file_hash", help="Pre-computed file hash")
     parser.add_argument("--separator", default="karaoke", choices=["karaoke", "demucs"],
                         help="Stem separation method: karaoke (UVR, cleaner) or demucs (faster)")
-    parser.add_argument("--align-backend", dest="align_backend", default="whisperx",
-                        choices=["whisperx", "ctc", "qwen", "wav2vec2_bert_2pass"],
-                        help="Forced-alignment backend: whisperx (default, Python Viterbi), "
-                             "ctc (torchaudio forced_align C++/CUDA kernel), qwen "
-                             "(Qwen3-ForcedAligner), or wav2vec2_bert_2pass (English-only "
-                             "Wav2Vec2-BERT CTC refinement pass)")
     parser.add_argument("--vocal-threshold", dest="vocal_threshold", type=float, default=None,
                         help="RMS threshold (fraction of peak, 0-1) for start/end vocal "
                              "detection. Lower keeps more edge audio; default 0.15")
@@ -65,7 +59,6 @@ def main():
     progress(0, "Starting analysis...")
 
     device = detect_device()
-    set_align_backend(args.align_backend)
     set_vocal_threshold_pct(args.vocal_threshold)
 
     run_pipeline(

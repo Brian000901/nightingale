@@ -1231,6 +1231,10 @@ fn save_config_cmd(events: EventEmitter, payload: Value) -> CmdResult {
     // saves from another playback surface must not revert that change.
     config.background_fit = current.background_fit;
     config.lyrics_chinese_script = current.lyrics_chinese_script;
+    config.lyrics_romanize_ja = current.lyrics_romanize_ja;
+    config.lyrics_romanize_zh = current.lyrics_romanize_zh;
+    config.lyrics_romanize_yue = current.lyrics_romanize_yue;
+    config.lyrics_romanize_ko = current.lyrics_romanize_ko;
     let was_auto_analyze = current.auto_analyze();
     // Tool executables are configured only through the dedicated host-only command.
     config.tool_paths = current.tool_paths.clone();

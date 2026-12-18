@@ -6,7 +6,7 @@ import tempfile
 
 from audio import run_ffmpeg
 from gpu import hard_free_gpu, log_vram
-from whisper_compat import progress
+from analyzer_compat import progress
 from key_detect import detect_key
 from stems import separate_stems, separate_stems_uvr
 from transcribe import transcribe_vocals

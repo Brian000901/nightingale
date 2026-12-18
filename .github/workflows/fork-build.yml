@@ -162,7 +162,14 @@ jobs:
       - name: Build frontend
         run: pnpm --dir client build
       - name: Test lyric display conversion
-        run: node --experimental-strip-types --test client/tests/chinese-lyrics.test.mjs
+        run: node --experimental-strip-types --test client/tests/chinese-lyrics.test.mjs client/tests/romanization.test.mjs
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Test analyzer without downloading models
+        run: |
+          python -m pip install numpy
+          python -m unittest discover -s app-core/analyzer/tests
       - name: Test permission and session logic
         run: |
           cargo test --locked -p server -p app-api --lib
@@ -170,7 +177,6 @@ jobs:
           cargo test --locked -p app-core --lib distinguishes_browser_encryption_from_database_locks
           cargo test --locked -p app-core --lib lrclib_search_tests
           cargo test --locked -p app-core --lib model_download_protocol
-          python3 -m unittest discover -s app-core/analyzer/tests -p test_model_download.py
       - name: Build Web Server
         run: cargo build --release --locked -p server
       - name: Package server

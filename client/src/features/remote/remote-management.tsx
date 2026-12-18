@@ -9,9 +9,10 @@ import { createProfile, deleteProfile, loadProfiles, switchProfile } from '@/bri
 import { invoke } from '@/bridge/runtime';
 import { loadAnalysisQueue, loadSongs } from '@/bridge/songs';
 import { AlbumArt } from '@/features/library/components/song/album-art';
+import { RomanizationSettings } from '@/features/playback/components/romanization-settings';
 import { ChineseLyricsScriptSelect } from '@/features/playback/components/chinese-lyrics-script-select';
 import { useAddPlaybackQueueEntry } from '@/features/playback-queue/use-playback-queue';
-import { ALIGN_BACKENDS, ASR_MODEL, SEPARATORS, LYRICS_HORIZONTAL_POSITIONS, LYRICS_VERTICAL_POSITIONS, LYRICS_ROMANIZATION_MODES } from '@/features/settings/components/constants';
+import { ALIGN_MODEL, ASR_MODEL, SEPARATORS, LYRICS_HORIZONTAL_POSITIONS, LYRICS_VERTICAL_POSITIONS } from '@/features/settings/components/constants';
 import { t, type TranslationKey } from '@/i18n';
 import { Button } from '@/shared/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/shared/components/ui/dialog';
@@ -59,7 +60,7 @@ function SettingsPanel() {
       <NumberField label={t('settings.micLatencyField.micLatencyCompensation')} value={Number(data.mic_latency_compensation_sec)} min={0} max={0.5} step={0.005} scale={1000} suffix="ms" disabled={mutation.isLoading} onSave={(value) => set('mic_latency_compensation_sec', value)} />
       {field('lyrics_vertical_position', 'settings.lyricsVerticalPosition', options(LYRICS_VERTICAL_POSITIONS))}
       {field('lyrics_horizontal_position', 'settings.lyricsHorizontalPosition', options(LYRICS_HORIZONTAL_POSITIONS))}
-      {field('lyrics_romanization_mode', 'settings.romanizeLyrics', options(LYRICS_ROMANIZATION_MODES))}
+      <div className="grid min-w-0 gap-1 text-sm"><span>{t('settings.romanizeLyrics')}</span><RomanizationSettings /></div>
       <ChineseLyricsScriptSelect />
       {toggle('auto_continue_queue', 'playback.dialogs.result.autoContinue')}
     </div>
@@ -70,7 +71,7 @@ function SettingsPanel() {
         <span>{t('settings.transcriptionModel')}</span>
         <div className="rounded-md border border-input px-3 py-2">{ASR_MODEL}</div>
       </div>
-      {field('align_backend', 'settings.alignmentModel', options(ALIGN_BACKENDS))}
+      <div className="grid min-w-0 gap-1 text-sm"><span>{t('settings.alignmentModel')}</span><div className="rounded-md border border-input px-3 py-2">{ALIGN_MODEL}</div></div>
       <NumberField label={t('settings.vocalDetectionSensitivity')} value={Number(data.vocal_detection_threshold_pct)} min={0} max={0.6} step={0.01} scale={100} suffix="%" disabled={mutation.isLoading} onSave={(value) => set('vocal_detection_threshold_pct', value)} />
       {toggle('auto_analyze', 'settings.autoAnalyze')}
     </div>

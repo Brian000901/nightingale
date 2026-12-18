@@ -38,28 +38,7 @@ export const SEPARATORS: SettingsOption[] = [
 
 export const ASR_MODEL = 'Qwen3-ASR-1.7B';
 
-export const ALIGN_BACKENDS: SettingsOption[] = [
-  {
-    value: 'whisperx',
-    label: 'settings.constants.whisperx',
-    description: 'settings.constants.theReliableDefaultTimingWordsDescription',
-  },
-  {
-    value: 'ctc',
-    label: 'settings.constants.ctcForcedAlignmentExperimental',
-    description: 'settings.constants.calculatesWordStartEndPointsDescription',
-  },
-  {
-    value: 'qwen',
-    label: 'settings.constants.qwenForcedAlignmentExperimental',
-    description: 'settings.constants.aFastAiModelCoveringDescription',
-  },
-  {
-    value: 'wav2vec2_bert_2pass',
-    label: 'settings.constants.wav2vec2BertTwoPassAlignmentExperimental',
-    description: 'settings.constants.splitsTheSongAtNaturalDescription',
-  },
-];
+export const ALIGN_MODEL = 'wav2vec2 CTC';
 
 export const PLAYBACK_MODES: SettingsOption[] = [
   {
@@ -86,14 +65,9 @@ export const LYRICS_HORIZONTAL_POSITIONS: SettingsOption[] = [
   { value: 'right', label: 'settings.constants.right' },
 ];
 
-export const LYRICS_ROMANIZATION_MODES: SettingsOption[] = [
-  { value: 'enabled', label: 'settings.constants.enabled' },
-  { value: 'disabled', label: 'settings.constants.disabled' },
-];
-
 export const DEFAULTS = {
   separator: 'karaoke',
-  align_backend: 'whisperx',
+  align_backend: 'wav2vec2',
   vocal_detection_threshold_pct: 0.15,
   mic_monitor_gain: 0.65,
   mic_latency_compensation_sec: DEFAULT_MIC_LATENCY_COMPENSATION_SEC,
@@ -107,7 +81,6 @@ export const DEFAULTS = {
   lyrics_horizontal_position: 'center',
   lyrics_scale: DEFAULT_PLAYBACK_SCALE,
   pitch_graph_scale: DEFAULT_PLAYBACK_SCALE,
-  lyrics_romanization_mode: 'enabled',
 } satisfies Pick<
   AppConfig,
   | 'separator'
@@ -125,7 +98,6 @@ export const DEFAULTS = {
   | 'lyrics_horizontal_position'
   | 'lyrics_scale'
   | 'pitch_graph_scale'
-  | 'lyrics_romanization_mode'
 >;
 
 export const MIC_MONITOR_GAIN_STEP = 0.01;
@@ -167,9 +139,8 @@ export const NAV = {
 export function getAnalysisNav() {
   return {
     separator: 1,
-    alignBackend: 2,
-    autoAnalyze: 3,
-    vocalThreshold: 4,
+    autoAnalyze: 2,
+    vocalThreshold: 3,
   };
 }
 
@@ -180,11 +151,11 @@ export function getSettingsStops(tab: SettingsTab, hasMultiChannelInput: boolean
     return [tabs, 2, 2, hasMultiChannelInput ? 2 : 1, 1, 2, 2, 1, 2];
   }
   if (tab === 'playback') {
-    return [tabs, 3, 1, 1, 1, 1, 1, 1, 2, 1, 2];
+    return [tabs, 3, 1, 1, 1, 1, 1, 1, 4, 1, 2];
   }
   if (tab === 'tools' || tab === 'log') {
     return [tabs, 2];
   }
 
-  return [tabs, 1, 1, 2, 1, 2];
+  return [tabs, 1, 2, 1, 2];
 }

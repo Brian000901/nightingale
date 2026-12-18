@@ -3,10 +3,10 @@
 import re
 
 import cjk
-from audio import ALIGNMENT_SAMPLE_RATE, detect_vocal_region, highpass_filter, normalize_rms, confidently_instrumental
+from audio import load_audio, ALIGNMENT_SAMPLE_RATE, detect_vocal_region, highpass_filter, normalize_rms, confidently_instrumental
 from gpu import hard_free_gpu
 from hallucination import is_hallucination, remove_hallucinated_words
-from whisper_compat import progress, align_with_fallback, get_align_backend
+from analyzer_compat import progress, align_with_fallback
 
 
 def transcribe_vocals(
@@ -18,18 +18,17 @@ def transcribe_vocals(
     detect_instrumental=True,
 ) -> dict:
     """Recognize actual vocal chunks, then align their words against the full stem."""
-    import whisperx
     import qwen_asr
 
     progress(55, f"Loading audio ({vocals_path})...")
-    full_audio = whisperx.load_audio(vocals_path)
+    full_audio = load_audio(vocals_path)
     duration_secs = len(full_audio) / ALIGNMENT_SAMPLE_RATE
     if not len(full_audio):
         return {"language": language_override or "unknown", "segments": [], "source": "generated"}
     # Do this before gain normalization, which amplifies separation leakage.
     if detect_instrumental:
         try:
-            original_audio = whisperx.load_audio(original_audio_path)
+            original_audio = load_audio(original_audio_path)
             if confidently_instrumental(full_audio, original_audio):
                 progress(90, "Nearly silent vocal stem; skipping transcription")
                 return {"language": "unknown", "segments": [], "source": "generated", "no_stems": True}
@@ -106,16 +105,6 @@ def _align_and_build(raw_segments: list[dict], audio, language: str, device: str
     align_device = "cpu" if device == "mps" else device
     is_cjk = cjk.is_cjk(language)
 
-    import qwen_align
-    if get_align_backend() == "qwen" and qwen_align.is_supported(language):
-        qwen_result = _align_and_build_qwen(raw_segments, audio, language, pre_align_cleanup)
-        if qwen_result is not None:
-            return qwen_result
-        print(
-            "[nightingale:LOG] Qwen alignment unavailable; falling back to wav2vec2 path",
-            flush=True,
-        )
-
     if is_cjk:
         cleaned: list[dict] = []
         for seg in raw_segments:
@@ -158,59 +147,6 @@ def _align_and_build(raw_segments: list[dict], audio, language: str, device: str
 
     segments = _build_segments(all_words, is_cjk=is_cjk)
 
-    progress(90, f"Transcription complete: {len(segments)} segments, lang={language}")
-    if segments:
-        print(f"[nightingale:LOG] First segment: '{segments[0]['text'][:100]}'", flush=True)
-        if segments[0].get("words"):
-            print(f"[nightingale:LOG] First word: '{segments[0]['words'][0]}'", flush=True)
-        print(f"[nightingale:LOG] Last segment: '{segments[-1]['text'][:100]}'", flush=True)
-
-    return {"language": language, "segments": segments}
-
-
-def _align_and_build_qwen(raw_segments: list[dict], audio, language: str, pre_align_cleanup=None) -> dict | None:
-    """Align with Qwen3-ForcedAligner and build segments.
-
-    Qwen tokenizes the display text itself (dropping punctuation) and returns a
-    timed unit per token, so this skips the wav2vec2 word-recovery /
-    interpolation / CJK-retokenize steps: it attaches romanized readings for
-    CJK/Korean within each original segment, flattens the timed tokens, and
-    groups them into display segments.
-    Returns ``None`` on any qwen failure so the caller falls back to wav2vec2.
-    """
-    import qwen_align
-
-    progress(80, f"Aligning word timestamps with Qwen (lang={language})...")
-    try:
-        result = qwen_align.qwen_align_with_cpu_fallback(
-            raw_segments, audio, language, pre_align_cleanup,
-        )
-    except qwen_align.QwenUnsupportedError as e:
-        print(f"[nightingale:LOG] Qwen aligner unsupported: {e}", flush=True)
-        return None
-    except Exception as e:
-        print(f"[nightingale:LOG] Qwen aligner failed: {e}", flush=True)
-        return None
-
-    all_words: list[dict] = []
-    for seg in result.get("segments", []):
-        seg_words: list[dict] = []
-        for w in seg.get("words", []):
-            word_text = w.get("word", "").strip()
-            if not word_text or w.get("start") is None or w.get("end") is None:
-                continue
-            seg_words.append({"word": word_text, "start": w["start"], "end": w["end"]})
-        # Readings come from the original segment's own text, before the
-        # timing-based regrouping below can merge or split source lines.
-        if seg_words and cjk.is_supported_lang(language):
-            cjk.attach_reading(seg_words, language, line=seg.get("text") or None)
-        all_words.extend(seg_words)
-
-    if not all_words:
-        return None
-
-    all_words = remove_hallucinated_words(all_words)
-    segments = _build_segments(all_words, is_cjk=cjk.is_cjk(language))
     progress(90, f"Transcription complete: {len(segments)} segments, lang={language}")
     if segments:
         print(f"[nightingale:LOG] First segment: '{segments[0]['text'][:100]}'", flush=True)

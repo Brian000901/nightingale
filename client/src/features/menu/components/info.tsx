@@ -40,11 +40,11 @@ const attributions = [
   },
   {
     name: 'menu.info.attributions.speechRecognition',
-    value: 'WhisperX / OpenAI Whisper, NVIDIA Parakeet',
+    value: 'Qwen3-ASR',
   },
   {
     name: 'menu.info.attributions.forcedAlignment',
-    value: 'WhisperX, torchaudio, Qwen3-ForcedAligner',
+    value: 'wav2vec2 CTC, TorchAudio',
   },
   {
     name: 'menu.info.attributions.cjkRomanization',

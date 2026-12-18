@@ -985,7 +985,7 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
         .or_else(|| lyrics_path.as_ref().and_then(|_| song.language.clone()))
         .filter(|lang| {
             // "unknown"/empty is not a real language: passing it as a forced
-            // alignment language crashes whisperx, so let the worker detect it.
+            // alignment language has no acoustic model, so let the worker detect it.
             let normalized = lang.trim().to_ascii_lowercase();
             !normalized.is_empty() && normalized != "unknown" && normalized != "und"
         });

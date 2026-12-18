@@ -689,7 +689,7 @@ fn build_lrc_transcript(
 ) -> serde_json::Value {
     serde_json::json!({
         // Leave language null when unknown so it isn't later mistaken for a
-        // forced alignment language override (whisperx has no "unknown" model).
+        // forced alignment language override (wav2vec2 has no "unknown" model).
         "language": language,
         "source": "lrc",
         "key": key,

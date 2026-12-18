@@ -52,5 +52,5 @@ export function usePlaybackTranscript(fileHash: string, instrumental = false) {
   }, [fileHash, instrumental]);
 
   const segments = useMemo(() => splitLongSegments(convertChineseLyrics(rawSegments, language, script)), [rawSegments, language, script]);
-  return { segments, transcriptSource, isReady, error };
+  return { segments, transcriptSource, language, isReady, error };
 }

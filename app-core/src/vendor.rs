@@ -685,13 +685,22 @@ pub fn step_install_packages() -> Result<(), String> {
     let py_str = py.to_string_lossy().to_string();
     let index = gpu.torch_index;
 
-    let (audio_sep_pkg, whisperx_pkg) = if gpu.legacy_torch {
-        ("audio-separator>=0.24,<0.25", "whisperx>=3.3.0,<3.3.4")
+    let audio_sep_pkg = if gpu.legacy_torch {
+        "audio-separator>=0.24,<0.25"
     } else if gpu.device == "cuda" {
-        ("audio-separator[gpu]>=0.25", "whisperx>=3.8.7rc1")
+        "audio-separator[gpu]>=0.25"
     } else {
-        ("audio-separator>=0.25", "whisperx>=3.8.7rc1")
+        "audio-separator>=0.25"
     };
+
+    let removed = silent_command(&uv)
+        .args(["pip", "uninstall", "whisperx", "--python"])
+        .arg(&py)
+        .output()
+        .map_err(|e| format!("Failed to remove legacy WhisperX: {e}"))?;
+    if !removed.status.success() {
+        info!("[vendor] Legacy WhisperX cleanup skipped: {}", String::from_utf8_lossy(&removed.stderr));
+    }
 
     let cython_out = silent_command(&uv)
         .args(["pip", "install", "cython", "setuptools", "--python"])
@@ -707,7 +716,11 @@ pub fn step_install_packages() -> Result<(), String> {
         "pip",
         "install",
         "demucs>=4.0.0",
-        whisperx_pkg,
+        "numpy",
+        "scipy",
+        "torch",
+        "torchaudio",
+        "opencc-python-reimplemented>=0.1.7",
         "soundfile",
         "huggingface_hub>=0.27.0",
         "transformers>=5.13.0",
@@ -719,9 +732,6 @@ pub fn step_install_packages() -> Result<(), String> {
         "pypinyin>=0.50",
         "ToJyutping>=3.0",
         "hangul-romanize>=0.1.0",
-        // Tokenizers the Qwen3 forced aligner uses internally for ja/ko.
-        "nagisa>=0.2.11",
-        "soynlp>=0.0.493",
     ];
 
     if gpu.legacy_torch {
@@ -771,8 +781,8 @@ pub fn step_install_packages() -> Result<(), String> {
             return Err(format!("CUDA PyTorch install failed: {stderr}"));
         }
 
-        // `faster-whisper` pulls the CPU `onnxruntime` wheel and
-        // `audio-separator[gpu]` pulls `onnxruntime-gpu`; both install under
+        // CPU dependencies may install the CPU onnxruntime wheel while
+        // audio-separator[gpu] pulls onnxruntime-gpu; both install under
         // the same import path, so whichever lands last wins the shared files.
         // The CPU wheel's build info has no `cuda_version`, which makes
         // onnxruntime skip loading the bundled CUDA/cuDNN wheels and silently

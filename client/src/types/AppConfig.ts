@@ -52,6 +52,10 @@ export type AppConfig = {
   lyrics_scale: number | null;
   pitch_graph_scale: number | null;
   lyrics_romanization_mode: string | null;
+  lyrics_romanize_ja: boolean | null;
+  lyrics_romanize_zh: boolean | null;
+  lyrics_romanize_yue: boolean | null;
+  lyrics_romanize_ko: boolean | null;
   lyrics_chinese_script: ChineseLyricsScript | null;
   separator: string | null;
   asr_engine: string | null;

@@ -124,7 +124,7 @@ function ActiveBackground() {
 
   return (
     <BackgroundLifecycleContext.Provider value={lifecycle}>
-      <div className="fixed inset-0 bg-black">
+      <div className="absolute inset-0 overflow-hidden bg-black">
         {fallback ? (
           <FallbackBackground isPlaying={isPlaying} />
         ) : (

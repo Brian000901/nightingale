@@ -443,55 +443,6 @@ function HudSettings({
 
 type PlaybackHudPosition = 'top' | 'bottom';
 
-function Disclaimer({
-  source,
-  position,
-  noStems,
-  micActive,
-}: {
-  source: string;
-  position: PlaybackHudPosition;
-  noStems: boolean;
-  micActive: boolean;
-}) {
-  // No stems means we score against the original mix, so pitch scoring suffers.
-  if (noStems && micActive) {
-    return (
-      <DisclaimerNote position={position}>
-        {t('playback.playbackHud.originalMixIsUsedSoDescription')}
-      </DisclaimerNote>
-    );
-  }
-
-  // USDX and provided LRC timings are authored, not AI-generated.
-  if (source === 'usdx' || source === 'lrc') {
-    return null;
-  }
-
-  const text =
-    source === 'lyrics'
-      ? t('playback.hud.aiTimingDisclaimer')
-      : t('playback.hud.aiLyricsTimingDisclaimer');
-
-  return <DisclaimerNote position={position}>{text}</DisclaimerNote>;
-}
-
-function DisclaimerNote({
-  position,
-  children,
-}: {
-  position: PlaybackHudPosition;
-  children: ReactNode;
-}) {
-  return (
-    <p
-      className={`${NOTE_BASE_CLASS} ${notePositionClass(position)} left-1/2 -translate-x-1/2 whitespace-nowrap text-center`}
-    >
-      {children}
-    </p>
-  );
-}
-
 function notePositionClass(hudPosition: PlaybackHudPosition): string {
   return hudPosition === 'bottom' ? 'top-2' : 'bottom-2';
 }
@@ -572,10 +523,10 @@ function PlaybackHudImpl({
   windowControls = false,
 }: PlaybackHudProps) {
   useTranslation();
-  const { duration, guideAvailable, paused } = usePlaybackTransportState();
+  const { duration, paused } = usePlaybackTransportState();
   const { subscribe, getCurrentTime, handlePause, handleContinue } = usePlaybackTransportActions();
   const { theme, themes, videoFlavor } = usePlaybackThemeState();
-  const { firstSegmentStart, lastSegmentEnd, introSkipLeadSec, segments, transcriptSource } =
+  const { firstSegmentStart, lastSegmentEnd, introSkipLeadSec, segments } =
     usePlaybackTranscriptState();
   const { handleSkipIntro, handleSkipOutro } = usePlaybackTranscriptActions();
   const {
@@ -718,12 +669,6 @@ function PlaybackHudImpl({
         </p>
       )}
 
-      <Disclaimer
-        source={transcriptSource}
-        position={position}
-        noStems={!guideAvailable}
-        micActive={micUserEnabled}
-      />
     </>
   );
 }

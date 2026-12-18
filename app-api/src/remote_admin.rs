@@ -23,7 +23,10 @@ pub(super) fn settings(config: &AppConfig) -> Value {
         "background_fit": config.background_fit.unwrap_or_default(),
         "lyrics_vertical_position": config.lyrics_vertical_position.as_deref().unwrap_or("bottom"),
         "lyrics_horizontal_position": config.lyrics_horizontal_position.as_deref().unwrap_or("center"),
-        "lyrics_romanization_mode": config.lyrics_romanization_mode.as_deref().unwrap_or("enabled"),
+        "lyrics_romanize_ja": config.lyrics_romanize_ja.unwrap_or(true),
+        "lyrics_romanize_zh": config.lyrics_romanize_zh.unwrap_or(false),
+        "lyrics_romanize_yue": config.lyrics_romanize_yue.unwrap_or(false),
+        "lyrics_romanize_ko": config.lyrics_romanize_ko.unwrap_or(false),
         "lyrics_chinese_script": config.lyrics_chinese_script.unwrap_or_default(),
     })
 }
@@ -36,11 +39,11 @@ fn valid(key: &str, value: &Value) -> bool {
         "vocal_detection_threshold_pct" => number(value, 0.0, 0.6),
         "auto_analyze" | "auto_continue_queue" => value.is_boolean(),
         "separator" => choice(value, &["karaoke", "demucs"]),
-        "align_backend" => choice(value, &["whisperx", "ctc", "qwen", "wav2vec2_bert_2pass"]),
+        "align_backend" => choice(value, &["wav2vec2"]),
         "background_fit" => choice(value, &["contain", "cover", "fill"]),
         "lyrics_vertical_position" => choice(value, &["bottom", "center", "top"]),
         "lyrics_horizontal_position" => choice(value, &["left", "center", "right"]),
-        "lyrics_romanization_mode" => choice(value, &["enabled", "disabled"]),
+        "lyrics_romanize_ja" | "lyrics_romanize_zh" | "lyrics_romanize_yue" | "lyrics_romanize_ko" => value.is_boolean(),
         "lyrics_chinese_script" => choice(value, &["original", "traditional", "simplified"]),
         _ => false,
     }
@@ -90,6 +93,16 @@ mod tests {
             assert!(!valid(key, &json!(8)));
         }
         assert!(valid("auto_analyze", &json!(true)));
+        let defaults = settings(&AppConfig::default());
+        assert_eq!(defaults["align_backend"], json!("wav2vec2"));
+        assert_eq!(defaults["lyrics_romanize_ja"], json!(true));
+        for key in ["lyrics_romanize_zh", "lyrics_romanize_yue", "lyrics_romanize_ko"] {
+            assert_eq!(defaults[key], json!(false));
+            assert!(valid(key, &json!(true)));
+            assert!(!valid(key, &json!("enabled")));
+        }
+        assert!(!valid("align_backend", &json!("whisperx")));
+        assert!(valid("align_backend", &json!("wav2vec2")));
         for script in ["original", "traditional", "simplified"] {
             assert!(valid("lyrics_chinese_script", &json!(script)));
             let mut config = serde_json::to_value(AppConfig::default()).unwrap();

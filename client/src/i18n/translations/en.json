@@ -369,8 +369,6 @@
   "playback.hud.micOn": "Mic on",
   "playback.hud.microphoneReady": "Microphone ready",
   "playback.hud.microphoneUnavailable": "Microphone unavailable",
-  "playback.hud.aiTimingDisclaimer": "Timing is AI-generated and may not be perfectly accurate",
-  "playback.hud.aiLyricsTimingDisclaimer": "Lyrics and timing are AI-generated and may not be perfectly accurate",
   "playback.hud.monitorOff": "Monitor off",
   "playback.hud.monitorOn": "Monitor on",
   "playback.lyrics.loadError": "Failed to load lyrics: {{error}}",

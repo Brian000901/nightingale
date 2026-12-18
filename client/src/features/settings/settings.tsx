@@ -4,15 +4,17 @@ import { useNavigate } from 'react-router';
 import { setFullScreen, isFullScreen as tauriIsFullScreen } from '@/bridge/fullScreen';
 import { openUrl } from '@/bridge/opener';
 import { ChineseLyricsScriptSelect } from '@/features/playback/components/chinese-lyrics-script-select';
+import { RomanizationSettings } from '@/features/playback/components/romanization-settings';
+import { ROMANIZATION_DEFAULTS } from '@/features/playback/utils/romanization';
+import { useSharedAdminSettings } from '@/shared/config/use-shared-admin-settings';
 import { useChineseLyricsScript } from '@/features/playback/hooks/use-chinese-lyrics-script';
 import { clampPlaybackScale, DEFAULT_PLAYBACK_SCALE } from '@/features/playback/lib/display-scale';
 import { BackgroundSettings } from '@/features/settings/components/background-settings';
 import {
-  ALIGN_BACKENDS,
+  ALIGN_MODEL,
   ASR_MODEL,
   DEFAULTS,
   LYRICS_HORIZONTAL_POSITIONS,
-  LYRICS_ROMANIZATION_MODES,
   LYRICS_VERTICAL_POSITIONS,
   NAV,
   PLAYBACK_MODES,
@@ -81,7 +83,6 @@ const playbackSettings = (config: AppConfig | undefined) => {
       lyricsHorizontal: DEFAULTS.lyrics_horizontal_position,
       lyricsScale: DEFAULT_PLAYBACK_SCALE,
       pitchGraphScale: DEFAULT_PLAYBACK_SCALE,
-      lyricsRomanizationMode: DEFAULTS.lyrics_romanization_mode,
     };
   }
 
@@ -92,7 +93,6 @@ const playbackSettings = (config: AppConfig | undefined) => {
     lyricsHorizontal: config.lyrics_horizontal_position ?? DEFAULTS.lyrics_horizontal_position,
     lyricsScale: clampPlaybackScale(config.lyrics_scale),
     pitchGraphScale: clampPlaybackScale(config.pitch_graph_scale),
-    lyricsRomanizationMode: config.lyrics_romanization_mode ?? DEFAULTS.lyrics_romanization_mode,
   };
 };
 
@@ -102,7 +102,6 @@ const analysisSettings = (config: AppConfig | undefined) => {
   if (!config) {
     return {
       separator: DEFAULTS.separator,
-      alignBackend: DEFAULTS.align_backend,
       autoAnalyze: DEFAULTS.auto_analyze,
       vocalThreshold: DEFAULTS.vocal_detection_threshold_pct,
     };
@@ -110,7 +109,6 @@ const analysisSettings = (config: AppConfig | undefined) => {
 
   return {
     separator: config.separator ?? DEFAULTS.separator,
-    alignBackend: config.align_backend ?? DEFAULTS.align_backend,
     autoAnalyze: config.auto_analyze === true,
     vocalThreshold: config.vocal_detection_threshold_pct ?? DEFAULTS.vocal_detection_threshold_pct,
   };
@@ -124,6 +122,7 @@ export const SettingsPage = () => {
   const { data: config } = useConfig();
   const { mutate } = useConfigMutation();
   const { setScript } = useChineseLyricsScript();
+  const { patch: patchSharedSettings } = useSharedAdminSettings();
   const { preference, setLanguage } = useTranslation();
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -149,11 +148,6 @@ export const SettingsPage = () => {
   const lyricsScale = pendingValue(lyricsScaleInput, playback.lyricsScale);
   const [pitchGraphScaleInput, setPitchGraphScale] = useState<number | null>(null);
   const pitchGraphScale = pendingValue(pitchGraphScaleInput, playback.pitchGraphScale);
-  const [lyricsRomanizationModeInput, setLyricsRomanizationMode] = useState<string | null>(null);
-  const lyricsRomanizationMode = pendingValue(
-    lyricsRomanizationModeInput,
-    playback.lyricsRomanizationMode,
-  );
   const [vocalThresholdPctInput, setVocalThresholdPct] = useState<number | null>(null);
   const vocalThresholdPct = vocalThresholdPctInput ?? analysis.vocalThreshold;
 
@@ -226,7 +220,7 @@ export const SettingsPage = () => {
     setLyricsHorizontal(DEFAULTS.lyrics_horizontal_position);
     setLyricsScale(DEFAULTS.lyrics_scale);
     setPitchGraphScale(DEFAULTS.pitch_graph_scale);
-    setLyricsRomanizationMode(DEFAULTS.lyrics_romanization_mode);
+    patchSharedSettings({ ...ROMANIZATION_DEFAULTS });
     setVocalThresholdPct(DEFAULTS.vocal_detection_threshold_pct);
   };
 
@@ -484,16 +478,7 @@ export const SettingsPage = () => {
                 <Field>
                   <Label>{t('settings.romanizeLyrics')}</Label>
                   <Hint>{t('settings.whetherToShowRomanizedLyricsDescription')}</Hint>
-                  <SettingsButtonGroup
-                    value={lyricsRomanizationMode}
-                    options={LYRICS_ROMANIZATION_MODES}
-                    segment={NAV.playback.lyricsRomanizationMode}
-                    getFocusClassName={getFocusClassName}
-                    onChange={(lyrics_romanization_mode) => {
-                      setLyricsRomanizationMode(lyrics_romanization_mode);
-                      mutate({ lyrics_romanization_mode });
-                    }}
-                  />
+                  <RomanizationSettings focusClassName={(slot) => getFocusClassName(NAV.playback.lyricsRomanizationMode, slot)} />
                 </Field>
                 <Field>
                   <ChineseLyricsScriptSelect className={`w-full ${getFocusClassName(NAV.playback.lyricsChineseScript) ?? ''}`} />
@@ -525,17 +510,9 @@ export const SettingsPage = () => {
               </Field>
 
               <Field>
-                <Label htmlFor="align-backend-1">{t('settings.alignmentModel')}</Label>
+                <Label>{t('settings.alignmentModel')}</Label>
                 <Hint>{t('settings.howEachWordIsTimedDescription')}</Hint>
-                <SettingsSelect
-                  id="settings.alignBackend1"
-                  label={t('settings.forcedAlignment')}
-                  placeholder={t('settings.selectAnAlignmentBackend')}
-                  value={analysis.alignBackend}
-                  options={ALIGN_BACKENDS}
-                  triggerClassName={getFocusClassName(analysisNav.alignBackend)}
-                  onValueChange={(align_backend) => mutate({ align_backend })}
-                />
+                <div className="rounded-md border border-input px-3 py-2 text-sm">{ALIGN_MODEL}</div>
               </Field>
 
               <Field>

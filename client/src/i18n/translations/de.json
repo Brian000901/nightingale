@@ -369,8 +369,6 @@
   "playback.hud.micOn": "Mikro an",
   "playback.hud.microphoneReady": "Mikrofon bereit",
   "playback.hud.microphoneUnavailable": "Mikrofon nicht verfügbar",
-  "playback.hud.aiTimingDisclaimer": "Das Timing ist KI-generiert und möglicherweise nicht perfekt genau",
-  "playback.hud.aiLyricsTimingDisclaimer": "Songtext und Timing sind KI-generiert und möglicherweise nicht perfekt genau",
   "playback.hud.monitorOff": "Monitoring aus",
   "playback.hud.monitorOn": "Monitoring an",
   "playback.lyrics.loadError": "Songtext konnte nicht geladen werden: {{error}}",
