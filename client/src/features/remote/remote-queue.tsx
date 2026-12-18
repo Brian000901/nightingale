@@ -50,8 +50,8 @@ const REMOTE_FILTERS: LibraryMenuFilters = {
   genre: null,
   playlist: null,
   query: null,
-  // Only analyzed songs can be queued, so don't offer the rest.
-  status: 'analyzed',
+  // Unanalyzed songs can still be queued explicitly as instrumental.
+  status: null,
   transcript_source: null,
   search: null,
   folder: null,
@@ -327,7 +327,7 @@ function RemoteSearch({ admin }: { admin: boolean }) {
                 <li key={song.file_hash} className="flex min-w-0 items-center gap-1">
                   <button
                     type="button"
-                    disabled={adding || isPreviousData}
+                    disabled={adding || isPreviousData || !song.is_analyzed}
                     aria-label={t('remote.queue.addLabel', { value1: song.title })}
                     onClick={() =>
                       add(

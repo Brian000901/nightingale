@@ -15,6 +15,7 @@ def transcribe_vocals(
     device: str,
     language_override: str | None = None,
     pre_align_cleanup=None,
+    detect_instrumental=True,
 ) -> dict:
     """Recognize actual vocal chunks, then align their words against the full stem."""
     import whisperx
@@ -26,14 +27,15 @@ def transcribe_vocals(
     if not len(full_audio):
         return {"language": language_override or "unknown", "segments": [], "source": "generated"}
     # Do this before gain normalization, which amplifies separation leakage.
-    try:
-        original_audio = whisperx.load_audio(original_audio_path)
-        if confidently_instrumental(full_audio, original_audio):
-            progress(90, "Nearly silent vocal stem; skipping transcription")
-            return {"language": "unknown", "segments": [], "source": "generated", "no_stems": True}
-        del original_audio
-    except (OSError, RuntimeError) as error:
-        print(f"[nightingale:LOG] Instrumental check inconclusive: {error}", flush=True)
+    if detect_instrumental:
+        try:
+            original_audio = whisperx.load_audio(original_audio_path)
+            if confidently_instrumental(full_audio, original_audio):
+                progress(90, "Nearly silent vocal stem; skipping transcription")
+                return {"language": "unknown", "segments": [], "source": "generated", "no_stems": True}
+            del original_audio
+        except (OSError, RuntimeError) as error:
+            print(f"[nightingale:LOG] Instrumental check inconclusive: {error}", flush=True)
     progress(56, "Detecting vocal region...")
     vocal_start, vocal_end = detect_vocal_region(full_audio)
     start_sample = int(vocal_start * ALIGNMENT_SAMPLE_RATE)

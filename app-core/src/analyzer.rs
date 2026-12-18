@@ -934,7 +934,8 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
     }
 
     let config = AppConfig::load();
-    let skip_automatic_lyrics = stems_only || lock_unpoisoned(&FORCE_TRANSCRIBE).remove(file_hash);
+    let force_transcribe = lock_unpoisoned(&FORCE_TRANSCRIBE).remove(file_hash);
+    let skip_automatic_lyrics = stems_only || force_transcribe;
     let automatic = if skip_automatic_lyrics {
         None
     } else {
@@ -965,6 +966,7 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
         "separator": config.separator(),
         "align_backend": config.align_backend(),
         "vocal_detection_threshold_pct": config.vocal_detection_threshold_pct(),
+        "detect_instrumental": !force_transcribe,
     });
 
     if stems_only || instrumental {

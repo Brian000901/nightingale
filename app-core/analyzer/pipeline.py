@@ -101,7 +101,7 @@ def separate_and_cache(audio_path, output_dir, file_hash, separator, device, key
 def transcribe_or_align(
     vocals_path, audio_path, device, *,
     lyrics_path=None, language_override=None,
-    pre_align_cleanup=None,
+    pre_align_cleanup=None, detect_instrumental=True,
 ):
     """Choose between lyrics alignment and full transcription."""
     if lyrics_path and os.path.isfile(lyrics_path):
@@ -116,6 +116,7 @@ def transcribe_or_align(
         vocals_path, audio_path, device,
         language_override=language_override,
         pre_align_cleanup=pre_align_cleanup,
+        detect_instrumental=detect_instrumental,
     )
 
 
@@ -126,6 +127,7 @@ def run_pipeline(
     pre_align_cleanup=None, free_gpu_fn=None,
     skip_transcription=False,
     skip_separation=False,
+    detect_instrumental=True,
 ):
     """Full analysis pipeline: stem separation -> transcription -> save.
 
@@ -181,6 +183,7 @@ def run_pipeline(
             lyrics_path=lyrics_path,
             language_override=language_override,
             pre_align_cleanup=pre_align_cleanup,
+            detect_instrumental=detect_instrumental,
         )
         log_vram("phase:after_transcribe_or_align")
 
