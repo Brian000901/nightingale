@@ -31,6 +31,19 @@ def progress(pct: int, msg: str):
     _progress_sink(pct, msg)
 
 
+ALIGN_BACKENDS = ("wav2vec2", "ctc", "whisperx", "qwen", "wav2vec2_bert_2pass")
+_align_backend = "wav2vec2"
+
+
+def set_align_backend(name):
+    global _align_backend
+    _align_backend = name if name in ALIGN_BACKENDS else "wav2vec2"
+
+
+def get_align_backend():
+    return _align_backend
+
+
 def detect_device() -> str:
     if torch.cuda.is_available():
         return "cuda"
@@ -55,8 +68,27 @@ def free_gpu():
 
 def _run_align(raw_segments, audio, language, device, model_name=None):
     from wav2vec2_align import align
+    if get_align_backend() == "whisperx":
+        # Legacy installations may still have WhisperX. Do not install it
+        # into a running Torch/Transformers environment.
+        try:
+            import whisperx
+        except Exception as e:
+            print(f"[nightingale:LOG] WhisperX unavailable ({e}); using direct wav2vec2 Viterbi", flush=True)
+        else:
+            try:
+                with gpu_model(f"whisperx:{model_name or language}:{device}") as held:
+                    align_model, metadata = whisperx.load_align_model(
+                        language_code=language, device=device, model_name=model_name)
+                    held.append(align_model)
+                    return whisperx.align(raw_segments, align_model, metadata, audio, device)
+            except Exception as e:
+                if is_oom(e):
+                    raise
+                print(f"[nightingale:LOG] WhisperX failed ({e}); using direct wav2vec2 Viterbi", flush=True)
     with gpu_model(f"wav2vec2:{model_name or language}:{device}") as held:
-        return align(raw_segments, audio, language, device, held, model_name)
+        return align(raw_segments, audio, language, device, held, model_name,
+                     algorithm="viterbi" if get_align_backend() == "whisperx" else "auto")
 
 
 def align_with_fallback(raw_segments, audio, language, device, pre_align_cleanup=None, model_name=None):

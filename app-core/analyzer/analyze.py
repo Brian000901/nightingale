@@ -21,7 +21,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from analyzer_compat import progress, detect_device
+from analyzer_compat import progress, detect_device, set_align_backend, ALIGN_BACKENDS
 from audio import set_vocal_threshold_pct
 from pipeline import run_pipeline
 
@@ -46,7 +46,9 @@ def main():
                              "detection. Lower keeps more edge audio; default 0.15")
     parser.add_argument("--lyrics", help="Path to pre-fetched lyrics JSON (align-only mode)")
     parser.add_argument("--language", default=None, help="Override automatic language detection")
+    parser.add_argument("--align-backend", choices=ALIGN_BACKENDS, default="wav2vec2")
     args = parser.parse_args()
+    set_align_backend(args.align_backend)
 
     audio_path = os.path.abspath(args.audio_path)
     output_dir = os.path.abspath(args.output_dir)

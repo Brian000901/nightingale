@@ -39,7 +39,7 @@ fn valid(key: &str, value: &Value) -> bool {
         "vocal_detection_threshold_pct" => number(value, 0.0, 0.6),
         "auto_analyze" | "auto_continue_queue" => value.is_boolean(),
         "separator" => choice(value, &["karaoke", "demucs"]),
-        "align_backend" => choice(value, &["wav2vec2"]),
+        "align_backend" => choice(value, &["wav2vec2", "ctc", "whisperx", "qwen", "wav2vec2_bert_2pass"]),
         "background_fit" => choice(value, &["contain", "cover", "fill"]),
         "lyrics_vertical_position" => choice(value, &["bottom", "center", "top"]),
         "lyrics_horizontal_position" => choice(value, &["left", "center", "right"]),
@@ -101,8 +101,10 @@ mod tests {
             assert!(valid(key, &json!(true)));
             assert!(!valid(key, &json!("enabled")));
         }
-        assert!(!valid("align_backend", &json!("whisperx")));
-        assert!(valid("align_backend", &json!("wav2vec2")));
+        for backend in ["wav2vec2", "ctc", "whisperx", "qwen", "wav2vec2_bert_2pass"] {
+            assert!(valid("align_backend", &json!(backend)));
+        }
+        assert!(!valid("align_backend", &json!("invalid")));
         for script in ["original", "traditional", "simplified"] {
             assert!(valid("lyrics_chinese_script", &json!(script)));
             let mut config = serde_json::to_value(AppConfig::default()).unwrap();

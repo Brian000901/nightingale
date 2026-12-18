@@ -51,6 +51,7 @@ pub(crate) const REMOTE_COMMANDS: &[&str] = &[
     "load_playback_status",
     "load_playback_progress",
     "load_model_download_progress",
+    "load_room_analysis_progress",
     "load_playback_options",
     "request_playback_command",
     "request_playback_control",

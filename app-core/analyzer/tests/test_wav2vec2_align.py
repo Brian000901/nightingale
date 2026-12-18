@@ -31,17 +31,14 @@ class CtcTests(unittest.TestCase):
         self.assertEqual(positions, [0, 3, 4])
 
     def test_traditional_lookup_keeps_original_character_index(self):
-        with patch("wav2vec2_align._simplifier") as simplify:
-            simplify.return_value.convert.side_effect = lambda ch: {"與": "与"}.get(ch, ch)
-            ids, positions = token_positions("與你", {"与": 1, "你": 2}, 0, "|", "zh")
+        ids, positions = token_positions("與你", {"与": 1, "你": 2}, 0, "|", "zh")
         self.assertEqual(ids, [1, 2])
         self.assertEqual(positions, [0, 1])
 
     def test_window_offsets_and_unknown_char_keep_line_mapping(self):
         # Three frames cover 0.6s from the second second of the song.
-        with patch("wav2vec2_align._simplifier") as simplify, patch("wav2vec2_align._emission",
+        with patch("wav2vec2_align._emission",
                 return_value=(emissions([0, 1, 0, 2, 0], 3), np.array([.06,.18,.30,.42,.54]))):
-            simplify.return_value.convert.side_effect = lambda ch: ch
             result = _align_segment({"text": "你!好", "start": 1.0, "end": 1.6},
                 np.zeros(32000, dtype=np.float32), None, None,
                 {"你": 1, "好": 2}, 0, "|", "zh", "cpu")

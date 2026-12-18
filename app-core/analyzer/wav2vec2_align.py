@@ -1,10 +1,11 @@
 """Direct wav2vec2 CTC acoustic inference and word/character alignment."""
 import re
 from functools import lru_cache
+from pathlib import Path
 import numpy as np
 
 from audio import ALIGNMENT_SAMPLE_RATE as SR
-from ctc_align import forced_align_segment
+from ctc_align import forced_align_segment, viterbi_spans
 
 # Language-specific CTC checkpoints (no WhisperX model loader).
 MODELS = {
@@ -44,8 +45,14 @@ CONTEXT_SAMPLES = 2 * SR
 
 @lru_cache(maxsize=1)
 def _simplifier():
-    from opencc import OpenCC
-    return OpenCC("t2s")
+    """Use Nightingale’s bundled OpenCC character map; no extra pip package."""
+    for path in (Path(__file__).with_name("zh-title-fold.txt"),
+                 Path(__file__).parent.parent / "data" / "zh-title-fold.txt"):
+        if path.is_file():
+            return {line[0]: line[1] for line in path.read_text(encoding="utf-8").splitlines()
+                    if len(line) == 2 and not line.startswith("#")}
+    print("[nightingale:LOG] Chinese alignment dictionary missing; using original characters", flush=True)
+    return {}
 
 
 def token_positions(text, vocab, blank, delimiter, language):
@@ -61,7 +68,7 @@ def token_positions(text, vocab, blank, delimiter, language):
             if language == "zh" and candidate not in vocab:
                 # A simplified Chinese checkpoint may not contain the written
                 # traditional character. Conversion must never alter display text.
-                candidate = _simplifier().convert(candidate)
+                candidate = _simplifier().get(candidate, candidate)
         token = vocab.get(candidate)
         if token is not None and token != blank:
             tokens.append(token)
@@ -100,7 +107,7 @@ def _emission(audio, model, processor, device, columns):
     return np.concatenate(pieces), np.concatenate(centers)
 
 
-def _align_segment(segment, audio, model, processor, vocab, blank, delimiter, language, device):
+def _align_segment(segment, audio, model, processor, vocab, blank, delimiter, language, device, algorithm="auto"):
     text = segment["text"]
     begin = max(0, int(segment["start"] * SR))
     end = min(len(audio), int(segment["end"] * SR))
@@ -117,7 +124,8 @@ def _align_segment(segment, audio, model, processor, vocab, blank, delimiter, la
         remap = {token: i for i, token in enumerate(columns)}
         emission, centers = _emission(audio[begin:end], model, processor, device, columns)
         if len(emission):
-            spans = forced_align_segment(emission, [remap[t] for t in tokens], 0)
+            aligner = viterbi_spans if algorithm == "viterbi" else forced_align_segment
+            spans = aligner(emission, [remap[t] for t in tokens], 0)
             if spans:
                 edges = np.r_[0.0, (centers[1:] + centers[:-1]) / 2, (end - begin) / SR]
                 for pos, span in zip(positions, spans):
@@ -135,7 +143,7 @@ def _align_segment(segment, audio, model, processor, vocab, blank, delimiter, la
     return result
 
 
-def align(transcript, audio, language, device, held, model_name=None):
+def align(transcript, audio, language, device, held, model_name=None, algorithm="auto"):
     from transformers import AutoProcessor, Wav2Vec2ForCTC
     from analyzer_compat import progress
 
@@ -165,7 +173,7 @@ def align(transcript, audio, language, device, held, model_name=None):
     vocab = {k: v for k, v in vocab.items() if 0 <= v < model.config.vocab_size}
     segments = [
         _align_segment(seg, audio, model, processor, vocab, blank, delimiter,
-                       language, device) for seg in transcript
+                       language, device, algorithm) for seg in transcript
     ]
     words = [word for seg in segments for word in seg["words"]]
     if words and not any("start" in word for word in words):

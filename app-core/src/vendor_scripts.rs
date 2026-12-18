@@ -8,6 +8,11 @@ const STEMS_PY: &str = include_str!("../analyzer/stems.py");
 const MODEL_DOWNLOAD_PY: &str = include_str!("../analyzer/model_download.py");
 const QWEN_ASR_PY: &str = include_str!("../analyzer/qwen_asr.py");
 const TRANSCRIBE_PY: &str = include_str!("../analyzer/transcribe.py");
+const QWEN_ALIGN_PY: &str = include_str!("../analyzer/qwen_align.py");
+const BERT_ALIGN_PY: &str = include_str!("../analyzer/wav2vec2_bert_align.py");
+const BERT_2PASS_PY: &str = include_str!("../analyzer/wav2vec2_bert_2pass.py");
+const CHINESE_CHARACTERS: &str = include_str!("../data/zh-title-fold.txt");
+const CHINESE_LICENSE: &str = include_str!("../data/OPENCC-LICENSE.txt");
 const ALIGN_PY: &str = include_str!("../analyzer/align.py");
 const CTC_ALIGN_PY: &str = include_str!("../analyzer/ctc_align.py");
 const WAV2VEC2_ALIGN_PY: &str = include_str!("../analyzer/wav2vec2_align.py");
@@ -27,6 +32,11 @@ const FILES: &[(&str, &str)] = &[
     ("transcribe.py", TRANSCRIBE_PY),
     ("qwen_asr.py", QWEN_ASR_PY),
     ("align.py", ALIGN_PY),
+    ("qwen_align.py", QWEN_ALIGN_PY),
+    ("wav2vec2_bert_align.py", BERT_ALIGN_PY),
+    ("wav2vec2_bert_2pass.py", BERT_2PASS_PY),
+    ("zh-title-fold.txt", CHINESE_CHARACTERS),
+    ("OPENCC-LICENSE.txt", CHINESE_LICENSE),
     ("ctc_align.py", CTC_ALIGN_PY),
     ("wav2vec2_align.py", WAV2VEC2_ALIGN_PY),
     ("audio.py", AUDIO_PY),
@@ -43,10 +53,8 @@ pub(crate) fn write_scripts(dir: &Path) -> std::io::Result<()> {
         std::fs::write(dir.join(name), content)?;
     }
 
-    // Remove obsolete bundled analyzer implementations; keep model caches intact.
-    for name in ["whisper_compat.py", "qwen_align.py", "wav2vec2_bert_align.py", "wav2vec2_bert_2pass.py"] {
-        let _ = std::fs::remove_file(dir.join(name));
-    }
+    // The compatibility module has been renamed; model caches are untouched.
+    let _ = std::fs::remove_file(dir.join("whisper_compat.py"));
 
     Ok(())
 }

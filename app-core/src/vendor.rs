@@ -693,15 +693,6 @@ pub fn step_install_packages() -> Result<(), String> {
         "audio-separator>=0.25"
     };
 
-    let removed = silent_command(&uv)
-        .args(["pip", "uninstall", "whisperx", "--python"])
-        .arg(&py)
-        .output()
-        .map_err(|e| format!("Failed to remove legacy WhisperX: {e}"))?;
-    if !removed.status.success() {
-        info!("[vendor] Legacy WhisperX cleanup skipped: {}", String::from_utf8_lossy(&removed.stderr));
-    }
-
     let cython_out = silent_command(&uv)
         .args(["pip", "install", "cython", "setuptools", "--python"])
         .arg(&py)
@@ -720,7 +711,6 @@ pub fn step_install_packages() -> Result<(), String> {
         "scipy",
         "torch",
         "torchaudio",
-        "opencc-python-reimplemented>=0.1.7",
         "soundfile",
         "huggingface_hub>=0.27.0",
         "transformers>=5.13.0",

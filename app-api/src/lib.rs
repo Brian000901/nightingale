@@ -375,7 +375,7 @@ pub fn notify_temporary_background_changed(state: &CommandState) {
 }
 pub fn user_command_allowed(name: &str) -> bool {
     matches!(name, "load_playback_queue" | "add_playback_queue_entry" | "remove_playback_queue_entry" |
-        "load_songs" | "load_interface_language" | "load_playback_status" | "load_playback_progress" | "load_model_download_progress" |
+        "load_songs" | "load_interface_language" | "load_playback_status" | "load_playback_progress" | "load_model_download_progress" | "load_room_analysis_progress" |
         "search_online_videos" | "submit_online_queue_request" | "load_online_queue_requests" | "remove_online_queue_request")
 }
 
@@ -396,6 +396,18 @@ async fn dispatch_inner(state: CommandState, name: &str, payload: Value, owner: 
 
     match name {
         // ── Config ───────────────────────────────────────────────────────
+        "load_room_analysis_progress" => {
+            let queue = AnalysisQueue::load();
+            let active = queue.entries.iter().find_map(|(hash, status)| {
+                if let app_core::QueuedStatus::Analyzing(percent) = status {
+                    let title = SongsStore::load_by_hash(hash, None).map(|song| song.title);
+                    Some(json!({"title": title, "percent": (*percent).min(100)}))
+                } else {
+                    None
+                }
+            });
+            Ok(active.unwrap_or(Value::Null))
+        }
         "load_model_download_progress" => serde_json::to_value(app_core::load_model_download_progress()).map_err(serde_err),
         "load_config" => Ok(serde_json::to_value(AppConfig::load()).map_err(serde_err)?),
         "save_config" => save_config_cmd(events, payload),
@@ -1229,6 +1241,7 @@ fn save_config_cmd(events: EventEmitter, payload: Value) -> CmdResult {
     let current = AppConfig::load();
     // Shared display selectors use focused settings patches. Stale full-config
     // saves from another playback surface must not revert that change.
+    config.align_backend = current.align_backend.clone();
     config.background_fit = current.background_fit;
     config.lyrics_chinese_script = current.lyrics_chinese_script;
     config.lyrics_romanize_ja = current.lyrics_romanize_ja;
@@ -1407,6 +1420,8 @@ mod room_permission_tests {
         assert!(user_command_allowed("add_playback_queue_entry"));
         assert!(user_command_allowed("remove_playback_queue_entry"));
         assert!(user_command_allowed("load_playback_progress"));
+        assert!(user_command_allowed("load_room_analysis_progress"));
+        assert!(!user_command_allowed("load_analysis_queue"));
         assert!(user_command_allowed("search_online_videos"));
         for command in ["clear_playback_queue", "move_playback_queue_entry", "request_playback_control", "reserve_playback_song", "renew_playback_song", "release_playback_song", "load_remote_admin_settings", "patch_remote_admin_settings", "remove_remote_background", "enqueue", "cancel_analysis", "reanalyze_full", "save_lyrics", "trigger_scan", "create_profile", "delete_profile", "save_config", "select_remote_background", "load_config", "import_online_song", "online_auth_get_overview", "online_auth_set_browser", "online_auth_import_cookies_text", "online_auth_bilibili_qr_start", "ensure_tool", "set_tool_override_path"] {
             assert!(!user_command_allowed(command));

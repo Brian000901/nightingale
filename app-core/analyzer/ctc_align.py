@@ -80,3 +80,20 @@ def forced_align_segment(emission, tokens, blank_id):
     except (ImportError, RuntimeError, OSError, AttributeError, ValueError):
         pass
     return viterbi_spans(emission, tokens, blank_id)
+
+
+def add_wildcard_column(emission, blank_id: int):
+    """Append a synthetic wildcard class to ``emission`` (the per-frame max
+    logit across every non-blank class) so a character outside the model's
+    dictionary can still be used as a forced_align target instead of
+    aborting the whole segment. Returns ``(expanded_emission, wildcard_id)``.
+    Shared with :func:`wav2vec2_bert_align.wav2vec2_bert_align`, which has
+    the same out-of-vocabulary problem against a different model/dictionary.
+    """
+    import torch
+    non_blank_mask = torch.ones(emission.size(1), dtype=torch.bool, device=emission.device)
+    non_blank_mask[blank_id] = False
+    wildcard_col = emission[:, non_blank_mask].max(dim=1).values
+    expanded = torch.cat([emission, wildcard_col.unsqueeze(1)], dim=1)
+    return expanded, expanded.size(1) - 1
+

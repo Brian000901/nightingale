@@ -440,12 +440,12 @@ impl AppConfig {
             || self.whisper_model.is_some()
             || self.beam_size.is_some()
             || self.batch_size.is_some()
-            || self.align_backend.as_deref() != Some("wav2vec2");
+            || self.align_backend.as_deref() != Some(self.align_backend());
         self.asr_engine = Some("qwen".to_string());
         self.whisper_model = None;
         self.beam_size = None;
         self.batch_size = None;
-        self.align_backend = Some("wav2vec2".to_string());
+        self.align_backend = Some(self.align_backend().to_string());
         changed
     }
 
@@ -663,7 +663,12 @@ impl AppConfig {
     }
 
     pub fn align_backend(&self) -> &str {
-        "wav2vec2"
+        match self.align_backend.as_deref() {
+            Some("whisperx") => "whisperx",
+            Some("qwen") => "qwen",
+            Some("wav2vec2_bert_2pass") => "wav2vec2_bert_2pass",
+            _ => "wav2vec2", // legacy ctc uses the same direct CTC implementation
+        }
     }
 
     pub fn vocal_detection_threshold_pct(&self) -> f64 {
@@ -722,6 +727,21 @@ fn has_plaintext_secret(src: &LibrarySource) -> bool {
 #[cfg(test)]
 mod qwen_asr_migration_tests {
     use super::*;
+
+    #[test]
+    fn alignment_selection_survives_config_normalization() {
+        for backend in ["wav2vec2", "whisperx", "qwen", "wav2vec2_bert_2pass"] {
+            let mut config = AppConfig::default();
+            config.align_backend = Some(backend.to_owned());
+            config.normalize_asr();
+            assert_eq!(config.align_backend(), backend);
+            assert_eq!(config.align_backend.as_deref(), Some(backend));
+        }
+        let mut config = AppConfig::default();
+        config.align_backend = Some("ctc".to_owned());
+        config.normalize_asr();
+        assert_eq!(config.align_backend(), "wav2vec2");
+    }
 
     #[test]
     fn legacy_engine_settings_are_migrated() {

@@ -38,7 +38,12 @@ export const SEPARATORS: SettingsOption[] = [
 
 export const ASR_MODEL = 'Qwen3-ASR-1.7B';
 
-export const ALIGN_MODEL = 'wav2vec2 CTC';
+export const ALIGN_BACKENDS: SettingsOption[] = [
+  { value: 'wav2vec2', label: 'settings.constants.ctcForcedAlignmentExperimental' },
+  { value: 'whisperx', label: 'settings.constants.whisperx', description: 'settings.constants.theReliableDefaultTimingWordsDescription' },
+  { value: 'qwen', label: 'settings.constants.qwenForcedAlignmentExperimental', description: 'settings.constants.aFastAiModelCoveringDescription' },
+  { value: 'wav2vec2_bert_2pass', label: 'settings.constants.wav2vec2BertTwoPassAlignmentExperimental', description: 'settings.constants.splitsTheSongAtNaturalDescription' },
+];
 
 export const PLAYBACK_MODES: SettingsOption[] = [
   {
@@ -139,8 +144,9 @@ export const NAV = {
 export function getAnalysisNav() {
   return {
     separator: 1,
-    autoAnalyze: 2,
-    vocalThreshold: 3,
+    alignBackend: 2,
+    autoAnalyze: 3,
+    vocalThreshold: 4,
   };
 }
 
@@ -157,5 +163,5 @@ export function getSettingsStops(tab: SettingsTab, hasMultiChannelInput: boolean
     return [tabs, 2];
   }
 
-  return [tabs, 1, 2, 1, 2];
+  return [tabs, 1, 1, 2, 1, 2];
 }

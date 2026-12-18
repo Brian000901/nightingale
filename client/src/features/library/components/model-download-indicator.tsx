@@ -24,7 +24,25 @@ export const ModelDownloadIndicator = () => {
     retry: false,
   });
 
-  if (!data || isError) return null;
+  const { data: analysis } = useQuery({
+    queryKey: ['room-analysis-progress'],
+    queryFn: () => invoke<{ title: string | null; percent: number } | null>('load_room_analysis_progress'),
+    refetchInterval: 2000,
+    retry: false,
+  });
+  if (!data || isError) {
+    if (!analysis) return null;
+    return (
+      <div role="status" aria-live="polite" className="pointer-events-none fixed right-4 bottom-[max(1rem,env(safe-area-inset-bottom))] z-50 flex w-72 max-w-[calc(100vw-2rem)] flex-col gap-1.5 rounded-lg border bg-popover/95 p-3 text-popover-foreground shadow-lg backdrop-blur">
+        <div className="flex items-center gap-1.5 text-xs font-medium">
+          <Loader2Icon className="size-3.5 animate-spin text-primary" aria-hidden="true" />
+          {t('library.songStatus.analyzing', { progress: Math.round(analysis.percent) })}
+        </div>
+        {analysis.title && <div className="truncate text-xs">{analysis.title}</div>}
+        <Progress value={analysis.percent} className="h-1.5" />
+      </div>
+    );
+  }
 
   const total = data.total_bytes;
   const percent = total !== null && total > 0
@@ -61,6 +79,7 @@ export const ModelDownloadIndicator = () => {
       </div>
       {percent !== null && <Progress value={percent} className="h-1.5" />}
       {bytes && <div className="text-[11px] text-muted-foreground">{bytes}</div>}
+      {analysis && <div className="truncate text-[11px] text-muted-foreground">{t('library.songStatus.analyzing', { progress: Math.round(analysis.percent) })}{analysis.title ? ` · ${analysis.title}` : ''}</div>}
     </div>
   );
 };

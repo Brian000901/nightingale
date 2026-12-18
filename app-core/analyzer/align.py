@@ -1,12 +1,13 @@
 """Lyrics alignment: align pre-fetched lyrics text to vocals audio using wav2vec2."""
 
+import itertools
 import json
 import math
 import re
 
 import cjk
 from audio import ALIGNMENT_SAMPLE_RATE, detect_vocal_region, silent_gaps, load_audio
-from analyzer_compat import progress, align_device_for, align_with_fallback
+from analyzer_compat import progress, align_device_for, align_with_fallback, get_align_backend
 
 
 def align_lyrics(
@@ -80,6 +81,72 @@ def align_lyrics(
         progress(59, f"Detected language: {language}")
 
     progress(80, f"Final alignment from {vocal_start:.1f}s...")
+
+    if get_align_backend() == "qwen":
+        import qwen_align
+    if get_align_backend() == "qwen" and qwen_align.is_supported(language):
+        qwen_segments = _align_lyrics_qwen(
+            clean_lines, line_spans, audio, language, vocal_start, vocal_end, pre_align_cleanup,
+            line_windows,
+        )
+        if qwen_segments is not None:
+            _trim_words_to_vocals(qwen_segments, audio)
+            progress(90, f"Alignment complete: {len(qwen_segments)} segments, lang={language}")
+            if qwen_segments:
+                print(f"[nightingale:LOG] First segment: '{qwen_segments[0]['text'][:100]}'", flush=True)
+                print(f"[nightingale:LOG] Last segment: '{qwen_segments[-1]['text'][:100]}'", flush=True)
+            return {"language": language, "segments": qwen_segments, "source": "lyrics"}
+        print(
+            "[nightingale:LOG] Qwen lyrics alignment unavailable; falling back to wav2vec2 path",
+            flush=True,
+        )
+
+    if get_align_backend() == "wav2vec2_bert_2pass":
+        import wav2vec2_bert_2pass
+        if wav2vec2_bert_2pass.is_supported(language):
+            # Pass 1: plain wav2vec2 on the whole song, same call every other
+            # backend already falls back to. Not one of `_run_align`'s
+            # specially-dispatched backend names, so this transparently runs
+            # the default wav2vec2-base CTC path regardless of the
+            # "wav2vec2_bert_2pass" backend configured above. Line windows are
+            # deliberately bypassed here (`line_windows=None` below): pass 2's
+            # pause-bounded chunks don't line up with per-line LRC windows, so
+            # reconciling the two isn't attempted -- this backend always maps
+            # from its own whole-song passes.
+            pass1_result = align_with_fallback(
+                [{"text": " ".join(clean_lines), "start": vocal_start, "end": vocal_end}],
+                audio, language, a_device, pre_align_cleanup,
+            )
+            pass1_segments = _map_words_to_lines(pass1_result, clean_lines, line_spans, language, None)
+
+            try:
+                pass2_result = wav2vec2_bert_2pass.refine_with_pauses(
+                    pass1_segments, audio, vocal_start, vocal_end, a_device,
+                )
+            except Exception as e:
+                print(
+                    f"[nightingale:LOG] wav2vec2-bert-2pass: pass 2 failed ({e}); "
+                    f"using pass 1 (wav2vec2) timing only",
+                    flush=True,
+                )
+                pass2_result = None
+
+            segments = pass1_segments
+            if pass2_result is not None:
+                pass2_segments = _map_words_to_lines(pass2_result, clean_lines, line_spans, language, None)
+                segments = wav2vec2_bert_2pass.merge_with_pass1(pass1_segments, pass2_segments)
+
+            _trim_words_to_vocals(segments, audio)
+            progress(90, f"Alignment complete: {len(segments)} segments, lang={language}")
+            if segments:
+                print(f"[nightingale:LOG] First segment: '{segments[0]['text'][:100]}'", flush=True)
+                print(f"[nightingale:LOG] Last segment: '{segments[-1]['text'][:100]}'", flush=True)
+            return {"language": language, "segments": segments, "source": "lyrics"}
+        print(
+            f"[nightingale:LOG] wav2vec2-bert-2pass unsupported for language "
+            f"'{language}'; falling back to wav2vec2 path",
+            flush=True,
+        )
 
     line_token_pairs: list[list[tuple[str, str]]] | None = None
     if cjk.is_cjk(language):
@@ -407,6 +474,199 @@ def _split_long_segments(segments: list[dict], joiner: str = " ") -> list[dict]:
                 "end": chunk[-1]["end"],
                 "words": chunk,
             })
+    return out
+
+
+def _align_lyrics_qwen(
+    clean_lines: list[str],
+    line_spans: list[list[tuple[int, int, str]]],
+    audio,
+    language: str,
+    vocal_start: float,
+    vocal_end: float,
+    pre_align_cleanup=None,
+    line_windows: list[tuple[float, float]] | None = None,
+) -> list[dict] | None:
+    """Align lyrics with Qwen3-ForcedAligner and map tokens back to lines.
+
+    Without LRC windows, the whole vocal region is aligned in one pass against
+    the newline-joined lyrics and the flat token stream is sliced onto lines.
+    With windows, each line is aligned independently so a failed line cannot
+    shift later ones. Returns ``None`` on any qwen failure so the caller falls
+    back to the wav2vec2 path.
+    """
+    import qwen_align
+
+    if line_windows is not None:
+        raw_segments = _window_segments(clean_lines, line_windows, len(audio) / ALIGNMENT_SAMPLE_RATE)
+    else:
+        full_text = "\n".join(clean_lines)
+        raw_segments = [{"text": full_text, "start": vocal_start, "end": vocal_end}]
+    try:
+        result = qwen_align.qwen_align_with_cpu_fallback(
+            raw_segments, audio, language, pre_align_cleanup,
+        )
+    except qwen_align.QwenUnsupportedError as e:
+        print(f"[nightingale:LOG] Qwen aligner unsupported: {e}", flush=True)
+        return None
+    except Exception as e:
+        print(f"[nightingale:LOG] Qwen aligner failed: {e}", flush=True)
+        return None
+
+    segments = _map_qwen_units_to_lines(result, clean_lines, line_spans, language, line_windows)
+    if not segments:
+        return None
+
+    total_words = sum(len(s["words"]) for s in segments)
+    print(
+        f"[nightingale:LOG] Qwen lyrics alignment: {len(segments)} lines, {total_words} tokens",
+        flush=True,
+    )
+    return segments
+
+
+def _map_qwen_units_to_lines(
+    align_result: dict,
+    clean_lines: list[str],
+    line_spans: list[list[tuple[int, int, str]]],
+    language: str,
+    line_windows: list[tuple[float, float]] | None = None,
+) -> list[dict]:
+    """Map Qwen's timed-token stream onto lyric lines.
+
+    With LRC windows, output segments map directly to their source lines.
+    Otherwise, token surfaces concatenate to each line's kept content, so a
+    running kept-char counter attributes tokens without normalized-text matching.
+    Readings are attached per line for CJK/Korean.
+
+    Qwen's tokenizer can merge the last word of a line with the first of the next
+    (金の塔 / 北の丘 -> "塔北"), so such units are split at the line boundary
+    first, and the counter is cumulative so any leftover mismatch stays local
+    instead of shifting every following line.
+    """
+    line_lens = [cjk.qwen_kept_len(line) for line in clean_lines]
+    window_units = (
+        [
+            _collect_aligned({"segments": [segment]})
+            for segment in align_result.get("segments", [])
+        ]
+        if line_windows is not None
+        else None
+    )
+    units = (
+        []
+        if window_units is not None
+        else _split_units_at_boundaries(
+            _collect_aligned(align_result),
+            set(itertools.accumulate(line_lens)),
+        )
+    )
+    segments: list[dict] = []
+    cursor = 0
+    consumed = 0
+    target = 0
+
+    for index, (line_text, spans, need) in enumerate(zip(clean_lines, line_spans, line_lens)):
+        if need == 0:
+            continue
+        target += need
+
+        if window_units is not None:
+            taken = window_units[index] if index < len(window_units) else []
+        else:
+            taken: list[dict] = []
+            while cursor < len(units) and consumed < target:
+                u = units[cursor]
+                cursor += 1
+                taken.append(u)
+                consumed += cjk.qwen_kept_len(u["word"])
+
+        words: list[dict] = []
+        for u in taken:
+            if u["start"] is None or u["end"] is None:
+                continue
+            entry = {"word": u["word"], "start": round(u["start"], 3), "end": round(u["end"], 3)}
+            if entry["end"] < entry["start"]:
+                entry["end"] = entry["start"]
+            if u["score"] is not None:
+                entry["score"] = round(u["score"], 3)
+            words.append(entry)
+
+        if not words and line_windows is not None:
+            start, end = line_windows[index]
+            words = [{"word": line_text, "start": start, "end": end, "estimated": True}]
+        if not words:
+            continue
+
+        if cjk.is_supported_lang(language) or spans:
+            cjk.attach_reading(words, language, line=line_text, spans=spans)
+        if line_windows is not None:
+            _hold_words_in_window(words, line_windows[index][1])
+
+        seg_start = words[0]["start"]
+        seg_end = words[-1]["end"]
+        if seg_end < seg_start:
+            seg_end = seg_start
+
+        segments.append({
+            "text": line_text,
+            "start": seg_start,
+            "end": seg_end,
+            "words": words,
+        })
+
+    for i in range(1, len(segments)):
+        prev = segments[i - 1]
+        cur = segments[i]
+        if cur["start"] < prev["end"]:
+            cur["start"] = prev["end"]
+            if cur["end"] < cur["start"]:
+                cur["end"] = cur["start"]
+
+    joiner = "" if cjk.is_cjk(language) else " "
+    return _split_long_segments(segments, joiner=joiner)
+
+
+def _split_units_at_boundaries(units: list[dict], boundaries: set[int]) -> list[dict]:
+    """Split units whose kept chars straddle a cumulative line boundary.
+
+    Each piece keeps its share of the unit's time span, proportional to its
+    kept-char count.
+    """
+    out: list[dict] = []
+    consumed = 0
+    for u in units:
+        n = cjk.qwen_kept_len(u["word"])
+        cuts = sorted(b - consumed for b in boundaries if consumed < b < consumed + n)
+        consumed += n
+        if not cuts:
+            out.append(u)
+            continue
+
+        pieces: list[str] = []
+        current = ""
+        kept = 0
+        for ch in u["word"]:
+            current += ch
+            kept += cjk.qwen_kept_len(ch)
+            if cuts and kept == cuts[0]:
+                pieces.append(current)
+                current = ""
+                cuts.pop(0)
+        if current:
+            pieces.append(current)
+
+        timed = u["start"] is not None and u["end"] is not None
+        offset = 0
+        for piece in pieces:
+            k = cjk.qwen_kept_len(piece)
+            part = dict(u, word=piece, norm=_normalize(piece))
+            if timed:
+                span = u["end"] - u["start"]
+                part["start"] = u["start"] + span * offset / n
+                part["end"] = u["start"] + span * (offset + k) / n
+            offset += k
+            out.append(part)
     return out
 
 

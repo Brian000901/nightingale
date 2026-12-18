@@ -49,9 +49,16 @@ fn owned(request: &Request, owner: Option<&str>) -> bool {
 }
 pub(super) fn load(state: &CommandState, owner: Option<&str>) -> CmdResult {
     let requests = state.online_queue.requests.lock().map_err(|_| ApiError::internal("online queue unavailable"))?;
-    Ok(json!(requests.iter().map(|r| json!({
-        "id": r.id, "url": r.url, "title": r.title, "status": r.status, "canRemove": owned(r, owner), "errorCode": r.error_code, "instrumental": r.instrumental,
-    })).collect::<Vec<_>>()))
+    let analysis = AnalysisQueue::load();
+    Ok(json!(requests.iter().map(|r| {
+        let percent = r.hash.as_ref().and_then(|hash| match analysis.entries.get(hash) {
+            Some(QueuedStatus::Analyzing(percent)) => Some((*percent).min(100)),
+            _ => None,
+        });
+        json!({
+        "id": r.id, "url": r.url, "title": r.title, "status": r.status, "canRemove": owned(r, owner), "errorCode": r.error_code, "instrumental": r.instrumental, "analysisProgress": percent,
+        })
+    }).collect::<Vec<_>>()))
 }
 pub(super) fn submit(state: CommandState, payload: Value, owner: Option<&str>) -> CmdResult {
     #[derive(Deserialize)]

@@ -11,7 +11,7 @@ import { useChineseLyricsScript } from '@/features/playback/hooks/use-chinese-ly
 import { clampPlaybackScale, DEFAULT_PLAYBACK_SCALE } from '@/features/playback/lib/display-scale';
 import { BackgroundSettings } from '@/features/settings/components/background-settings';
 import {
-  ALIGN_MODEL,
+  ALIGN_BACKENDS,
   ASR_MODEL,
   DEFAULTS,
   LYRICS_HORIZONTAL_POSITIONS,
@@ -101,6 +101,7 @@ const analysisSettings = (config: AppConfig | undefined) => {
   if (!config) {
     return {
       separator: DEFAULTS.separator,
+      alignBackend: DEFAULTS.align_backend,
       autoAnalyze: DEFAULTS.auto_analyze,
       vocalThreshold: DEFAULTS.vocal_detection_threshold_pct,
     };
@@ -108,6 +109,7 @@ const analysisSettings = (config: AppConfig | undefined) => {
 
   return {
     separator: config.separator ?? DEFAULTS.separator,
+    alignBackend: config.align_backend === "ctc" ? "wav2vec2" : config.align_backend ?? DEFAULTS.align_backend,
     autoAnalyze: config.auto_analyze === true,
     vocalThreshold: config.vocal_detection_threshold_pct ?? DEFAULTS.vocal_detection_threshold_pct,
   };
@@ -121,7 +123,7 @@ export const SettingsPage = () => {
   const { data: config } = useConfig();
   const { mutate } = useConfigMutation();
   const { setScript } = useChineseLyricsScript();
-  const { patch: patchSharedSettings } = useSharedAdminSettings();
+  const { data: sharedSettings, patch: patchSharedSettings } = useSharedAdminSettings();
   const { preference, setLanguage } = useTranslation();
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -219,7 +221,7 @@ export const SettingsPage = () => {
     setLyricsHorizontal(DEFAULTS.lyrics_horizontal_position);
     setLyricsScale(DEFAULTS.lyrics_scale);
     setPitchGraphScale(DEFAULTS.pitch_graph_scale);
-    patchSharedSettings({ ...ROMANIZATION_DEFAULTS });
+    patchSharedSettings({ ...ROMANIZATION_DEFAULTS, align_backend: DEFAULTS.align_backend });
     setVocalThresholdPct(DEFAULTS.vocal_detection_threshold_pct);
   };
 
@@ -509,9 +511,17 @@ export const SettingsPage = () => {
               </Field>
 
               <Field>
-                <Label>{t('settings.alignmentModel')}</Label>
+                <Label htmlFor="align-backend-1">{t('settings.alignmentModel')}</Label>
                 <Hint>{t('settings.howEachWordIsTimedDescription')}</Hint>
-                <div className="rounded-md border border-input px-3 py-2 text-sm">{ALIGN_MODEL}</div>
+                <SettingsSelect
+                  id="settings.alignBackend1"
+                  label={t('settings.forcedAlignment')}
+                  placeholder={t('settings.selectAnAlignmentBackend')}
+                  value={typeof sharedSettings?.align_backend === "string" ? sharedSettings.align_backend : analysis.alignBackend}
+                  options={ALIGN_BACKENDS}
+                  triggerClassName={getFocusClassName(analysisNav.alignBackend)}
+                  onValueChange={(align_backend) => patchSharedSettings({ align_backend })}
+                />
               </Field>
 
               <Field>
