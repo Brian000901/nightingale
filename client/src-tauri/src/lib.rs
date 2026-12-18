@@ -171,6 +171,11 @@ fn snapshot_window_state(
 }
 
 fn register_window_state(window: &WebviewWindow, state: WindowState) {
+    // Windows adds a visible DWM border to undecorated windows with shadows.
+    #[cfg(target_os = "windows")]
+    if let Err(error) = window.set_shadow(false) {
+        tracing::warn!(%error, "failed to disable native window shadow");
+    }
     let label = window.label().to_string();
     let states = window.state::<WindowStates>().inner().0.clone();
     if let Ok(mut states) = states.lock() {
@@ -186,6 +191,9 @@ fn register_window_state(window: &WebviewWindow, state: WindowState) {
     let tracked_window = window.clone();
     window.on_window_event(move |event| match event {
         WindowEvent::Resized(size) => {
+            if is_immersive(&tracked_window).unwrap_or(false) {
+                return;
+            }
             if let Ok(mut states) = states.lock() {
                 if let Some(state) = states.get_mut(&label) {
                     state.latest_size = Some(*size);
@@ -193,6 +201,9 @@ fn register_window_state(window: &WebviewWindow, state: WindowState) {
             }
         }
         WindowEvent::CloseRequested { .. } => {
+            if is_immersive(&tracked_window).unwrap_or(false) {
+                return;
+            }
             let maximized = tracked_window.is_maximized().unwrap_or(false);
             if let Some(state) = snapshot_window_state(&states, &label, maximized) {
                 save_window_state(&label, state);
@@ -216,6 +227,9 @@ fn configure_window_state(window: &WebviewWindow, state: WindowState) {
 fn save_open_window_states(app: &AppHandle) {
     let states = app.state::<WindowStates>().inner().0.clone();
     for (label, window) in app.webview_windows() {
+        if is_immersive(&window).unwrap_or(false) {
+            continue;
+        }
         let maximized = window.is_maximized().unwrap_or(false);
         if let Some(state) = snapshot_window_state(&states, &label, maximized) {
             save_window_state(&label, state);
@@ -285,8 +299,7 @@ fn frontend_ready(window: tauri::Window) -> Result<(), String> {
 
 /// True for native fullscreen or macOS "simple" fullscreen (`set_simple_fullscreen`), where
 /// `isFullscreen()` stays false but the window fills the screen.
-#[tauri::command]
-fn window_immersive(window: WebviewWindow) -> Result<bool, String> {
+fn is_immersive(window: &WebviewWindow) -> Result<bool, String> {
     if window.is_fullscreen().map_err(|e| e.to_string())? {
         return Ok(true);
     }
@@ -303,6 +316,103 @@ fn window_immersive(window: WebviewWindow) -> Result<bool, String> {
         }
     }
     Ok(false)
+}
+
+#[tauri::command]
+fn window_immersive(window: WebviewWindow) -> Result<bool, String> {
+    is_immersive(&window)
+}
+
+fn set_immersive(window: &WebviewWindow, fullscreen: bool) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    if let Err(error) = window.set_shadow(false) {
+        tracing::warn!(%error, "failed to disable native window shadow");
+    }
+    #[cfg(target_os = "macos")]
+    let result = window.set_simple_fullscreen(fullscreen);
+    #[cfg(not(target_os = "macos"))]
+    let result = window.set_fullscreen(fullscreen);
+    result.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_window_fullscreen(window: WebviewWindow, fullscreen: bool) -> Result<(), String> {
+    if fullscreen && !is_immersive(&window)? {
+        // Keep the latest windowed geometry before the fullscreen resize.
+        let states = window.state::<WindowStates>().inner().0.clone();
+        let maximized = window.is_maximized().unwrap_or(false);
+        if let Some(state) = snapshot_window_state(&states, window.label(), maximized) {
+            save_window_state(window.label(), state);
+        }
+    }
+    set_immersive(&window, fullscreen)
+}
+
+/// Check the settled native client area against the webview's physical bounds.
+/// WebView2 can lag behind the window resize when changing fullscreen mid-video.
+/// Never resize the window to the work area or change global taskbar settings.
+#[tauri::command]
+fn sync_window_viewport(
+    window: WebviewWindow,
+    viewport_width: u32,
+    viewport_height: u32,
+    scale: f64,
+) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let size = window.inner_size().map_err(|e| e.to_string())?;
+        let fullscreen = is_immersive(&window)?;
+        let monitor = window.current_monitor().map_err(|e| e.to_string())?;
+        let monitor_size = monitor.as_ref().map(|monitor| *monitor.size());
+        tracing::info!(
+            label = window.label(),
+            fullscreen,
+            inner_width = size.width,
+            inner_height = size.height,
+            ?monitor_size,
+            viewport_width,
+            viewport_height,
+            scale,
+            "fullscreen viewport check"
+        );
+
+        window.with_webview(move |webview| {
+            let controller = webview.controller();
+            // The WebView2 controller is accessed on its owning UI thread.
+            unsafe {
+                let mut bounds = Default::default();
+                if let Err(error) = controller.Bounds(&mut bounds) {
+                    tracing::warn!(%error, "failed to get WebView2 bounds");
+                    return;
+                }
+                if bounds.left != 0
+                    || bounds.top != 0
+                    || bounds.right != size.width as i32
+                    || bounds.bottom != size.height as i32
+                {
+                    tracing::info!(
+                        left = bounds.left,
+                        top = bounds.top,
+                        right = bounds.right,
+                        bottom = bounds.bottom,
+                        width = size.width,
+                        height = size.height,
+                        "repairing WebView2 viewport bounds"
+                    );
+                    bounds.left = 0;
+                    bounds.top = 0;
+                    bounds.right = size.width as i32;
+                    bounds.bottom = size.height as i32;
+                    if let Err(error) = controller.SetBounds(bounds) {
+                        tracing::warn!(%error, "failed to update WebView2 bounds");
+                    }
+                }
+            }
+        }).map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = (window, viewport_width, viewport_height, scale);
+    Ok(())
 }
 
 /// macOS simple fullscreen clears `Miniaturizable`; exit that mode before minimizing.
@@ -348,6 +458,8 @@ pub fn run() {
             dispatch_command,
             frontend_ready,
             window_immersive,
+            set_window_fullscreen,
+            sync_window_viewport,
             minimize_window,
             load_window_state,
             track_window_state,
@@ -435,7 +547,9 @@ pub fn run() {
             configure_window_state(&window, saved_window_state(&config, "main"));
 
             if config.fullscreen == Some(true) {
-                let _ = window.set_simple_fullscreen(true);
+                if let Err(error) = set_immersive(&window, true) {
+                    tracing::warn!(%error, "failed to enter startup fullscreen");
+                }
             }
 
             Ok(())

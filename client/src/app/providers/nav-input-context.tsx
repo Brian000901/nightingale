@@ -102,6 +102,10 @@ export function NavInputProvider({ children }: { children: ReactNode }) {
 
       e.preventDefault();
       e.stopPropagation();
+      // Holding Escape must not repeatedly reopen or dismiss modal dialogs.
+      if (e.key === 'Escape' && e.repeat) {
+        return;
+      }
       if (!e.repeat) {
         blurActiveElement();
       }

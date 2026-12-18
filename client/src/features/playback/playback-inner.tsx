@@ -6,7 +6,7 @@
  * presentational tree that consumes the playback contexts via hooks.
  */
 
-import { useCallback } from 'react';
+import { useCallback, useState } from 'react';
 
 import type { PlaybackOptions, PlaybackProgress } from '@/bridge/playback-remote';
 import type { PlaybackPlayer } from '@/bridge/playback-session';
@@ -109,7 +109,18 @@ function PlaybackLayout({
   const sessionWindowControls = sessionPlayback && isTauri;
 
   const result = usePlaybackResult(song, queuePlayback, players ?? [], instrumental);
-  usePlaybackInput(config, !result.open);
+  const [exitMenuOpen, setExitMenuOpen] = useState(false);
+  const menuOpen = exitMenuOpen && paused && !result.open;
+  const openExitMenu = useCallback(() => {
+    handlePause();
+    setExitMenuOpen(true);
+  }, [handlePause]);
+  const resumePlayback = useCallback(() => {
+    setExitMenuOpen(false);
+    handleContinue();
+  }, [handleContinue]);
+
+  usePlaybackInput(config, !result.open && !menuOpen, openExitMenu);
 
   // One state object feeds the host modals and the phone remote, so both offer
   // exactly the same actions.
@@ -128,7 +139,7 @@ function PlaybackLayout({
           handlePause();
           return;
         case 'resume':
-          handleContinue();
+          resumePlayback();
           return;
         case 'next':
           result.onNext?.();
@@ -137,12 +148,12 @@ function PlaybackLayout({
           handleExit();
       }
     },
-    [handleContinue, handleExit, handlePause, result],
+    [resumePlayback, handleExit, handlePause, result],
   );
 
   usePlaybackRemote(status, {
     pause: handlePause,
-    resume: handleContinue,
+    resume: resumePlayback,
     next: () => result.onNext?.(),
     exit: handleExit,
   });
@@ -253,7 +264,7 @@ function PlaybackLayout({
 
       {!started && <LoadingScreen song={song} />}
 
-      <PauseOverlay open={paused && !result.open} actions={actions} onCommand={runCommand} />
+      <PauseOverlay open={menuOpen} actions={actions} onCommand={runCommand} />
 
       <ResultDialog
         open={result.open}

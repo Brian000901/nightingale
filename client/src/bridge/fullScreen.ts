@@ -1,18 +1,21 @@
-import { getCurrentWindow } from '@tauri-apps/api/window';
-
 import { windowImmersive } from '@/bridge/window';
 
-import { isTauri } from './runtime';
+import { invoke, isTauri } from './runtime';
 
 export const FULLSCREEN_CHANGE_EVENT = 'nightingale:fullscreen-change';
 
-let cachedTauriWindow: ReturnType<typeof getCurrentWindow> | null = null;
+// Native fullscreen changes settle asynchronously, especially during video playback.
+const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-const tauriWindow = () => {
-  if (cachedTauriWindow === null) {
-    cachedTauriWindow = getCurrentWindow();
+export const syncFullscreenViewport = async (): Promise<void> => {
+  if (!isTauri) {
+    return;
   }
-  return cachedTauriWindow;
+  await invoke<void>('sync_window_viewport', {
+    viewportWidth: window.innerWidth,
+    viewportHeight: window.innerHeight,
+    scale: window.devicePixelRatio,
+  });
 };
 
 export const isFullScreen = (): Promise<boolean> => {
@@ -40,9 +43,14 @@ export const setFullScreen = async (next: boolean): Promise<void> => {
         // Same as above.
       }
     }
-    window.dispatchEvent(new CustomEvent(FULLSCREEN_CHANGE_EVENT, { detail: next }));
+    window.dispatchEvent(new CustomEvent(FULLSCREEN_CHANGE_EVENT, { detail: document.fullscreenElement !== null }));
     return;
   }
-  await tauriWindow().setSimpleFullscreen(next);
-  window.dispatchEvent(new CustomEvent(FULLSCREEN_CHANGE_EVENT, { detail: next }));
+  await invoke<void>('set_window_fullscreen', { fullscreen: next });
+  await delay(100);
+  await syncFullscreenViewport().catch(console.warn);
+  await delay(150);
+  await syncFullscreenViewport().catch(console.warn);
+  const actual = await isFullScreen();
+  window.dispatchEvent(new CustomEvent(FULLSCREEN_CHANGE_EVENT, { detail: actual }));
 };

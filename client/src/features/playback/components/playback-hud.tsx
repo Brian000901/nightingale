@@ -348,19 +348,19 @@ function SettingsInfo({
   );
 }
 
-const SETTINGS_VIEWS = ['collapsed', 'expanded', 'hidden'] as const;
-type SettingsView = (typeof SETTINGS_VIEWS)[number];
+type SettingsView = 'expanded' | 'hidden';
 
 function parseSettingsView(value: string | null | undefined): SettingsView {
-  return SETTINGS_VIEWS.find((view) => view === value) ?? 'collapsed';
+  // Old "collapsed" preferences now mean closed rather than a partial panel.
+  return value === 'expanded' ? 'expanded' : 'hidden';
 }
 
 function nextSettingsView(view: SettingsView): SettingsView {
-  return SETTINGS_VIEWS[(SETTINGS_VIEWS.indexOf(view) + 1) % SETTINGS_VIEWS.length];
+  return view === 'expanded' ? 'hidden' : 'expanded';
 }
 
 function settingsWidthClass(showShortcuts: boolean): string {
-  return showShortcuts ? 'w-72' : 'w-56';
+  return showShortcuts ? 'w-[min(14rem,45vw)] sm:w-72' : 'w-[min(14rem,45vw)] sm:w-56';
 }
 
 function SettingsToggle({ view, onToggle }: { view: SettingsView; onToggle: () => void }) {
@@ -372,10 +372,7 @@ function SettingsToggle({ view, onToggle }: { view: SettingsView; onToggle: () =
       aria-expanded={expanded}
       title={t('playback.hud.settings')}
       onClick={onToggle}
-      className={cn(
-        'flex items-center gap-1 self-end text-xs text-white/40 transition-colors hover:text-white/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f3ead7]',
-        view !== 'hidden' && 'mt-1',
-      )}
+      className="flex items-center gap-1 self-end text-xs text-white/70 transition-colors hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f3ead7]"
     >
       {t('playback.hud.settings')}
       {view === 'hidden' ? (
@@ -397,26 +394,34 @@ function HudSettings({
   config: AppConfig | null;
   showShortcuts: boolean;
 }) {
-  const view = parseSettingsView(config?.playback_hud_view);
+  const [localView, setLocalView] = useState<SettingsView | null>(null);
+  const view = localView ?? parseSettingsView(config?.playback_hud_view);
   const persistConfig = usePlaybackConfigPersist(config);
   const { devices, selectedMicId, micUserEnabled, micName, micMonitorUserEnabled, multiplayer } =
     usePlaybackMicState();
   const { theme, themes, videoFlavor } = usePlaybackThemeState();
 
   return (
-    <div className="mt-2 hidden flex-col sm:flex">
-      {view !== 'hidden' && (
+    <div className="mt-2 flex flex-col gap-2">
+      <SettingsToggle
+        view={view}
+        onToggle={() => {
+          const next = nextSettingsView(view);
+          setLocalView(next);
+          persistConfig({ playback_hud_view: next });
+        }}
+      />
+      {view === 'expanded' && (
         <div
           className={cn(
-            'flex flex-col',
+            'flex max-h-[65dvh] flex-col gap-2 overflow-y-auto overscroll-contain rounded-md bg-black/60 p-2',
             settingsWidthClass(showShortcuts),
-            view === 'expanded' ? 'gap-2' : 'gap-1',
           )}
         >
           <PlaybackVolumeControl
             config={config}
             showShortcuts={showShortcuts}
-            expanded={view === 'expanded'}
+            expanded
           />
           <SettingsInfo
             devices={devices}
@@ -429,14 +434,10 @@ function HudSettings({
             theme={theme}
             videoFlavor={videoFlavor}
             showShortcuts={showShortcuts}
-            expanded={view === 'expanded'}
+            expanded
           />
         </div>
       )}
-      <SettingsToggle
-        view={view}
-        onToggle={() => persistConfig({ playback_hud_view: nextSettingsView(view) })}
-      />
     </div>
   );
 }
@@ -525,20 +526,11 @@ function PlaybackHudImpl({
   useTranslation();
   const { duration, paused } = usePlaybackTransportState();
   const { subscribe, getCurrentTime, handlePause, handleContinue } = usePlaybackTransportActions();
-  const { theme, themes, videoFlavor } = usePlaybackThemeState();
+  const { theme } = usePlaybackThemeState();
   const { firstSegmentStart, lastSegmentEnd, introSkipLeadSec, segments } =
     usePlaybackTranscriptState();
   const { handleSkipIntro, handleSkipOutro } = usePlaybackTranscriptActions();
-  const {
-    devices,
-    selectedMicId,
-    pitchScore,
-    micUserEnabled,
-    micName,
-    micMonitorUserEnabled,
-    multiplayer,
-    players,
-  } = usePlaybackMicState();
+  const { pitchScore, multiplayer, players } = usePlaybackMicState();
 
   const skipIntroRef = useRef<HTMLButtonElement>(null);
   const skipOutroRef = useRef<HTMLButtonElement>(null);
@@ -642,22 +634,6 @@ function PlaybackHudImpl({
             <div className="my-1.5 hidden h-px w-full bg-white/20 sm:block" aria-hidden="true" />
           </div>
           <HudSettings config={config} showShortcuts={showShortcuts} />
-          <div className="mt-2 flex w-[min(14rem,80vw)] flex-col gap-2 sm:hidden">
-            <PlaybackVolumeControl config={config} showShortcuts={false} expanded />
-            <SettingsInfo
-              devices={devices}
-              selectedMicId={selectedMicId}
-              micUserEnabled={micUserEnabled}
-              micName={micName}
-              micMonitorUserEnabled={micMonitorUserEnabled}
-              multiplayer={multiplayer}
-              themes={themes}
-              theme={theme}
-              videoFlavor={videoFlavor}
-              showShortcuts={false}
-              expanded
-            />
-          </div>
         </div>
       </div>
 

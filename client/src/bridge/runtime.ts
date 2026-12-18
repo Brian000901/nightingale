@@ -33,6 +33,8 @@ class WebChannel {
 const nativeCommands = new Set([
   'frontend_ready',
   'window_immersive',
+  'set_window_fullscreen',
+  'sync_window_viewport',
   'minimize_window',
   'load_window_state',
   'track_window_state',

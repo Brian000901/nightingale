@@ -8,6 +8,7 @@ import {
   FULLSCREEN_CHANGE_EVENT,
   isFullScreen as tauriIsFullScreen,
   setFullScreen,
+  syncFullscreenViewport,
 } from '@/bridge/fullScreen';
 import { isSessionPlayback } from '@/bridge/playback-session';
 import { isTauri } from '@/bridge/runtime';
@@ -28,7 +29,14 @@ export function TauriAppShell({ children }: { children: React.ReactNode }) {
         .catch(() => undefined);
     };
 
-    void triggerFrontendReady().catch(() => undefined);
+    void triggerFrontendReady()
+      .then(async () => {
+        refreshFullscreen();
+        if (await windowImmersive()) {
+          await syncFullscreenViewport();
+        }
+      })
+      .catch(console.warn);
     refreshFullscreen();
     window.addEventListener(FULLSCREEN_CHANGE_EVENT, refreshFullscreen);
 
@@ -40,10 +48,23 @@ export function TauriAppShell({ children }: { children: React.ReactNode }) {
       return undefined;
     }
 
+    let toggling = false;
     const toggleFullscreen = async (): Promise<void> => {
-      const [current, config] = await Promise.all([tauriIsFullScreen(), loadConfig()]);
-      const next = !current;
-      await Promise.all([setFullScreen(next), saveConfig({ ...config, fullscreen: next })]);
+      if (toggling) {
+        return;
+      }
+      toggling = true;
+      try {
+        const next = !(await tauriIsFullScreen());
+        await setFullScreen(next);
+        const actual = await tauriIsFullScreen();
+        if (actual === next && !isSessionPlayback()) {
+          const config = await loadConfig();
+          await saveConfig({ ...config, fullscreen: actual });
+        }
+      } finally {
+        toggling = false;
+      }
     };
 
     const onKeyDown = (event: KeyboardEvent): void => {
@@ -51,7 +72,9 @@ export function TauriAppShell({ children }: { children: React.ReactNode }) {
         return;
       }
       event.preventDefault();
-      void toggleFullscreen().catch(() => undefined);
+      if (!event.repeat) {
+        void toggleFullscreen().catch(console.warn);
+      }
     };
 
     window.addEventListener('keydown', onKeyDown);
@@ -63,7 +86,7 @@ export function TauriAppShell({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <div className="flex h-svh min-h-0 flex-col">
+    <div className="flex h-full min-h-0 flex-col">
       <TitleBar fullscreen={fullscreen} />
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{children}</div>
     </div>

@@ -143,11 +143,17 @@
     @apply border-border outline-ring/50;
   }
 
+  html,
+  body,
+  #root {
+    height: 100%;
+    min-height: 0;
+  }
+
   body {
     @apply bg-background text-foreground;
 
     overflow: hidden;
-    height: 100svh;
   }
 
   code {

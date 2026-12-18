@@ -65,6 +65,9 @@ function handleMasterKey(key: string, actions: KeyboardActions): boolean {
 function handleKeyboardShortcut(event: KeyboardEvent, actions: KeyboardActions): void {
   if (event.key === ' ') {
     event.preventDefault();
+    if (event.repeat) {
+      return;
+    }
     if (actions.paused) {
       actions.handleContinue();
     } else {
@@ -95,7 +98,11 @@ function handleKeyboardShortcut(event: KeyboardEvent, actions: KeyboardActions):
  * needs from the playback contexts; only the app config is passed in so we can
  * persist volume changes without coupling this hook to the config query.
  */
-export function usePlaybackInput(config: AppConfig | null, enabled = true) {
+export function usePlaybackInput(
+  config: AppConfig | null,
+  enabled: boolean,
+  onOpenExitMenu: () => void,
+) {
   const { paused, isReady, guideVolume, masterVolume, guideAvailable } =
     usePlaybackTransportState();
   const { getCurrentTime, setGuideVolume, setMasterVolume, handlePause, handleContinue } =
@@ -110,7 +117,7 @@ export function usePlaybackInput(config: AppConfig | null, enabled = true) {
 
   const pausedRef = useLatestRef(paused);
 
-  // Gamepad: nav.back = pause/resume, nav.confirm = skip intro/outro
+  // Escape/gamepad Back opens the exit menu; Space only toggles playback.
   useNavInput(
     useCallback(
       (action) => {
@@ -118,11 +125,7 @@ export function usePlaybackInput(config: AppConfig | null, enabled = true) {
           return;
         }
         if (action.back) {
-          if (pausedRef.current) {
-            handleContinue();
-          } else {
-            handlePause();
-          }
+          onOpenExitMenu();
           return;
         }
 
@@ -144,8 +147,7 @@ export function usePlaybackInput(config: AppConfig | null, enabled = true) {
       },
       [
         enabled,
-        handlePause,
-        handleContinue,
+        onOpenExitMenu,
         pausedRef,
         isReady,
         getCurrentTime,
@@ -180,12 +182,26 @@ export function usePlaybackInput(config: AppConfig | null, enabled = true) {
       handleToggleMicMonitor,
       multiplayer,
     };
-    const onKeyDown = (event: KeyboardEvent) => handleKeyboardShortcut(event, actions);
+    const onKeyDown = (event: KeyboardEvent) => {
+      // The global nav provider leaves focused input controls alone. Escape
+      // should still open the exit menu when the seek/volume slider has focus.
+      if (event.key === 'Escape' && document.activeElement instanceof HTMLInputElement &&
+          document.activeElement.type === 'range') {
+        event.preventDefault();
+        if (!event.repeat) {
+          document.activeElement.blur();
+          onOpenExitMenu();
+        }
+        return;
+      }
+      handleKeyboardShortcut(event, actions);
+    };
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     enabled,
+    onOpenExitMenu,
     paused,
     guideVolume,
     masterVolume,
