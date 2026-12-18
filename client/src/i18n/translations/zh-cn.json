@@ -1013,5 +1013,12 @@
   "remote.room.logoutFailed": "退出登录失败。",
   "remote.room.joinQr": "扫描房间二维码加入。",
   "remote.room.playing": "正在播放",
-  "remote.room.paused": "已暂停"
+  "remote.room.paused": "已暂停",
+  "remote.adminSetup.title": "设置管理员密码",
+  "remote.adminSetup.description": "设置远程管理使用的共享密码。访客仍可扫描房间二维码加入。",
+  "remote.adminSetup.password": "密码（至少 8 个字符）",
+  "remote.adminSetup.confirm": "确认密码",
+  "remote.adminSetup.save": "保存密码",
+  "remote.adminSetup.invalid": "两次密码必须一致，长度为 8–256 个字符，首尾不得有空白。",
+  "remote.adminSetup.failed": "无法保存密码，请检查主机数据目录后重试。"
 }

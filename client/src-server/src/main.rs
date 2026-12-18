@@ -52,6 +52,10 @@ async fn main() -> Result<(), String> {
 
     let _ = dotenvy_quiet();
 
+    if !server::admin_password_configured() {
+        return Err("Set NIGHTINGALE_ADMIN_PASSWORD or provision admin-password.txt in the host data directory before starting the headless server.".into());
+    }
+
     logging::init();
 
     if let Err(e) = app_core::startup() {

@@ -1013,5 +1013,12 @@
   "remote.room.logoutFailed": "登出失敗。",
   "remote.room.joinQr": "掃描房間 QR Code 即可加入。",
   "remote.room.playing": "正在播放",
-  "remote.room.paused": "已暫停"
+  "remote.room.paused": "已暫停",
+  "remote.adminSetup.title": "設定管理員密碼",
+  "remote.adminSetup.description": "設定遠端管理使用的共用密碼。訪客仍可掃描房間 QR Code 加入。",
+  "remote.adminSetup.password": "密碼（至少 8 個字元）",
+  "remote.adminSetup.confirm": "確認密碼",
+  "remote.adminSetup.save": "儲存密碼",
+  "remote.adminSetup.invalid": "兩次密碼必須一致，長度為 8–256 個字元，開頭及結尾不得有空白。",
+  "remote.adminSetup.failed": "無法儲存密碼，請檢查主機資料目錄後再試。"
 }

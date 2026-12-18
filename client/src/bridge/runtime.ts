@@ -39,6 +39,8 @@ const nativeCommands = new Set([
   'import_custom_background',
   'get_media_endpoint',
   'remote_control_info',
+  'host_admin_password_configured',
+  'host_set_initial_admin_password',
   'list_microphones',
   'start_mic_capture',
   'set_mic_monitoring',

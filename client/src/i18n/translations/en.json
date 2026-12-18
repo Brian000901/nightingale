@@ -1013,5 +1013,12 @@
   "remote.room.logoutFailed": "Logout failed.",
   "remote.room.joinQr": "Scan the room QR code to join.",
   "remote.room.playing": "Playing",
-  "remote.room.paused": "Paused"
+  "remote.room.paused": "Paused",
+  "remote.adminSetup.title": "Set Admin password",
+  "remote.adminSetup.description": "Choose the shared password for remote administration. Guests can still join using the room QR code.",
+  "remote.adminSetup.password": "Password (at least 8 characters)",
+  "remote.adminSetup.confirm": "Confirm password",
+  "remote.adminSetup.save": "Save password",
+  "remote.adminSetup.invalid": "Passwords must match and contain 8–256 characters, with no leading or trailing whitespace.",
+  "remote.adminSetup.failed": "Could not save the password. Check the host data directory and try again."
 }
