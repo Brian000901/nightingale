@@ -158,6 +158,19 @@ def align_lyrics(
             flush=True,
         )
 
+    if language == "ja" and re.search(r"[A-Za-z]", "".join(clean_lines)):
+        # Supplied reference lyrics have the same code-switch problem as ASR.
+        # Keep English runs out of the kana-only alignment vocabulary.
+        from transcribe import _has_mixed_japanese, _align_mixed_japanese
+        combined = "\n".join(clean_lines)
+        if _has_mixed_japanese(combined):
+            raw = (_window_segments(clean_lines, line_windows, duration_secs)
+                   if line_windows is not None else
+                   [{"text": combined, "start": vocal_start, "end": vocal_end}])
+            result = _align_mixed_japanese(raw, audio, a_device, pre_align_cleanup)
+            result["source"] = "lyrics"
+            return result
+
     line_token_pairs: list[list[tuple[str, str]]] | None = None
     if cjk.is_cjk(language):
         line_token_pairs = [

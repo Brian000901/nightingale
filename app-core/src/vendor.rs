@@ -708,6 +708,7 @@ pub fn step_install_packages() -> Result<(), String> {
         "install",
         "demucs>=4.0.0",
         "numpy",
+        "pyyaml>=6",
         "scipy",
         "torch",
         "torchaudio",

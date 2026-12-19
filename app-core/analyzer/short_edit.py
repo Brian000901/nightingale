@@ -232,13 +232,13 @@ def complete_display(lines, result, language):
     )
 
 
-def publish_verified_lyrics(path, lines, provider):
+def publish_verified_lyrics(path, lines, provider, variant="short_edit"):
     """Publish the verified reference without overwriting a manual sidecar."""
     with tempfile.TemporaryDirectory(prefix=".short-edit-", dir=os.path.dirname(os.path.abspath(path))) as tmp:
         candidate = os.path.join(tmp, "lyrics.json")
         with open(candidate, "w", encoding="utf-8") as f:
             json.dump({"lines": lines, "lyrics_provider": provider,
-                       "lyrics_variant": "short_edit"}, f, ensure_ascii=False, indent=2)
+                       "lyrics_variant": variant}, f, ensure_ascii=False, indent=2)
         # Atomic no-replace publication on the same filesystem.
         try:
             os.link(candidate, path)

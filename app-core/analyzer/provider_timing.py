@@ -1,0 +1,245 @@
+"""Verified reuse of real provider word timestamps; never invent word timing."""
+import math
+import re
+import statistics
+from difflib import SequenceMatcher
+import unicodedata
+
+import cjk
+from audio import ALIGNMENT_SAMPLE_RATE, load_audio
+from analyzer_compat import align_device_for, align_with_fallback, progress
+
+
+def _key(text):
+    return "".join(c for c in unicodedata.normalize("NFKC", text).casefold() if c.isalnum())
+
+
+def _word(text, start, end):
+    return {"word": text, "start": float(start), "end": float(end)}
+
+
+def _segment(text, words):
+    if not words or _key(text) != _key("".join(w["word"] for w in words)):
+        raise ValueError("incomplete provider word timestamps")
+    return {"text": text.strip(), "start": words[0]["start"], "end": words[-1]["end"], "words": words}
+
+
+def _mugen(data):
+    result = []
+    for line in data:
+        start, end = float(line["start"]), float(line["end"])
+        cursor = start
+        words = []
+        for item in line["fullText"]:
+            tag_values = [v for tag in item.get("tags", []) for k, v in tag.items() if k.lower() in ("k", "kf", "ko")]
+            if any("kt" in tag for tag in item.get("tags", [])) or len(tag_values) > 1:
+                raise ValueError("unsupported ASS karaoke timing")
+            text = item.get("text", "")
+            if item.get("drawing") or text.startswith(("#|", "#｜")):
+                if tag_values and float(tag_values[0]) != 0:
+                    raise ValueError("timed drawing or ruby annotation")
+                continue
+            text = re.split(r"[|｜]", text, maxsplit=1)[0]
+            duration = float(tag_values[0]) / 100 if tag_values else 0.0
+            if not math.isfinite(duration) or duration < 0:
+                raise ValueError("invalid ASS karaoke duration")
+            if _key(text):
+                if duration <= 0:
+                    raise ValueError("untimed syllable")
+                words.append(_word(text, cursor, cursor + duration))
+            elif text and words:
+                # Non-sung spaces/punctuation are not separate timed words.
+                words[-1]["word"] += text
+            cursor += duration
+        if words:
+            if cursor > end + 0.25:
+                raise ValueError("ASS durations exceed the line window")
+            # Use base syllables, including their original spaces.
+            result.append(_segment("".join(w["word"] for w in words), words))
+        elif _key(line.get("text", "")):
+            raise ValueError("line has no syllable timing")
+    return result
+
+
+def _lyricsfile(data):
+    import yaml
+    if not isinstance(data, str) or len(data) > 1024 * 1024:
+        raise ValueError("invalid lyricsfile")
+    document = yaml.safe_load(data)
+    lines = document["lines"]
+    if not isinstance(lines, list) or len(lines) > 1000:
+        raise ValueError("invalid lyricsfile lines")
+    result = []
+    for line in lines:
+        text = line.get("text", "")
+        if not _key(text):
+            continue
+        entries = line["words"]
+        if not isinstance(entries, list) or len(entries) > 2000:
+            raise ValueError("invalid lyricsfile word list")
+        words = []
+        for index, word in enumerate(entries):
+            # Lyricsfile permits an implicit end at the next word's start,
+            # or the enclosing line's end for the final word.
+            end = word.get("end_ms")
+            if end is None:
+                end = entries[index + 1]["start_ms"] if index + 1 < len(entries) else line["end_ms"]
+            if not _key(word["text"]):
+                if words:
+                    words[-1]["word"] += word["text"]
+                continue
+            words.append(_word(word["text"], word["start_ms"] / 1000, end / 1000))
+        segment = _segment(text, words)
+        if ("start_ms" in line and segment["start"] < line["start_ms"]/1000 - 0.1
+                or "end_ms" in line and segment["end"] > line["end_ms"]/1000 + 0.1):
+            raise ValueError("word timestamps exceed lyricsfile line")
+        result.append(segment)
+    return result
+
+
+def _yrc(data):
+    result = []
+    for line in data.splitlines():
+        head = re.match(r"^\[(\d+),(\d+)\]", line)
+        if not head:
+            continue
+        start, duration = (int(v) / 1000 for v in head.groups())
+        body = line[head.end():]
+        chunks = list(re.finditer(r"\((\d+),(\d+),\d+\)([^\n]*?)(?=\(\d+,\d+,\d+\)|$)", body))
+        if not chunks or chunks[0].start() != 0:
+            raise ValueError("incomplete YRC timing")
+        words = [_word(m[3], int(m[1])/1000, (int(m[1])+int(m[2]))/1000)
+                 for m in chunks if _key(m[3])]
+        if words:
+            segment = _segment("".join(w["word"] for w in words), words)
+            if segment["start"] < start - 0.1 or segment["end"] > start + duration + 0.1:
+                raise ValueError("YRC word exceeds line window")
+            result.append(segment)
+    return result
+
+
+def parse_timing(payload):
+    """Reject partial, overlapping, malformed or non-monotonic word timing."""
+    if not isinstance(payload, dict):
+        return None
+    parser = {"mugen": _mugen, "lyricsfile": _lyricsfile, "yrc": _yrc}.get(payload.get("format"))
+    if parser is None:
+        return None
+    try:
+        segments = parser(payload["data"])
+        if len(segments) < 2 or len(segments) > 1000:
+            return None
+        previous_start, previous_end = -0.001, -0.001
+        for seg in segments:
+            if not seg["words"] or len(seg["words"]) > 2000:
+                return None
+            # Published word-sync records sometimes overlap neighboring
+            # lines slightly (backing vocals). Preserve that source timing
+            # rather than clamping it; reject large or backwards overlaps.
+            if seg["start"] < previous_start or seg["start"] < previous_end - 1.0:
+                return None
+            previous = -0.001
+            for word in seg["words"]:
+                start, end = word["start"], word["end"]
+                if not (math.isfinite(start) and math.isfinite(end) and 0 <= start < end
+                        and start >= previous - 0.03):
+                    return None
+                previous = end
+            previous_start, previous_end = seg["start"], max(previous_end, seg["end"])
+        return segments
+    except Exception as error:
+        print(f"[nightingale:LOG] Invalid provider word timing ({type(error).__name__}); realigning", flush=True)
+        return None
+
+
+
+def _language(text, hint, override=None):
+    if override and override not in ("auto", "unknown", "und"):
+        return override
+    if any("ぁ" <= ch <= "ヶ" for ch in text):
+        return "ja"
+    if any(cjk._is_kanji(ch) for ch in text):
+        return "ja" if hint == "ja" else "zh"
+    if cjk._has_hangul(text):
+        return "ko"
+    return "ja" if hint == "ja" else "en"
+
+
+def _first_line_offset(first, audio, language, device, cleanup):
+    text = first["text"]
+    if language == "ja":
+        if any("ぁ" <= ch <= "ヶ" or cjk._is_kanji(ch) for ch in text):
+            from transcribe import _has_mixed_japanese
+            if _has_mixed_japanese(text):
+                # The single anchor must have a known acoustic vocabulary.
+                return None
+            text = cjk.to_alignment_text(text, "ja")
+        else:
+            # A Japanese song with native lyrics can still start in English.
+            language = "en"
+    elif cjk.is_cjk(language):
+        text = cjk.to_alignment_text(text, language)
+    if len(_key(text)) < 4:
+        return None
+    start, end = first["start"], first["end"]
+    duration = len(audio) / ALIGNMENT_SAMPLE_RATE
+    window = {"text": text, "start": max(0., start - 3.5), "end": min(duration, end + 3.5)}
+    aligned = align_with_fallback([window], audio, cjk.align_lang_code(language),
+                                  align_device_for(device), cleanup, model_name=cjk.align_model_for(language))
+    segments = aligned.get("segments", [])
+    words = segments[0].get("words", []) if len(segments) == 1 else []
+    timed = [w for w in words if w.get("start") is not None and w.get("end") is not None
+             and w["end"] > w["start"]]
+    if not words or len(timed) / len(words) < 0.85:
+        return None
+    scores = [float(w["score"]) for w in timed if w.get("score") is not None]
+    if len(scores) < len(timed) * 0.8 or not all(math.isfinite(s) for s in scores) or statistics.median(scores) < 0.35:
+        return None
+    a, b = timed[0]["start"] - start, timed[-1]["end"] - end
+    if abs(a - b) > max(0.65, (end - start) * 0.20) or max(abs(a), abs(b)) > 3.5:
+        return None
+    return (a + b) / 2
+
+
+def try_timed_lyrics(payload, vocals_path, device, language_override=None, pre_align_cleanup=None, expected_lines=None):
+    segments = parse_timing(payload)
+    if not segments:
+        return None
+    if payload.get("language_hint") == "ja" and not any(
+            "ぁ" <= ch <= "ヶ" or cjk._is_kanji(ch)
+            for seg in segments for ch in seg["text"]):
+        return None
+    if expected_lines:
+        expected = _key("".join(expected_lines))
+        actual = _key("".join(s["text"] for s in segments))
+        if not expected or not actual or max(len(expected), len(actual)) > 15000:
+            return None
+        if SequenceMatcher(None, expected, actual, autojunk=False).ratio() < 0.97:
+            return None
+    audio = load_audio(vocals_path)
+    duration = len(audio) / ALIGNMENT_SAMPLE_RATE
+    try:
+        recording = float(payload["duration"])
+        # An offset is not a tempo/arrangement correction. Only use trusted
+        # word timing for essentially the same length and in-range timeline.
+        if not math.isfinite(recording) or abs(recording - duration) > 3.0 or segments[-1]["end"] > duration + 3.5:
+            return None
+        language = _language("".join(s["text"] for s in segments), payload.get("language_hint"), language_override)
+        progress(75, "Checking first lyric line timing...")
+        offset = _first_line_offset(segments[0], audio, language, device, pre_align_cleanup)
+        if offset is None or segments[0]["start"] + offset < -0.05 or segments[-1]["end"] + offset > duration + 0.05:
+            return None
+        for segment in segments:
+            for word in segment["words"]:
+                word["start"] = round(max(0., word["start"] + offset), 3)
+                word["end"] = round(min(duration, word["end"] + offset), 3)
+            segment["start"], segment["end"] = segment["words"][0]["start"], segment["words"][-1]["end"]
+            # No duplicate reading on already romanized Japanese text.
+            if cjk.is_supported_lang(language) and (language != "ja" or any(
+                    "ぁ" <= c <= "ヶ" or cjk._is_kanji(c) for c in segment["text"])):
+                cjk.attach_reading(segment["words"], language, line=segment["text"])
+        progress(90, f"Provider word timings verified ({offset:+.2f}s offset)")
+        return {"language": language, "segments": segments, "source": "lyrics"}
+    except Exception as error:
+        print(f"[nightingale:LOG] Could not verify provider timing ({type(error).__name__}); realigning", flush=True)
+        return None

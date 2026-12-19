@@ -7,6 +7,7 @@ const KEY_DETECT_PY: &str = include_str!("../analyzer/key_detect.py");
 const STEMS_PY: &str = include_str!("../analyzer/stems.py");
 const MODEL_DOWNLOAD_PY: &str = include_str!("../analyzer/model_download.py");
 const QWEN_ASR_PY: &str = include_str!("../analyzer/qwen_asr.py");
+const PROVIDER_TIMING_PY: &str = include_str!("../analyzer/provider_timing.py");
 const SHORT_EDIT_PY: &str = include_str!("../analyzer/short_edit.py");
 const TRANSCRIBE_PY: &str = include_str!("../analyzer/transcribe.py");
 const QWEN_ALIGN_PY: &str = include_str!("../analyzer/qwen_align.py");
@@ -32,6 +33,7 @@ const FILES: &[(&str, &str)] = &[
     ("model_download.py", MODEL_DOWNLOAD_PY),
     ("transcribe.py", TRANSCRIBE_PY),
     ("short_edit.py", SHORT_EDIT_PY),
+    ("provider_timing.py", PROVIDER_TIMING_PY),
     ("qwen_asr.py", QWEN_ASR_PY),
     ("align.py", ALIGN_PY),
     ("qwen_align.py", QWEN_ALIGN_PY),

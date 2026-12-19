@@ -120,6 +120,24 @@ def transcribe_or_align(
                 detect_instrumental=detect_instrumental,
                 remix_lyrics_path=lyrics_path,
             )
+        timing = lyrics_data.get("timed_lyrics")
+        if timing:
+            from provider_timing import try_timed_lyrics
+            result = try_timed_lyrics(timing, vocals_path, device, language_override, pre_align_cleanup,
+                                      expected_lines=lyrics_data.get("lines"))
+            if result is not None:
+                result["lyrics_provider"] = lyrics_data.get("lyrics_provider")
+                return result
+            # Romanized Japanese cannot be force-aligned as written kana.
+            # If its timing cannot be verified, use actual audio recognition.
+            if timing.get("format") == "mugen" and timing.get("language_hint") == "ja":
+                import cjk
+                text = "".join(lyrics_data.get("lines", []))
+                if not any("ぁ" <= ch <= "ヶ" or cjk._is_kanji(ch) for ch in text):
+                    print("[nightingale:LOG] Unverified romanized karaoke; using ASR", flush=True)
+                    return transcribe_vocals(vocals_path, audio_path, device,
+                        language_override=language_override, pre_align_cleanup=pre_align_cleanup,
+                        detect_instrumental=detect_instrumental)
         print(f"[nightingale:LOG] Using pre-fetched lyrics: {lyrics_path}", flush=True)
         result = align_lyrics(
             lyrics_path, vocals_path, device,

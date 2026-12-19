@@ -190,7 +190,7 @@ jobs:
           python-version: '3.11'
       - name: Test analyzer without downloading models
         run: |
-          python -m pip install numpy
+          python -m pip install numpy pyyaml
           python -m unittest discover -s app-core/analyzer/tests
       - name: Test server, API, and core regressions
         run: |

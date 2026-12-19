@@ -336,6 +336,39 @@ class IntegrationTests(unittest.TestCase):
             finally:
                 sys.modules.pop("transcribe", None)
 
+    def test_mixed_chunk_english_gets_independent_acoustic_gap(self):
+        gpu = types.SimpleNamespace(hard_free_gpu=Mock())
+        compat = types.SimpleNamespace(progress=Mock(), align_with_fallback=Mock(),
+                                       get_align_backend=lambda: "wav2vec2")
+        raw = [{"text": "あい test signal\ncheck now うえ", "start": 0, "end": 10}]
+
+        def fake_align(segments, audio, lang, device, cleanup, model_name=None):
+            if lang == "ja":
+                self.assertEqual(segments[0]["text"], "あいうえ")
+                return {"segments": [{"words": [
+                    {"word": letter, "start": start, "end": start+.5, "score": .9}
+                    for letter, start in zip("あいうえ", [0., .5, 8., 8.5])]}]}
+            self.assertEqual(len(segments), 1)
+            self.assertEqual(segments[0]["text"], "test signal check now")
+            self.assertAlmostEqual(segments[0]["start"], .65)
+            self.assertAlmostEqual(segments[0]["end"], 8.35)
+            return {"segments": [{"words": [
+                {"word": word, "start": start, "end": start+.5, "score": .9}
+                for word, start in zip(segments[0]["text"].split(), [2.,3.,4.,5.])]}]}
+
+        compat.align_with_fallback.side_effect = fake_align
+        with patch.dict(sys.modules, {"gpu": gpu, "analyzer_compat": compat}):
+            import transcribe
+            try:
+                with patch.object(transcribe.cjk, "to_alignment_text", side_effect=lambda text, lang: text), \
+                     patch.object(transcribe, "_retokenize_cjk", side_effect=lambda raw, aligned, lang: [
+                         word for seg in aligned for word in seg["words"]]):
+                    result = transcribe._align_and_build(raw, np.zeros(10*SR), "ja", "cpu")
+                self.assertEqual([s["text"] for s in result["segments"]], ["あい", "test signal check now", "うえ"])
+                self.assertEqual([s["start"] for s in result["segments"]], [0.,2.,8.])
+            finally:
+                sys.modules.pop("transcribe", None)
+
     def test_recognized_japanese_cannot_succeed_with_no_timed_lyrics(self):
         gpu = types.SimpleNamespace(hard_free_gpu=Mock())
         compat = types.SimpleNamespace(progress=Mock(), align_with_fallback=Mock(),

@@ -113,12 +113,13 @@ def _try_short_edit_lyrics(references_path, lyrics_output, raw_segments, full_au
             # Never replace an existing sidecar with a background suggestion.
             if not os.path.exists(lyrics_output):
                 try:
-                    short_edit.publish_verified_lyrics(lyrics_output, selected, reference.get("provider"))
+                    short_edit.publish_verified_lyrics(lyrics_output, selected, reference.get("provider"),
+                                                       reference.get("variant", "short_edit"))
                 except OSError as error:
                     print(f"[nightingale:LOG] Could not cache verified short-edit lyrics: {error}", flush=True)
             result["source"] = "lyrics"
             result["lyrics_provider"] = reference.get("provider")
-            result["lyrics_variant"] = "short_edit"
+            result["lyrics_variant"] = reference.get("variant", "short_edit")
             return result
         except Exception as error:
             # Do not load another alignment model for each alternate provider
@@ -372,6 +373,142 @@ def _align_japanese_with_english(raw_segments, audio, device, pre_align_cleanup)
     return {"language": "ja", "segments": output}
 
 
+def _script_runs(text):
+    """Partition Latin phrases and Japanese text without estimating time."""
+    text = unicodedata.normalize("NFKC", text)
+    pattern = r"[A-Za-z][A-Za-z0-9'’]*(?:[ \t.,!?;:/\-]+[A-Za-z][A-Za-z0-9'’]*)*"
+    runs = []
+    pos = 0
+    for match in re.finditer(pattern, text):
+        if text[pos:match.start()].strip():
+            runs.append(("ja", text[pos:match.start()].strip()))
+        runs.append(("en", match.group().strip()))
+        pos = match.end()
+    tail = text[pos:].strip()
+    if tail:
+        if runs and not any(ch.isalnum() for ch in tail):
+            lang, previous = runs[-1]
+            runs[-1] = lang, previous + tail
+        else:
+            runs.append(("ja", tail))
+    return runs
+
+
+def _has_mixed_japanese(text):
+    runs = _script_runs(text)
+    return any(lang == "en" for lang, _ in runs) and any(
+        lang == "ja" and any(cjk._is_kanji(c) or "ぁ" <= c <= "ヶ" for c in run)
+        for lang, run in runs)
+
+
+def _align_mixed_japanese(raw_segments, audio, device, pre_align_cleanup):
+    """First place kana runs acoustically. Use gaps between their anchors
+    as English CTC search windows; never attach an English sentence to a
+    neighboring kana character or divide a chunk in proportion to text."""
+    from wav2vec2_align import NoAlignmentError
+
+    chunks = []
+    ja_inputs = []
+    for seg in raw_segments:
+        runs = _script_runs(seg["text"])
+        if not any(lang == "en" for lang, _ in runs):
+            runs = [("ja", seg["text"])]
+        parts = []
+        for lang, surface in runs:
+            clean = cjk.to_alignment_text(surface, "ja") if lang == "ja" else surface
+            if clean.strip():
+                if parts and lang == "en" and parts[-1]["lang"] == "en":
+                    parts[-1]["text"] += " " + clean
+                    parts[-1]["surface"] += " " + surface
+                else:
+                    parts.append({"lang": lang, "surface": surface, "text": clean})
+        if not parts:
+            continue
+        chunk = {"start": seg["start"], "end": seg["end"], "parts": parts}
+        chunks.append(chunk)
+        kana = "".join(part["text"] for part in parts if part["lang"] == "ja")
+        if kana:
+            ja_inputs.append((chunk, {"text": kana, "start": seg["start"], "end": seg["end"]}))
+
+    def align_batch(inputs, lang):
+        if not inputs:
+            return []
+        try:
+            result = align_with_fallback(inputs, audio, lang, device, pre_align_cleanup,
+                                         model_name=cjk.align_model_for(lang))
+        except NoAlignmentError:
+            return [None] * len(inputs)
+        outputs = result.get("segments", [])
+        if len(outputs) != len(inputs):
+            raise RuntimeError(f"{lang} code-switch alignment segment count differs")
+        return outputs
+
+    def anchored(words):
+        return [w for w in words if w.get("start") is not None and w.get("end") is not None
+                and w["end"] > w["start"]]
+
+    for (chunk, _), aligned in zip(ja_inputs, align_batch([item for _, item in ja_inputs], "ja")):
+        if not aligned:
+            continue
+        stream = aligned.get("words", [])
+        cursor = 0
+        for part in chunk["parts"]:
+            if part["lang"] != "ja":
+                continue
+            # Direct CTC emits one entry for each kana (including unaligned).
+            count = len(part["text"])
+            chars = stream[cursor:cursor + count]
+            cursor += count
+            hits = anchored(chars)
+            if not hits or len(chars) != count:
+                continue
+            part["anchors"] = hits[0]["start"], hits[-1]["end"]
+            words = _retokenize_cjk([{"_orig_text": part["surface"], "text": part["text"],
+                                       "start": hits[0]["start"], "end": hits[-1]["end"]}],
+                                    [{"words": chars, "start": hits[0]["start"],
+                                      "end": hits[-1]["end"]}], "ja")
+            part["display"] = _build_segments(words, is_cjk=True)
+
+    en_inputs = []
+    for chunk in chunks:
+        parts = chunk["parts"]
+        for i, part in enumerate(parts):
+            if part["lang"] != "en":
+                continue
+            if any(p["lang"] == "ja" for p in parts) and not any("anchors" in p for p in parts):
+                continue
+            left = next((p["anchors"][1] for p in reversed(parts[:i]) if "anchors" in p), chunk["start"])
+            right = next((p["anchors"][0] for p in parts[i+1:] if "anchors" in p), chunk["end"])
+            # A small acoustic margin accounts for kana CTC endpoints. If
+            # there's no viable window, do not fabricate English timing.
+            start = max(chunk["start"], left - 0.35)
+            end = min(chunk["end"], right + 0.35)
+            if end - start >= 0.25:
+                part["gap"] = (left, right)
+                en_inputs.append((part, {"text": part["text"], "start": start, "end": end}))
+    for (part, raw), aligned in zip(en_inputs, align_batch([item for _, item in en_inputs], "en")):
+        if not aligned or not anchored(aligned.get("words", [])):
+            continue
+        _recover_dropped_words([raw], [aligned])
+        words = remove_hallucinated_words(_interpolate_words([aligned]))
+        left, right = part["gap"]
+        # The acoustic margin is for recognition only; avoid displaying
+        # English words simultaneously with adjacent anchored Japanese.
+        for word in words:
+            word["start"] = max(left, word["start"])
+            word["end"] = min(right, word["end"])
+        words = [w for w in words if w["end"] > w["start"]]
+        if words:
+            part["display"] = _build_segments(words, is_cjk=False)
+    output = [seg for chunk in chunks for part in chunk["parts"] for seg in part.get("display", [])]
+    output.sort(key=lambda seg: seg["start"])
+    if not output:
+        raise RuntimeError("No timed lyrics recovered for mixed Japanese/English vocals")
+    print(f"[nightingale:LOG] Mixed-script alignment: {len(en_inputs)} English acoustic windows", flush=True)
+    progress(90, f"Transcription complete: {len(output)} segments, lang=ja")
+    return {"language": "ja", "segments": output}
+
+
 def _align_and_build(raw_segments: list[dict], audio, language: str, device: str, pre_align_cleanup=None) -> dict:
     """Run forced alignment, interpolate unaligned words, and build final segments."""
     align_device = "cpu" if device == "mps" else device
@@ -388,6 +525,8 @@ def _align_and_build(raw_segments: list[dict], audio, language: str, device: str
             flush=True,
         )
 
+    if language == "ja" and any(_has_mixed_japanese(seg.get("text", "")) for seg in raw_segments):
+        return _align_mixed_japanese(raw_segments, audio, align_device, pre_align_cleanup)
     if language == "ja" and any(_english_only(seg.get("text", "")) for seg in raw_segments):
         return _align_japanese_with_english(raw_segments, audio, align_device, pre_align_cleanup)
 
