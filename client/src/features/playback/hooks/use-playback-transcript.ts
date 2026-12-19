@@ -55,6 +55,9 @@ export function usePlaybackTranscript(fileHash: string, instrumental = false) {
     };
   }, [fileHash, instrumental]);
 
-  const segments = useMemo(() => splitLongSegments(convertChineseLyrics(rawSegments, language, script)), [rawSegments, language, script]);
+  const segments = useMemo(() => {
+    const converted = convertChineseLyrics(rawSegments, language, script);
+    return language === 'mul' ? converted : splitLongSegments(converted);
+  }, [rawSegments, language, script]);
   return { segments, transcriptSource, lyricsProvider, lyricsVariant, language, isReady, error };
 }

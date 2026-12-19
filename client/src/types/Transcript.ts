@@ -5,6 +5,7 @@ export type Word = {
   score?: number;
   estimated?: boolean;
   reading?: string;
+  language?: string;
 };
 
 export type Segment = {

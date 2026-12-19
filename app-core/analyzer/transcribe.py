@@ -664,6 +664,12 @@ def _align_and_build(raw_segments: list[dict], audio, language: str, device: str
     align_device = "cpu" if device == "mps" else device
     is_cjk = cjk.is_cjk(language)
 
+    from multilingual import needs_multilingual, align_multilingual_lyrics
+    lines = [segment.get("text", "") for segment in raw_segments]
+    if needs_multilingual(lines):
+        windows = [(segment["start"], segment["end"]) for segment in raw_segments]
+        return align_multilingual_lyrics(lines, audio, windows[0][0], windows[-1][1], windows, pre_align_cleanup)
+
     if get_align_backend() == "qwen":
         import qwen_align
     if get_align_backend() == "qwen" and qwen_align.is_supported(language):

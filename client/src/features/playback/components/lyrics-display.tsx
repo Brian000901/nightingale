@@ -14,6 +14,7 @@ import {
   WORD_HIGHLIGHT_LEAD,
 } from '@/features/playback/utils/lyrics-gap';
 import { cn } from '@/shared/utils/cn';
+import { romanizationEnabled } from '@/features/playback/utils/romanization';
 import type { AppConfig } from '@/types/AppConfig';
 import type { Segment, Word } from '@/types/Transcript';
 
@@ -114,13 +115,14 @@ function updateCountdown(el: HTMLSpanElement | null, showCountdown: boolean, tim
 type WordTokenProps = {
   word: Word;
   hasReading: boolean;
+  reading?: string;
   isLast: boolean;
   readingClass: string;
   refSetter?: (el: HTMLSpanElement | null) => void;
   style: WordStyle;
 };
 
-function WordToken({ word, hasReading, isLast, readingClass, refSetter, style }: WordTokenProps) {
+function WordToken({ word, hasReading, reading, isLast, readingClass, refSetter, style }: WordTokenProps) {
   return (
     <span
       ref={refSetter}
@@ -129,7 +131,7 @@ function WordToken({ word, hasReading, isLast, readingClass, refSetter, style }:
     >
       {hasReading && (
         <span className={`block leading-tight font-medium opacity-80 ${readingClass}`}>
-          {word.reading ?? '\u00A0'}
+          {reading ?? '\u00A0'}
         </span>
       )}
       <span>{word.word}</span>
@@ -230,6 +232,7 @@ type LyricsDisplayProps = {
   horizontalPosition?: LyricsHorizontalPosition | null;
   scale?: number | null;
   showRomanization: boolean;
+  romanizationSettings?: AppConfig | null;
 };
 
 const lyricPositions = (props: LyricsDisplayProps) => ({
@@ -349,8 +352,11 @@ function LyricsDisplayImpl(props: LyricsDisplayProps) {
   const seg = segments[segIdx];
   const nextSeg = segIdx + 1 < segments.length ? segments[segIdx + 1] : null;
 
-  const segHasReading = showRomanization && seg.words.some(hasReading);
-  const nextHasReading = showRomanization && (nextSeg?.words.some(hasReading) ?? false);
+  const visibleReading = (word: Word) => showRomanization && hasReading(word)
+    && (!word.language || romanizationEnabled(word.language, props.romanizationSettings))
+    ? word.reading : undefined;
+  const segHasReading = seg.words.some((word) => visibleReading(word) !== undefined);
+  const nextHasReading = nextSeg?.words.some((word) => visibleReading(word) !== undefined) ?? false;
 
   return (
     <div
@@ -381,6 +387,7 @@ function LyricsDisplayImpl(props: LyricsDisplayProps) {
                 key={wordKey(word)}
                 word={word}
                 hasReading={segHasReading}
+                reading={visibleReading(word)}
                 isLast={wi === seg.words.length - 1}
                 readingClass="text-[0.4em]"
                 refSetter={(el) => {
@@ -408,6 +415,7 @@ function LyricsDisplayImpl(props: LyricsDisplayProps) {
                 key={wordKey(word)}
                 word={word}
                 hasReading={nextHasReading}
+                reading={visibleReading(word)}
                 isLast={wi === nextSeg.words.length - 1}
                 readingClass="text-[0.467em]"
                 style={nextLineStyle(word)}

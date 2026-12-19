@@ -201,6 +201,11 @@ def parse_timing(payload):
 def _language(text, hint, override=None):
     if override and override not in ("auto", "unknown", "und"):
         return override
+    if hint == "ja" and not cjk._has_hangul(text):
+        return "ja"
+    from multilingual import needs_multilingual, dominant_script_language
+    if needs_multilingual([text]):
+        return dominant_script_language(text)
     if any("ぁ" <= ch <= "ヶ" for ch in text):
         return "ja"
     if any(cjk._is_kanji(ch) for ch in text):
@@ -287,8 +292,13 @@ def _provider_line_offset(segments, audio, language, device, cleanup):
     lines corroborate a common offset. Batch one language to load CTC once.
     """
     duration = len(audio) / ALIGNMENT_SAMPLE_RATE
+    from multilingual import needs_multilingual, dominant_script_language
+    multilingual = needs_multilingual([segment["text"] for segment in segments])
     candidates = []
     for segment in segments:
+        # Mixed-script text cannot be a reliable monolingual CTC anchor.
+        if multilingual and (needs_multilingual([segment["text"]]) or dominant_script_language(segment["text"]) != language):
+            continue
         anchor = _anchor_window(segment, language, duration)
         if anchor is not None and anchor[0] == language:
             candidates.append((segment, anchor[1]))

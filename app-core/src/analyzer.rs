@@ -383,14 +383,29 @@ fn stop_idle_server() -> Option<u32> {
 
 struct AnalyzerState {
     queue: VecDeque<String>,
+    playback_requests: HashSet<String>,
     active_hash: Option<String>,
     cancelled: HashSet<String>,
     worker_running: bool,
 }
 
+impl AnalyzerState {
+    fn pop_next(&mut self) -> Option<String> {
+        let next = self
+            .queue
+            .iter()
+            .position(|hash| self.playback_requests.contains(hash))
+            .unwrap_or(0);
+        let hash = self.queue.remove(next)?;
+        self.playback_requests.remove(&hash);
+        Some(hash)
+    }
+}
+
 static ANALYZER: LazyLock<Mutex<AnalyzerState>> = LazyLock::new(|| {
     Mutex::new(AnalyzerState {
         queue: VecDeque::new(),
+        playback_requests: HashSet::new(),
         active_hash: None,
         cancelled: HashSet::new(),
         worker_running: false,
@@ -541,7 +556,7 @@ where
     }
 }
 
-fn enqueue_hashes(mut hashes: Vec<String>, skip_persisted: bool) -> usize {
+fn enqueue_hashes(mut hashes: Vec<String>, skip_persisted: bool, playback_request: bool) -> usize {
     hashes.retain(|hash| !is_usdx_song(hash));
     let persisted = skip_persisted.then(AnalysisQueue::load);
     let mut state = lock_unpoisoned(&ANALYZER);
@@ -554,9 +569,13 @@ fn enqueue_hashes(mut hashes: Vec<String>, skip_persisted: bool) -> usize {
         {
             continue;
         }
-        if state.active_hash.as_deref() != Some(&file_hash)
-            && !state.queue.iter().any(|hash| hash == &file_hash)
-        {
+        if state.active_hash.as_deref() == Some(&file_hash) {
+            continue;
+        }
+        if playback_request {
+            state.playback_requests.insert(file_hash.clone());
+        }
+        if !state.queue.iter().any(|hash| hash == &file_hash) {
             state.queue.push_back(file_hash.clone());
             newly_queued.push(file_hash);
         }
@@ -580,7 +599,13 @@ fn enqueue_hashes(mut hashes: Vec<String>, skip_persisted: bool) -> usize {
 }
 
 pub(crate) fn enqueue_one(file_hash: &str) {
-    enqueue_hashes(vec![file_hash.to_string()], false);
+    enqueue_hashes(vec![file_hash.to_string()], false, false);
+}
+
+/// Let a live song request run before queued background library analysis.
+/// The current GPU job keeps running and live requests retain their FIFO order.
+pub fn enqueue_playback_request(file_hash: &str) {
+    enqueue_hashes(vec![file_hash.to_string()], false, true);
 }
 
 pub fn enqueue(target: SongTarget) -> Result<usize, String> {
@@ -592,7 +617,7 @@ pub fn enqueue(target: SongTarget) -> Result<usize, String> {
             true,
         ),
     };
-    Ok(enqueue_hashes(hashes, skip_persisted))
+    Ok(enqueue_hashes(hashes, skip_persisted, false))
 }
 
 pub fn cancel_analysis(target: SongTarget) -> Result<usize, String> {
@@ -619,6 +644,7 @@ pub fn cancel_analysis(target: SongTarget) -> Result<usize, String> {
         }
 
         state.queue.retain(|queued_hash| queued_hash != &hash);
+        state.playback_requests.remove(&hash);
         let persisted_analyzing = matches!(
             persisted.entries.get(&hash),
             Some(QueuedStatus::Analyzing(_))
@@ -865,7 +891,7 @@ fn spawn_worker() {
         loop {
             let file_hash = {
                 let mut state = lock_unpoisoned(&ANALYZER);
-                match state.queue.pop_front() {
+                match state.pop_next() {
                     Some(hash) => {
                         state.active_hash = Some(hash.clone());
                         hash
@@ -1453,6 +1479,27 @@ fn send_and_monitor(
     }
 }
 
+
+#[cfg(test)]
+#[test]
+fn playback_requests_run_before_background_analysis() {
+    let mut state = AnalyzerState {
+        queue: ["library-1", "request-1", "library-2", "request-2"]
+            .into_iter().map(str::to_owned).collect(),
+        playback_requests: ["request-1", "request-2"]
+            .into_iter().map(str::to_owned).collect(),
+        active_hash: Some("current".into()),
+        cancelled: HashSet::new(),
+        worker_running: true,
+    };
+    assert_eq!(state.pop_next().as_deref(), Some("request-1"));
+    assert_eq!(state.pop_next().as_deref(), Some("request-2"));
+    assert_eq!(state.pop_next().as_deref(), Some("library-1"));
+    assert_eq!(state.pop_next().as_deref(), Some("library-2"));
+    assert!(state.pop_next().is_none());
+    assert!(state.playback_requests.is_empty());
+    assert_eq!(state.active_hash.as_deref(), Some("current"));
+}
 
 #[cfg(test)]
 #[test]

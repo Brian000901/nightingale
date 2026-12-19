@@ -261,7 +261,8 @@ function PlaybackLayout({
         verticalPosition={lyricsVerticalPosition}
         horizontalPosition={lyricsHorizontalPosition}
         scale={lyricsScale}
-        showRomanization={romanizationEnabled(transcript.language, config)}
+        showRomanization={transcript.language === 'mul' || romanizationEnabled(transcript.language, config)}
+        romanizationSettings={config}
       />
 
       {!started && <LoadingScreen song={song} />}

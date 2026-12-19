@@ -27,6 +27,7 @@ export const LANGUAGES = [
 const LANGUAGE_NAMES = new Map<string, TranslationKey>(LANGUAGES);
 
 export function getLanguageName(language: string): string {
+  if (language.toLowerCase() === 'mul') return t('languages.multilingual');
   const key = LANGUAGE_NAMES.get(language.toLowerCase());
   return key !== undefined ? t(key) : language.toUpperCase();
 }

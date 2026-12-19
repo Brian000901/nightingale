@@ -1,5 +1,5 @@
 use super::{ApiError, CmdResult, CommandError, CommandState, EventEmitter, deserialize, serde_err};
-use app_core::{AnalysisQueue, QueuedStatus, SongTarget, SongsStore};
+use app_core::{AnalysisQueue, QueuedStatus, SongsStore};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -154,7 +154,7 @@ async fn run(state: &CommandState, id: &str, url: &str, owner: Option<&str>, ins
         }
         if !app_core::is_ready() { return Err("analyzer_not_ready".into()); }
         // The existing analyzer has exactly one worker for the whole host.
-        app_core::enqueue(SongTarget::Hashes { hashes: vec![hash.clone()] }).map_err(|_| failure())?;
+        app_core::enqueue_playback_request(&hash);
     }
     let deadline = tokio::time::Instant::now() + Duration::from_secs(7200);
     loop {

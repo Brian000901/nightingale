@@ -138,13 +138,15 @@ def transcribe_or_align(
                                     language_override=language_override, song_title=song_title,
                                     pre_align_cleanup=pre_align_cleanup, detect_instrumental=detect_instrumental)
         windows_override = None
-        if isinstance(timing, dict) and timing.get("format") in ("youtube_cc_lines", "provider_line_windows"):
+        from multilingual import needs_multilingual
+        complex_lyrics = needs_multilingual(lyrics_data.get("lines", []))
+        if not complex_lyrics and isinstance(timing, dict) and timing.get("format") in ("youtube_cc_lines", "provider_line_windows"):
             from provider_timing import calibrate_line_windows
             windows_override = calibrate_line_windows(
                 timing, vocals_path, device, language_override, pre_align_cleanup,
                 expected_lines=lyrics_data.get("lines"),
             )
-        elif timing:
+        elif timing and not complex_lyrics:
             from provider_timing import try_timed_lyrics
             result = try_timed_lyrics(timing, vocals_path, device, language_override, pre_align_cleanup,
                                       expected_lines=lyrics_data.get("lines"))

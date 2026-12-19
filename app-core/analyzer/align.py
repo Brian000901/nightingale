@@ -81,6 +81,15 @@ def align_lyrics(
 
     a_device = align_device_for(device)
 
+    from multilingual import needs_multilingual, align_multilingual_lyrics, source_windows
+    if needs_multilingual(clean_lines):
+        progress(58, "Multilingual lyrics detected...")
+        candidate = source_windows(lyrics_data.get("timed_lyrics"), clean_lines, duration_secs)
+        result = align_multilingual_lyrics(clean_lines, audio, vocal_start, vocal_end,
+                                            line_windows, pre_align_cleanup, candidate)
+        progress(90, f"Multilingual alignment complete: {len(result['segments'])} lines")
+        return result
+
     import qwen_asr
     if language_override and language_override.strip().lower() not in ("unknown", "und", "auto", ""):
         language = qwen_asr.language_code(language_override) or language_override

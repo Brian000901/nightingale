@@ -358,7 +358,13 @@ def verify_recording_excerpt(references, original_audio_path, duration, language
                                  "words": [{"word": line["text"], "start": start, "end": end, "estimated": True}]})
             if len(segments) < 2:
                 continue
-            language = _language("".join(s["text"] for s in segments), None, language_override)
+            from multilingual import needs_multilingual, _reading
+            if needs_multilingual([s["text"] for s in segments]):
+                language = "mul"
+                for segment in segments:
+                    _reading(segment["words"][0])
+            else:
+                language = _language("".join(s["text"] for s in segments), None, language_override)
             print(f"[nightingale:LOG] Verified identical recording excerpt (offset={offset:+.3f}s), "
                   f"{len(segments)} timed lines, language={language}", flush=True)
             result = {"language": language, "segments": segments, "source": "lyrics",

@@ -67,7 +67,7 @@ def _pick_dtype(device: str):
     return torch.bfloat16 if device == "cuda" else torch.float32
 
 
-def qwen_align(raw_segments, audio, language: str, device: str) -> dict:
+def qwen_align(raw_segments, audio, language: str | None, device: str) -> dict:
     """Align ``raw_segments`` to ``audio`` with Qwen3-ForcedAligner.
 
     ``audio`` is a 16kHz mono waveform (numpy array or 1-D tensor). Each segment
@@ -76,7 +76,7 @@ def qwen_align(raw_segments, audio, language: str, device: str) -> dict:
     time. Returns a whisperx-shaped dict; OOM errors propagate so the caller can
     retry on CPU, and :class:`QwenUnsupportedError` signals a wav2vec2 fallback.
     """
-    if language not in SUPPORTED_LANGS:
+    if language is not None and language not in SUPPORTED_LANGS:
         raise QwenUnsupportedError(f"language '{language}' not supported by qwen aligner")
 
     if torch.is_tensor(audio):
@@ -196,7 +196,7 @@ def qwen_align(raw_segments, audio, language: str, device: str) -> dict:
     return {"segments": aligned_segments, "word_segments": word_segments}
 
 
-def qwen_align_with_cpu_fallback(raw_segments, audio, language: str, pre_align_cleanup=None) -> dict:
+def qwen_align_with_cpu_fallback(raw_segments, audio, language: str | None, pre_align_cleanup=None) -> dict:
     """Run :func:`qwen_align` on the best available device, retrying on CPU if the
     accelerator runs out of memory.
 

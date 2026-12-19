@@ -23,6 +23,7 @@ const HALLUCINATION_PY: &str = include_str!("../analyzer/hallucination.py");
 const ANALYZER_COMPAT_PY: &str = include_str!("../analyzer/analyzer_compat.py");
 const GPU_PY: &str = include_str!("../analyzer/gpu.py");
 const CJK_PY: &str = include_str!("../analyzer/cjk.py");
+const MULTILINGUAL_PY: &str = include_str!("../analyzer/multilingual.py");
 
 const FILES: &[(&str, &str)] = &[
     ("analyze.py", ANALYZE_PY),
@@ -48,6 +49,7 @@ const FILES: &[(&str, &str)] = &[
     ("analyzer_compat.py", ANALYZER_COMPAT_PY),
     ("gpu.py", GPU_PY),
     ("cjk.py", CJK_PY),
+    ("multilingual.py", MULTILINGUAL_PY),
 ];
 
 pub(crate) fn write_scripts(dir: &Path) -> std::io::Result<()> {
