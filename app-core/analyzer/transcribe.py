@@ -3,6 +3,7 @@
 import re
 import json
 import os
+import tempfile
 import unicodedata
 from difflib import SequenceMatcher
 
@@ -56,8 +57,8 @@ def transcribe_vocals(
         seg["end"] = round(seg["end"] + offset, 3)
     hard_free_gpu("qwen3_asr_before_alignment")
     if remix_lyrics_path:
-        # Reuse these ASR chunks if the original is not actually sung in the
-        # remix. Never force-align unrelated lyrics just to get timestamps.
+        # Prefer the original only if it matches, then YouTube automatic CC.
+        # Reuse these ASR chunks when neither source yields usable alignment.
         checked = _try_remix_lyrics(remix_lyrics_path, raw_segments, duration_secs,
                                     vocals_path, device, language_override, pre_align_cleanup)
         if checked is not None:
@@ -102,28 +103,64 @@ def _try_remix_lyrics(path, raw_segments, duration_secs, vocals_path, device,
     try:
         with open(path, "r", encoding="utf-8") as f:
             reference = json.load(f)
-        if not _remix_words_match(reference.get("lines", []),
-                                  _filter_hallucinations(raw_segments, duration_secs)):
-            print("[nightingale:LOG] Original lyrics do not match remix vocals; using ASR", flush=True)
-            _discard_unverified_remix(path)
-            return None
-
-        from align import align_lyrics
-        print("[nightingale:LOG] Original lyrics match remix vocals; realigning without source timings", flush=True)
-        result = align_lyrics(path, vocals_path, device, language_override=language_override,
-                              pre_align_cleanup=pre_align_cleanup)
-        if not result.get("segments"):
-            raise ValueError("Remix alignment returned no segments")
-        # Only successful verification and alignment promote the candidate
-        # to the regular lyric cache. The original timestamps are never used.
-        reference.pop("verify_remix", None)
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(reference, f, ensure_ascii=False, indent=2)
-        return result
-    except Exception as error:
-        print(f"[nightingale:LOG] Remix lyric verification/alignment failed: {error}; using ASR", flush=True)
+        if not isinstance(reference, dict):
+            raise ValueError("Invalid pending remix lyrics")
+    except (OSError, ValueError) as error:
+        print(f"[nightingale:LOG] Could not load pending remix lyrics: {error}; using ASR", flush=True)
         _discard_unverified_remix(path)
         return None
+
+    try:
+        if _remix_words_match(reference.get("lines", []),
+                              _filter_hallucinations(raw_segments, duration_secs)):
+            from align import align_lyrics
+            print("[nightingale:LOG] Original lyrics match remix vocals; realigning without source timings", flush=True)
+            result = align_lyrics(path, vocals_path, device, language_override=language_override,
+                                  pre_align_cleanup=pre_align_cleanup)
+            if not result.get("segments"):
+                raise ValueError("Remix alignment returned no segments")
+            # Only successful verification and alignment promote the original.
+            # Drop both the pending marker and the unused caption fallback.
+            _promote_remix_lyrics(path, reference["lines"])
+            return result
+        print("[nightingale:LOG] Original lyrics do not match remix vocals; trying automatic CC fallback", flush=True)
+    except Exception as error:
+        print(f"[nightingale:LOG] Remix lyric verification/alignment failed: {error}; trying automatic CC fallback", flush=True)
+
+    captions = reference.get("automatic_cc_fallback")
+    if isinstance(captions, list):
+        lines = [line.strip() for line in captions if isinstance(line, str) and line.strip()]
+        if lines:
+            try:
+                from align import align_lyrics
+                print("[nightingale:LOG] Realigning YouTube automatic captions after remix rejection", flush=True)
+                # Keep the original marked unverified while aligning. Only
+                # publish the caption cache if the fallback actually succeeds.
+                with tempfile.TemporaryDirectory(prefix=".remix-caption-", dir=os.path.dirname(os.path.abspath(path))) as tmp:
+                    candidate = os.path.join(tmp, "lyrics.json")
+                    with open(candidate, "w", encoding="utf-8") as f:
+                        json.dump({"lines": lines}, f, ensure_ascii=False, indent=2)
+                    result = align_lyrics(candidate, vocals_path, device, language_override=language_override,
+                                          pre_align_cleanup=pre_align_cleanup)
+                    if not result.get("segments"):
+                        raise ValueError("Automatic CC alignment returned no segments")
+                    os.replace(candidate, path)
+                    return result
+            except Exception as error:
+                print(f"[nightingale:LOG] Automatic CC fallback alignment failed: {error}", flush=True)
+
+    print("[nightingale:LOG] No usable remix lyrics or automatic CC; using existing ASR", flush=True)
+    _discard_unverified_remix(path)
+    return None
+
+
+def _promote_remix_lyrics(path, lines):
+    # Atomic replacement keeps the pending marker intact if a write fails.
+    with tempfile.TemporaryDirectory(prefix=".remix-lyrics-", dir=os.path.dirname(os.path.abspath(path))) as tmp:
+        candidate = os.path.join(tmp, "lyrics.json")
+        with open(candidate, "w", encoding="utf-8") as f:
+            json.dump({"lines": lines}, f, ensure_ascii=False, indent=2)
+        os.replace(candidate, path)
 
 
 def _build_result_from_raw_segments(
