@@ -37,7 +37,7 @@ const SMOKE_TEST_TIMEOUT_SECS: u64 = 10;
 const DOWNLOAD_CHUNK_BYTES: usize = 64 * 1024;
 const PROGRESS_EMIT_INTERVAL_MS: u64 = 120;
 const MAX_RETRY_ATTEMPTS: usize = 3;
-const USER_AGENT: &str = "Nightingale-ToolManager/1.5.0";
+const USER_AGENT: &str = concat!("Nightingale-ToolManager/", env!("CARGO_PKG_VERSION"));
 
 /// Resolution tier that provided a tool binary.
 /// Strict precedence: `Configured` > `Bundled` > `Managed` > `Path`.

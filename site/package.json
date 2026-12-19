@@ -1,7 +1,7 @@
 {
   "name": "nightingale-site",
   "type": "module",
-  "version": "1.5.0",
+  "version": "26.12.19",
   "private": true,
   "scripts": {
     "dev": "astro dev",

@@ -40,7 +40,7 @@ Detailed behavior, supported media formats, controls, analyzer options, and curr
 
 ## Get Nightingale
 
-**This fork:** [Beta releases](https://github.com/Brian000901/nightingale/releases) provide Windows x64 standalone and installer builds, plus a Linux x64 web server archive. [Actions builds](https://github.com/Brian000901/nightingale/actions/workflows/fork-build.yml) provide the same downloads without an extra ZIP wrapper. GitHub displays the SHA-256 digest of each release asset.
+**This fork:** [Beta releases](https://github.com/Brian000901/nightingale/releases) provide Windows x64 standalone and installer builds, plus a Linux x64 web server archive. [Actions builds](https://github.com/Brian000901/nightingale/actions/workflows/fork-build.yml) provide the same downloads without an extra ZIP wrapper. GitHub displays the SHA-256 digest of each release asset. Fork versions follow the calendar (YY.M.D), with beta tags such as `v26.12.19-beta.1`.
 
 Upstream distribution options:
 

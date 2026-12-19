@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       beta_tag:
-        description: 'Optional beta tag (e.g. v1.5.0-beta.2); leave blank for build only'
+        description: 'Optional date-based beta tag (e.g. v26.12.19-beta.1); leave blank for build only'
         type: string
         required: false
         default: ''
@@ -253,6 +253,8 @@ jobs:
             echo "Invalid beta tag: $tag" >&2
             exit 1
           fi
+          version=${tag#v}
+          bash .github/scripts/verify-version.sh "${version%-beta.*}"
           # Never publish binaries under a tag pointing at a different build.
           existing=$(git ls-remote --tags origin "refs/tags/$tag" "refs/tags/$tag^{}")
           if [[ -n "$existing" ]]; then

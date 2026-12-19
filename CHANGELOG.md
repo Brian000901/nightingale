@@ -2,14 +2,30 @@
 
 All notable changes to Nightingale are documented in this file.
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+Upstream releases use semantic versioning; this fork uses calendar versions (YY.M.D).
 
 The release pipeline (`.github/workflows/release.yml`) extracts the section
 matching the pushed tag (e.g. `v0.6.0` -> `## [0.6.0]`) and uses it as the
 GitHub Release body. If a section is missing the release is still created
 with a fallback body, but ideally every tagged version has its own entry
 below.
+
+## [26.12.19] - 2026-12-19
+
+### Features
+
+- Use date-based versions (YY.M.D) for this fork, with numbered beta release tags.
+- Support multilingual lyrics, including Chinese script conversion and per-language pronunciation settings.
+- Clear the queue request field after a successful submission and prevent duplicate requests with a 10-second cooldown.
+
+### Fixes
+
+- Improve Japanese language detection, lyric provider matching, full-version excerpt verification, and mixed Japanese/English word timing.
+- Validate YouTube manual caption languages against vocals before use, preserve verified native cue timings, and remove automatic YouTube captions.
+- Continue playback with the original video and a diagnostic when lyrics cannot be acquired.
+- Recover rotated YouTube cookie sessions and reuse Bilibili authentication when searching.
+- Prioritize songs requested for playback and avoid repeating stem separation when rejecting translated captions.
 
 ## [1.5.0] - 2026-12-08
 
