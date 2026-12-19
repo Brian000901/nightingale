@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::collections::HashMap;
 use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -103,7 +104,7 @@ const SIDECAR_LRC_MAX_BYTES: u64 = 1024 * 1024;
 // Matching is intentionally separate from transport: broad searches may return
 // unrelated tracks, which are useful for the manual picker but unsafe for ASR alignment.
 #[derive(Debug)]
-struct LrclibHints {
+struct LyricsSearchHints {
     titles: Vec<String>,
     translated_titles: Vec<String>,
     artists: Vec<String>,
@@ -111,6 +112,7 @@ struct LrclibHints {
     album: String,
     duration: f64,
     online: bool,
+    remix_fallback: bool,
 }
 
 // OpenCC's first-candidate single-character mapping (Apache-2.0). Fold
@@ -150,14 +152,25 @@ fn strip_feature_credit(title: &str) -> &str {
 }
 
 fn track_key(text: &str) -> String {
-    match_key(strip_feature_credit(text))
+    let title = strip_feature_credit(text);
+    let key = match_key(title);
+    // Symbol-only titles (e.g. currency symbols) must retain their identity,
+    // including when the only letters are in a trailing remix qualifier.
+    if key.is_empty() {
+        title.nfkc().flat_map(char::to_lowercase)
+            .filter(|c| !c.is_whitespace()).collect()
+    } else if let Some(base) = remix_base_title(title)
+        && match_key(base).is_empty()
+    {
+        format!("{}:{key}", track_key(base))
+    } else { key }
 }
 
 fn push_title(titles: &mut Vec<String>, title: &str) {
     // Search spellings are not comparison keys. A dot, bracket or semicolon
     // may be part of the official title (e.g. world.execute(me);).
     let title = title.trim();
-    if !match_key(title).is_empty() && !titles.iter().any(|old| old == title) {
+    if !track_key(title).is_empty() && !titles.iter().any(|old| old == title) {
         titles.push(title.to_owned());
     }
 }
@@ -296,6 +309,36 @@ fn version_label(text: &str) -> bool {
 // A standalone version qualifier after a separator is not a track name.
 // Longer actual titles containing a version, such as "Song (Live)", still
 // need to be separated from their artist.
+// Only explicit trailing remix qualifiers may be removed, never "remix"
+// in the middle of a song name or a different version such as a cover.
+// Full-width tilde and wave dash are common Japanese title delimiters.
+fn remix_label(text: &str) -> bool {
+    let normalized: String = text.nfkc().flat_map(char::to_lowercase).collect();
+    let words: Vec<_> = normalized.split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty()).collect();
+    words.last() == Some(&"remix")
+        && !words.iter().any(|w| matches!(*w, "cover" | "instrumental" | "karaoke" | "live" | "medley" | "mashup"))
+}
+
+fn remix_base_title(title: &str) -> Option<&str> {
+    let title = title.trim();
+    let base = [('(', ')'), ('[', ']'), ('（', '）'), ('【', '】'), ('［', '］'),
+        ('~', '~'), ('〜', '〜'), ('～', '～')]
+        .iter().find_map(|&(open, close)| {
+            let inner = title.strip_suffix(close)?;
+            let (base, label) = inner.rsplit_once(open)?;
+            remix_label(label).then_some(base)
+        })
+        .or_else(|| [" - ", " – ", " — ", " − "].iter().find_map(|sep| {
+            let (base, label) = title.rsplit_once(sep)?;
+            remix_label(label).then_some(base)
+        }))?.trim();
+    let base = [('「', '」'), ('『', '』'), ('《', '》'), ('“', '”'), ('"', '"')]
+        .iter().find_map(|&(open, close)| base.strip_prefix(open)?.strip_suffix(close))
+        .unwrap_or(base).trim();
+    (!base.is_empty() && !version_label(base)).then_some(base)
+}
+
 fn standalone_version_segment(text: &str) -> bool {
     matches!(match_key(text).as_str(),
         "live" | "remix" | "acoustic" | "cover" | "instrumental" | "remaster"
@@ -389,7 +432,7 @@ fn artist_parts(artist: &str) -> Vec<String> {
     parts
 }
 
-impl LrclibHints {
+impl LyricsSearchHints {
     fn new(title: &str, artist: &str, album: &str, duration: f64, online: bool) -> Self {
         let mut titles = Vec::new();
         let mut translated_titles = Vec::new();
@@ -426,7 +469,7 @@ impl LrclibHints {
                 let reversed = matches_artist(&right) && !matches_artist(&left);
                 if reversed {
                     push_song_title(&mut titles, &mut translated_titles, &left);
-                } else if standalone_version_segment(&right) {
+                } else if standalone_version_segment(&right) || (remix_label(&right) && remix_base_title(&right).is_none() && !matches_artist(&left)) {
                     // Ambiguous "song - Live / TV Size / Remix" is a version,
                     // not a singer named "song" and a track named "Live".
                     push_song_title(&mut titles, &mut translated_titles, untagged);
@@ -445,7 +488,7 @@ impl LrclibHints {
             push_title(&mut titles, &cleaned);
         }
         push_title(&mut titles, title);
-        Self { titles, translated_titles, artists, vocal_credits: Vec::new(), album: album.to_owned(), duration, online }
+        Self { titles, translated_titles, artists, vocal_credits: Vec::new(), album: album.to_owned(), duration, online, remix_fallback: false }
     }
 
     fn from_song(song: &Song) -> Self {
@@ -456,6 +499,16 @@ impl LrclibHints {
     fn with_vocal_credits(mut self, credits: &[String]) -> Self {
         self.vocal_credits = credits.iter().flat_map(|a| artist_parts(a)).collect();
         self
+    }
+
+    fn original_remix_hints(&self) -> Option<Self> {
+        let base = remix_base_title(self.titles.first()?)?;
+        let mut hints = Self::new(base, "", "", self.duration, false);
+        hints.artists.clone_from(&self.artists);
+        hints.vocal_credits.clone_from(&self.vocal_credits);
+        if hints.artists.is_empty() && hints.vocal_credits.is_empty() { return None; }
+        hints.remix_fallback = true;
+        Some(hints)
     }
 
     fn artist_matches(&self, artist: &str) -> bool {
@@ -492,6 +545,13 @@ impl LrclibHints {
         }
         let delta = (self.duration - result.duration_secs).abs();
         let artist = self.artist_matches(&result.artist_name);
+        if self.remix_fallback {
+            // An original mix can have a different tempo/length. Artist and
+            // exact base title are mandatory; never reuse another edit or
+            // declare a remix instrumental based on the original recording.
+            // The analyzer independently verifies the sung words before use.
+            return artist && !result.instrumental && !version_label(&result.track_name);
+        }
         // A bilingual alias can also be a medley or a second song. It is useful
         // for the manual picker, but don't auto-match it without artist evidence.
         if !artist && self.translated_titles.iter().any(|title| track_key(title) == track_key(&result.track_name)) {
@@ -539,55 +599,86 @@ impl LrclibHints {
         Some(best)
     }
 
-    fn queries(&self, raw_title: &str, raw_artist: &str) -> Vec<String> {
-        let mut urls = Vec::new();
-        let mut add = |query: String| {
-            if !urls.contains(&query) { urls.push(query); }
+    fn search_queries(&self, raw_title: &str, raw_artist: &str) -> Vec<SearchQuery> {
+        let mut queries = Vec::new();
+        let mut add = |query: SearchQuery| {
+            if !queries.contains(&query) { queries.push(query); }
         };
-        let track = |title: &str| format!("track_name={}", urlencoding::encode(title));
-        let keyword_query = |title: &str| format!("q={}", urlencoding::encode(title));
         let raw_title = raw_title.trim();
         let known = !raw_artist.trim().is_empty() && !raw_artist.eq_ignore_ascii_case("Unknown Artist");
         if let Some(title) = self.titles.first() {
-            // Use the same full-keyword search as LRCLIB's search UI first.
-            // Never pass match_key() or a punctuation-stripped value here.
-            add(keyword_query(title));
+            add(SearchQuery::Keyword(title.clone()));
             let artist = self.vocal_credits.first().or(self.artists.get(1)).or(self.artists.first());
             if let Some(artist) = artist {
-                add(format!("{}&artist_name={}", track(title), urlencoding::encode(artist)));
+                add(SearchQuery::Track(title.clone(), Some(artist.clone())));
             }
-            add(track(title));
-            if !raw_title.is_empty() {
-                add(keyword_query(raw_title));
-            }
+            add(SearchQuery::Track(title.clone(), None));
+            if !raw_title.is_empty() { add(SearchQuery::Keyword(raw_title.into())); }
             let folded = simplified(title);
-            if folded != *title { add(track(&folded)); }
-            // Try up to two extracted alternatives, not only the raw or
-            // primary spelling. Keep raw q and the 8-query/time budget.
-            for next in self.titles.iter().skip(1).filter(|next| next.as_str() != raw_title).take(2) {
-                add(keyword_query(next));
+            if folded != *title {
+                add(SearchQuery::Track(folded, None));
             }
-            // Preserve the short CJK keyword fallback for differing middle
-            // dots, scripts and other punctuation in database records.
+            for next in self.titles.iter().skip(1).filter(|next| next.as_str() != raw_title).take(2) {
+                add(SearchQuery::Keyword(next.clone()));
+            }
+            // Only broaden the query, never the acceptance criteria.
             if title.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)) {
                 let chars: Vec<_> = title.chars().filter(|c| c.is_alphanumeric()).collect();
                 let keyword: String = chars.iter().take(chars.len().div_ceil(2).max(2)).copied().collect();
-                if !keyword.is_empty() {
-                    add(keyword_query(&keyword));
-                }
+                if !keyword.is_empty() { add(SearchQuery::Keyword(keyword)); }
             }
             if let Some(next) = self.titles.get(1) {
-                add(track(next));
+                add(SearchQuery::Track(next.clone(), None));
             }
         }
         if !raw_title.is_empty() {
-            if known {
-                add(format!("{}&artist_name={}", track(raw_title), urlencoding::encode(raw_artist)));
-            }
-            add(track(raw_title));
+            if known { add(SearchQuery::Track(raw_title.into(), Some(raw_artist.into()))); }
+            add(SearchQuery::Track(raw_title.into(), None));
         }
-        urls.truncate(8);
-        urls
+        queries.truncate(8);
+        queries
+    }
+
+    #[cfg(test)]
+    fn queries(&self, raw_title: &str, raw_artist: &str) -> Vec<String> {
+        self.search_queries(raw_title, raw_artist).iter().map(SearchQuery::lrclib).collect()
+    }
+
+    fn confident(&self, candidate: &LrclibCandidate) -> bool {
+        !candidate.instrumental && self.artist_matches(&candidate.artist_name)
+            && (self.remix_fallback || (self.duration - candidate.duration_secs).abs() <= 8.0)
+    }
+
+}
+
+// Provider-agnostic query plan. LRCLIB has structured fields; the other
+// providers expose a keyword endpoint. They receive the same title variants
+// in the same order (with duplicate wire queries omitted for each provider).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SearchQuery {
+    Keyword(String),
+    Track(String, Option<String>),
+}
+
+impl SearchQuery {
+    fn keyword(&self) -> String {
+        match self {
+            Self::Keyword(title) | Self::Track(title, None) => title.clone(),
+            Self::Track(title, Some(artist)) => format!("{title} {artist}"),
+        }
+    }
+
+    fn lrclib(&self) -> String {
+        match self {
+            Self::Keyword(title) => format!("q={}", urlencoding::encode(title)),
+            Self::Track(title, artist) => {
+                let track = format!("track_name={}", urlencoding::encode(title));
+                match artist {
+                    Some(artist) => format!("{track}&artist_name={}", urlencoding::encode(artist)),
+                    None => track,
+                }
+            }
+        }
     }
 }
 
@@ -624,62 +715,18 @@ fn parse_lyric_candidate(mut r: LrclibCandidate) -> Option<LrclibCandidate> {
 }
 
 pub(crate) fn lrclib_candidates(song: &Song) -> Vec<LrclibCandidate> {
-    lrclib_candidates_with_hints(song, &LrclibHints::from_song(song))
-}
-// A rejected query or timed-out request is not evidence that the other
-// spellings have no lyrics. Respect rate limits/authentication errors and
-// avoid repeated requests when the service is unavailable.
-fn lrclib_try_next_query(error: &ureq::Error) -> bool {
-    matches!(error, ureq::Error::StatusCode(400 | 404 | 422 | 500) | ureq::Error::Timeout(_))
+    let hints = LyricsSearchHints::from_song(song);
+    let queries = hints.search_queries(&song.title, &song.artist);
+    let cancel = AtomicBool::new(false);
+    let agent = lyrics_agent();
+    search_provider(LyricsProvider::Lrclib, &agent, &hints, &queries, &cancel, Instant::now())
+        .into_iter().map(|r| r.candidate).collect()
 }
 
-fn lrclib_candidates_with_hints(song: &Song, hints: &LrclibHints) -> Vec<LrclibCandidate> {
-    if hints.titles.is_empty() { return Vec::new(); }
-    let config = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(5))).build();
-    let agent = ureq::Agent::new_with_config(config);
-    let started = Instant::now();
-    let mut results: Vec<LrclibCandidate> = Vec::new();
-    for query in hints.queries(&song.title, &song.artist) {
-        if started.elapsed() >= Duration::from_secs(18) { break; }
-        info!("[lrclib] Searching: {query}");
-        let url = format!("https://lrclib.net/api/search?{query}");
-        let resp = match agent.get(&url)
-            .header("User-Agent", "Nightingale/1.0 (https://github.com/Brian000901/nightingale)")
-            .call() {
-            Ok(r) => r,
-            Err(e) => {
-                warn!("[lrclib] Search request failed: {e}");
-                if lrclib_try_next_query(&e) { continue; }
-                break;
-            }
-        };
-        // Decode each record separately: instrumental or malformed entries
-        // must never discard a good lyric returned alongside them.
-        let values: Vec<serde_json::Value> = match resp.into_body().read_json() {
-            Ok(r) => r,
-            Err(e) => {
-                warn!("[lrclib] Failed to parse search results: {e}");
-                continue;
-            }
-        };
-        for value in values {
-            let Ok(candidate) = serde_json::from_value::<LrclibCandidate>(value) else { continue; };
-            let Some(candidate) = parse_lyric_candidate(candidate) else { continue; };
-            if !results.iter().any(|r| r.track_name == candidate.track_name
-                && r.artist_name == candidate.artist_name && r.album_name == candidate.album_name
-                && r.duration_secs == candidate.duration_secs && r.lines == candidate.lines
-                && r.synced_lyrics == candidate.synced_lyrics && r.instrumental == candidate.instrumental)
-            {
-                results.push(candidate);
-            }
-        }
-        // A confident artist+title match doesn't need additional network calls.
-        if hints.best(&results).is_some_and(|r| !r.instrumental && hints.artist_matches(&r.artist_name) && (hints.duration - r.duration_secs).abs() <= 8.0) { break; }
-    }
-    results.sort_by_key(|r| std::cmp::Reverse(hints.score(r)));
-    info!("[lrclib] Search returned {} usable records", results.len());
-    results
+// A rejected query or timed-out request is not evidence that the other
+// spellings have no lyrics. Respect authentication errors and rate limits.
+fn search_try_next_query(error: &ureq::Error) -> bool {
+    matches!(error, ureq::Error::StatusCode(400 | 404 | 422 | 500) | ureq::Error::Timeout(_))
 }
 
 pub fn search_lrclib_for_hash(file_hash: &str) -> Vec<LrclibCandidate> {
@@ -696,7 +743,11 @@ pub fn load_lyrics_file(file_hash: &str) -> Option<LyricsFile> {
         return None;
     }
     let bytes = std::fs::read(&path).ok()?;
-    serde_json::from_slice::<LyricsFile>(&bytes).ok()
+    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    // An original-mix candidate must not appear as trusted editor lyrics
+    // until the analyzer verifies it against the actual remix.
+    if value.get("verify_remix").and_then(|v| v.as_bool()) == Some(true) { return None; }
+    serde_json::from_value::<LyricsFile>(value).ok()
 }
 
 /// Read-only lookup of a sidecar LRC next to a local song's audio. Nothing is
@@ -1009,7 +1060,8 @@ fn write_lyrics_json(
 }
 
 /// Respect an existing lyric sidecar (including manual edits), then try
-/// original-language human CC, NetEase, LRCLIB, original-language automatic CC, ASR.
+/// original-language human CC, parallel providers (ordered preference),
+/// verified original-mix fallback, original-language automatic CC, ASR.
 pub(crate) enum AutomaticLyrics {
     Lyrics(PathBuf),
     Instrumental,
@@ -1029,12 +1081,24 @@ pub(crate) fn fetch_automatic_lyrics(song: &Song, cache: &CacheDir) -> Option<Au
         // assuming the video's line-level display timestamps are word timing.
         write_lyrics_file(cache, &song.file_hash, &lines).ok()
     };
-    let hints = LrclibHints::from_song(song).with_vocal_credits(
+    let hints = LyricsSearchHints::from_song(song).with_vocal_credits(
         captions.as_ref().map(|c| c.vocal_credits.as_slice()).unwrap_or_default());
-    from_cc(false).map(AutomaticLyrics::Lyrics)
-        .or_else(|| fetch_netease_lyrics(song, cache, &hints))
-        .or_else(|| fetch_lrclib_lyrics(song, cache, &hints))
-        .or_else(|| from_cc(true).map(AutomaticLyrics::Lyrics))
+    if let Some(path) = from_cc(false) { return Some(AutomaticLyrics::Lyrics(path)); }
+    let queries = hints.search_queries(&song.title, &song.artist);
+    if let Some((provider, found)) = parallel_lyrics(&hints, &queries)
+        && let Some(result) = cache_provider_lyrics(song, cache, provider, found, false)
+    {
+        return Some(result);
+    }
+    if let Some(original) = hints.original_remix_hints() {
+        let queries = original.search_queries(original.titles.first()?, "");
+        if let Some((provider, found)) = parallel_lyrics(&original, &queries)
+            && let Some(result) = cache_provider_lyrics(song, cache, provider, found, true)
+        {
+            return Some(result);
+        }
+    }
+    from_cc(true).map(AutomaticLyrics::Lyrics)
 }
 
 // NetEase's public web endpoints are informal, so a timeout, denial, bad
@@ -1075,92 +1139,272 @@ fn netease_original_lines(value: &serde_json::Value) -> Option<Vec<String>> {
     Some(lines)
 }
 
-fn fetch_netease_lyrics(song: &Song, cache: &CacheDir, hints: &LrclibHints) -> Option<AutomaticLyrics> {
-    let title = hints.titles.first()?;
-    let agent = ureq::Agent::new_with_config(ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(4))).build());
-    let started = Instant::now();
-    let mut queries = Vec::new();
-    let folded_title = simplified(title);
-    if let Some(artist) = hints.vocal_credits.first().or(hints.artists.get(1)).or(hints.artists.first()) {
-        queries.push(format!("{folded_title} {}", simplified(artist)));
-    }
-    queries.push(folded_title.clone());
-    if folded_title != *title { queries.push(title.clone()); }
-    for alternate in hints.titles.iter().skip(1).take(2) {
-        let alternate = simplified(alternate);
-        if !queries.contains(&alternate) { queries.push(alternate); }
-    }
-    queries.dedup();
-    queries.truncate(5);
-    let mut records: Vec<(u64, LrclibCandidate)> = Vec::new();
-    for query in queries {
-        if started.elapsed() >= Duration::from_secs(10) { break; }
-        let url = format!("https://music.163.com/api/search/get/web?s={}&type=1&limit=20&offset=0", urlencoding::encode(&query));
-        let value: serde_json::Value = match agent.get(&url).header("User-Agent", "Nightingale/1.0")
-            .header("Referer", "https://music.163.com/").call().ok().and_then(|r| r.into_body().read_json().ok()) {
-                Some(value) => value,
-                None => break,
-            };
-        for (id, candidate) in netease_search_records(&value) {
-            if !records.iter().any(|(old, _)| *old == id) { records.push((id, candidate)); }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LyricsProvider { Netease, Lrclib, Mugen }
+
+impl LyricsProvider {
+    fn search_url(self, query: &SearchQuery) -> String {
+        match self {
+            Self::Netease => format!("https://music.163.com/api/search/get/web?s={}&type=1&limit=20&offset=0",
+                urlencoding::encode(&query.keyword())),
+            Self::Lrclib => format!("https://lrclib.net/api/search?{}", query.lrclib()),
+            Self::Mugen => format!("https://kara.moe/api/karas/search?filter={}&size=20&safeOnly=true",
+                urlencoding::encode(&query.keyword())),
         }
-        let candidates: Vec<_> = records.iter().map(|(_, info)| info.clone()).collect();
-        // Don't stop on a title-only hit: alternate singers may exist.
-        if hints.best(&candidates).is_some_and(|r| hints.artist_matches(&r.artist_name)
-            && (hints.duration - r.duration_secs).abs() <= 8.0) { break; }
     }
-    let candidates: Vec<_> = records.iter().map(|(_, info)| info.clone()).collect();
-    let best = hints.best(&candidates)?;
-    // Try a few equivalent records of this recording if the preferred album
-    // does not include lyrics, but never silently substitute another singer.
-    let mut eligible: Vec<_> = records.iter().filter(|(_, candidate)| {
-        hints.acceptable(candidate) && track_key(&candidate.track_name) == track_key(&best.track_name)
-            && (candidate.duration_secs - best.duration_secs).abs() <= 8.0
-            && artist_parts(&candidate.artist_name).iter().any(|a| artist_parts(&best.artist_name).iter().any(|b| match_key(a) == match_key(b)))
+}
+
+struct SearchRecord {
+    id: String,
+    candidate: LrclibCandidate,
+    japanese: bool,
+}
+
+enum FoundLyrics {
+    Lines(Vec<String>),
+    Instrumental,
+}
+
+fn lyrics_agent() -> ureq::Agent {
+    ureq::Agent::new_with_config(ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(4))).build())
+}
+
+fn provider_json(provider: LyricsProvider, agent: &ureq::Agent, url: &str) -> Result<serde_json::Value, ureq::Error> {
+    let request = agent.get(url)
+        .header("User-Agent", "Nightingale/1.5 (https://github.com/Brian000901/nightingale)");
+    let request = if provider == LyricsProvider::Netease {
+        request.header("Referer", "https://music.163.com/")
+    } else { request };
+    request.call()?.into_body().read_json()
+}
+
+fn mugen_tags<'a>(value: &'a serde_json::Value, field: &str) -> impl Iterator<Item = &'a str> {
+    value.get(field).and_then(|v| v.as_array()).into_iter().flatten()
+        .flat_map(|tag| {
+            tag.get("name").and_then(|name| name.as_str()).into_iter()
+                .chain(tag.get("i18n").and_then(|v| v.as_object())
+                    .into_iter().flat_map(|names| names.values()).filter_map(|v| v.as_str()))
+                .chain(tag.get("aliases").and_then(|v| v.as_array())
+                    .into_iter().flatten().filter_map(|v| v.as_str()))
+        })
+}
+
+fn mugen_records(value: &serde_json::Value, hints: &LyricsSearchHints) -> Vec<SearchRecord> {
+    value.get("content").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|kara| {
+        let id = kara.get("kid")?.as_str()?;
+        if id.len() != 36 || !id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') { return None; }
+        if kara.get("flag_sensitive_content").and_then(|v| v.as_bool()) == Some(true) { return None; }
+        let titles = kara.get("titles")?.as_object()?;
+        let default_title = kara.get("titles_default_language").and_then(|v| v.as_str())
+            .and_then(|lang| titles.get(lang)).and_then(|v| v.as_str());
+        // Do not turn a separately tagged remix or cover into an original
+        // merely because the title in another language omits its qualifier.
+        let tagged_version = mugen_tags(kara, "versions").any(|tag|
+            version_label(tag) && !matches!(match_key(tag).as_str(), "fullversion" | "fullver"));
+        let has_version = tagged_version || default_title.is_some_and(version_label);
+        let title = titles.values().filter_map(|v| v.as_str())
+            .chain(kara.get("titles_aliases").and_then(|v| v.as_array())
+                .into_iter().flatten().filter_map(|v| v.as_str()))
+            .filter(|title| !has_version || version_label(title))
+            .max_by_key(|title| hints.title_similarity(title))?;
+        let artists = mugen_tags(kara, "singers").chain(mugen_tags(kara, "singergroups"))
+            .collect::<Vec<_>>().join(" + ");
+        let japanese = mugen_tags(kara, "langs").any(|lang| matches!(lang.to_ascii_lowercase().as_str(), "japanese" | "jpn" | "ja"))
+            || kara.get("titles_default_language").and_then(|v| v.as_str()) == Some("jpn");
+        Some(SearchRecord {
+            id: id.into(), japanese,
+            candidate: LrclibCandidate { track_name: title.into(), artist_name: artists,
+                album_name: String::new(), duration_secs: kara.get("duration")?.as_f64()?,
+                instrumental: false, lines: Vec::new(), synced_lyrics: None, plain_lyrics: None },
+        })
+    }).collect()
+}
+
+// Karaoke Mugen's documented single-song response exposes lyrics as lines
+// of fullText syllables, including ruby reading markers. Keep the sung text,
+// not ruby readings, annotations or original video timecodes.
+fn mugen_original_lines(value: &serde_json::Value, japanese: bool) -> Option<Vec<String>> {
+    let lines: Vec<String> = value.get("lyrics")?.as_array()?.iter().filter_map(|line| {
+        let text: String = line.get("fullText")?.as_array()?.iter()
+            .filter_map(|syllable| syllable.get("text")?.as_str())
+            .filter(|text| !text.starts_with("#|") && !text.starts_with("#｜"))
+            .map(|text| text.split(['|', '｜']).next().unwrap_or_default())
+            .collect();
+        let text = text.trim();
+        (!text.is_empty()).then(|| text.to_owned())
     }).collect();
-    eligible.sort_by_key(|(_, candidate)| std::cmp::Reverse(hints.score(candidate)));
-    for (id, candidate) in eligible.into_iter().take(2) {
-        if started.elapsed() >= Duration::from_secs(14) { break; }
-        let url = format!("https://music.163.com/api/song/lyric?id={id}&lv=1");
-        let value: serde_json::Value = match agent.get(&url).header("User-Agent", "Nightingale/1.0")
-            .header("Referer", "https://music.163.com/").call().ok().and_then(|r| r.into_body().read_json().ok()) {
-                Some(value) => value,
-                None => continue,
-            };
-        if let Some(lines) = netease_original_lines(&value) {
-            info!("[netease] Using {} original lyric lines for {} by {}", lines.len(), candidate.track_name, candidate.artist_name);
-            if let Ok(path) = write_lyrics_file(cache, &song.file_hash, &lines) {
-                return Some(AutomaticLyrics::Lyrics(path));
+    // Reject romanized-only Japanese lyrics; kana/kanji are necessary for
+    // the existing Japanese aligner and original-language display.
+    if japanese && !lines.iter().any(|line| contains_cjk(line)) { return None; }
+    if lines.len() < 2 || lines.iter().map(|line| line.chars().count()).sum::<usize>() < 12 { return None; }
+    Some(lines)
+}
+
+fn search_records(provider: LyricsProvider, value: serde_json::Value, hints: &LyricsSearchHints) -> Vec<SearchRecord> {
+    match provider {
+        LyricsProvider::Netease => netease_search_records(&value).into_iter().map(|(id, candidate)|
+            SearchRecord { id: id.to_string(), candidate, japanese: false }).collect(),
+        LyricsProvider::Lrclib => value.as_array().into_iter().flatten().filter_map(|value| {
+            let candidate = parse_lyric_candidate(serde_json::from_value(value.clone()).ok()?)?;
+            Some(SearchRecord { id: value.get("id").and_then(|v| v.as_u64()).map(|id| id.to_string())
+                .unwrap_or_default(), candidate, japanese: false })
+        }).collect(),
+        LyricsProvider::Mugen => mugen_records(&value, hints),
+    }
+}
+
+fn search_provider(provider: LyricsProvider, agent: &ureq::Agent, hints: &LyricsSearchHints,
+    queries: &[SearchQuery], cancel: &AtomicBool, started: Instant) -> Vec<SearchRecord>
+{
+    let mut results: Vec<SearchRecord> = Vec::new();
+    let mut seen = Vec::new();
+    for query in queries {
+        if cancel.load(Ordering::Relaxed) || started.elapsed() >= Duration::from_secs(18) { break; }
+        let url = provider.search_url(query);
+        if seen.contains(&url) { continue; }
+        seen.push(url.clone());
+        info!(?provider, "[lyrics] Searching: {}", query.keyword());
+        let value = match provider_json(provider, agent, &url) {
+            Ok(value) => value,
+            Err(e) => {
+                warn!(?provider, "[lyrics] Search request failed: {e}");
+                if search_try_next_query(&e) { continue; }
+                break;
             }
+        };
+        for record in search_records(provider, value, hints) {
+            if !results.iter().any(|old| {
+                if !record.id.is_empty() { old.id == record.id }
+                else {
+                    let a = &old.candidate;
+                    let b = &record.candidate;
+                    a.track_name == b.track_name && a.artist_name == b.artist_name
+                        && a.album_name == b.album_name && a.duration_secs == b.duration_secs
+                        && a.lines == b.lines && a.synced_lyrics == b.synced_lyrics && a.instrumental == b.instrumental
+                }
+            }) { results.push(record); }
+        }
+        let candidates: Vec<_> = results.iter().map(|r| r.candidate.clone()).collect();
+        if hints.best(&candidates).is_some_and(|r| hints.confident(r)) { break; }
+    }
+    results.sort_by_key(|r| std::cmp::Reverse(hints.score(&r.candidate)));
+    results
+}
+
+fn fetch_provider(provider: LyricsProvider, hints: &LyricsSearchHints, queries: &[SearchQuery],
+    cancel: &AtomicBool) -> Option<FoundLyrics>
+{
+    let started = Instant::now();
+    let agent = lyrics_agent();
+    let records = search_provider(provider, &agent, hints, queries, cancel, started);
+    let candidates: Vec<_> = records.iter().map(|r| r.candidate.clone()).collect();
+    let best = hints.best(&candidates)?;
+    if best.instrumental { return Some(FoundLyrics::Instrumental); }
+    // Keep the existing singer/recording matching guard for alternate albums.
+    let eligible = records.iter().filter(|r| {
+        let c = &r.candidate;
+        hints.acceptable(c) && !c.instrumental && track_key(&c.track_name) == track_key(&best.track_name)
+            && (hints.remix_fallback || (c.duration_secs - best.duration_secs).abs() <= 8.0)
+            && (artist_parts(&c.artist_name).iter().any(|a| artist_parts(&best.artist_name).iter().any(|b| match_key(a) == match_key(b)))
+                || (c.artist_name == best.artist_name && c.duration_secs == best.duration_secs))
+    });
+    for record in eligible.take(2) {
+        if cancel.load(Ordering::Relaxed) { break; }
+        let candidate = &record.candidate;
+        let lines = match provider {
+            LyricsProvider::Lrclib => {
+                if candidate.lines.is_empty() {
+                    candidate.synced_lyrics.as_deref().and_then(|lrc| lrc::parse_lrc(lrc).ok())
+                        .map(|parsed| parsed.segments.into_iter().map(|segment| segment.text)
+                            .filter(|line| !line.trim().is_empty()).collect())
+                } else { Some(candidate.lines.clone()) }
+            }
+            LyricsProvider::Netease | LyricsProvider::Mugen => {
+                if started.elapsed() >= Duration::from_secs(22) { break; }
+                let url = match provider {
+                    LyricsProvider::Netease => format!("https://music.163.com/api/song/lyric?id={}&lv=1", record.id),
+                    LyricsProvider::Mugen => format!("https://kara.moe/api/karas/{}", record.id),
+                    LyricsProvider::Lrclib => unreachable!(),
+                };
+                let value = match provider_json(provider, &agent, &url) {
+                    Ok(value) => value,
+                    Err(e) => {
+                        warn!(?provider, "[lyrics] Lyric request failed: {e}");
+                        if search_try_next_query(&e) { continue; }
+                        break;
+                    }
+                };
+                match provider {
+                    LyricsProvider::Netease => netease_original_lines(&value),
+                    LyricsProvider::Mugen => mugen_original_lines(&value, record.japanese),
+                    LyricsProvider::Lrclib => None,
+                }
+            }
+        };
+        if let Some(lines) = lines.filter(|lines| !lines.is_empty()) {
+            info!(?provider, "[lyrics] Matched {} by {}: {} lines", candidate.track_name, candidate.artist_name, lines.len());
+            return Some(FoundLyrics::Lines(lines));
         }
     }
     None
 }
 
-fn fetch_lrclib_lyrics(song: &Song, cache: &CacheDir, hints: &LrclibHints) -> Option<AutomaticLyrics> {
-    let candidates = lrclib_candidates_with_hints(song, hints);
-    let pick = hints.best(&candidates)?;
-    if pick.instrumental {
-        info!("[lrclib] Confirmed instrumental: {} by {}", pick.track_name, pick.artist_name);
-        return Some(AutomaticLyrics::Instrumental);
-    }
-    // Use synced-only records as plain text when necessary. Line positions
-    // are aligned to this video's actual audio, not copied from another MV.
-    let lines: Vec<String> = if pick.lines.is_empty() {
-        let parsed = pick.synced_lyrics.as_deref().and_then(|lrc| lrc::parse_lrc(lrc).ok())?;
-        parsed.segments.into_iter().map(|segment| segment.text)
-            .filter(|line| !line.trim().is_empty()).collect()
-    } else {
-        pick.lines.clone()
-    };
-    if lines.is_empty() { return None; }
-    info!("[lrclib] Extracted {} lines from \"{}\" by \"{}\"", lines.len(), pick.track_name, pick.artist_name);
-    match write_lyrics_file(cache, &song.file_hash, &lines) {
-        Ok(out) => Some(AutomaticLyrics::Lyrics(out)),
-        Err(e) => {
-            warn!("[lrclib] Failed to write lyrics: {e}");
-            None
+// Start all providers before waiting for any of them. Return the first
+// usable result in priority order, not the first response to arrive.
+// Workers only return data; the coordinator alone is allowed to write cache.
+fn parallel_providers<T: Send, F: Fn(LyricsProvider, &AtomicBool) -> Option<T> + Sync>(
+    fetch: F,
+) -> Option<(LyricsProvider, T)> {
+    let cancel = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let fetch = &fetch;
+        let cancel = &cancel;
+        let workers = [LyricsProvider::Netease, LyricsProvider::Lrclib, LyricsProvider::Mugen]
+            .map(|provider| (provider, scope.spawn(move || fetch(provider, cancel))));
+        let mut selected = None;
+        for (provider, worker) in workers {
+            match worker.join() {
+                Ok(Some(found)) if selected.is_none() => {
+                    selected = Some((provider, found));
+                    cancel.store(true, Ordering::Relaxed);
+                }
+                Err(_) => warn!(?provider, "[lyrics] Provider worker panicked"),
+                _ => {}
+            }
+        }
+        selected
+    })
+}
+
+fn parallel_lyrics(hints: &LyricsSearchHints, queries: &[SearchQuery]) -> Option<(LyricsProvider, FoundLyrics)> {
+    parallel_providers(|provider, cancel| fetch_provider(provider, hints, queries, cancel))
+}
+
+fn cache_provider_lyrics(song: &Song, cache: &CacheDir, provider: LyricsProvider, found: FoundLyrics,
+    remix: bool) -> Option<AutomaticLyrics>
+{
+    match found {
+        FoundLyrics::Instrumental if !remix => Some(AutomaticLyrics::Instrumental),
+        FoundLyrics::Instrumental => None,
+        FoundLyrics::Lines(lines) => {
+            let path = cache.lyrics_path(&song.file_hash);
+            // A remix's original lyrics are a hypothesis, not authoritative.
+            // Mark the cache so that retries also verify them against ASR.
+            let result = if remix {
+                serde_json::to_vec_pretty(&serde_json::json!({"lines": lines, "verify_remix": true}))
+                    .map_err(std::io::Error::other).and_then(|json| std::fs::write(&path, json).map(|()| path))
+            } else { write_lyrics_file(cache, &song.file_hash, &lines) };
+            match result {
+                Ok(path) => {
+                    info!(?provider, remix, "[lyrics] Selected provider");
+                    Some(AutomaticLyrics::Lyrics(path))
+                }
+                Err(e) => {
+                    warn!(?provider, "[lyrics] Failed to write lyrics: {e}");
+                    None
+                }
+            }
         }
     }
 }
@@ -1179,7 +1423,7 @@ mod lrclib_search_tests {
 
     #[test]
     fn noisy_video_title_and_uploader_can_find_a_clean_track() {
-        let hints = LrclibHints::new("高捷少女之歌-下一站與你-PV完整版", "Video Channel", "YouTube", 210.0, true);
+        let hints = LyricsSearchHints::new("高捷少女之歌-下一站與你-PV完整版", "Video Channel", "YouTube", 210.0, true);
         let good = candidate("下一站・與你", "KSP + 薛南", 235.0);
         let wrong = candidate("其他歌曲", "Video Channel", 235.0);
         assert_eq!(hints.title_similarity(&good.track_name), 100);
@@ -1194,7 +1438,7 @@ mod lrclib_search_tests {
 
     #[test]
     fn unknown_artist_still_searches_and_ambiguous_versions_do_not_auto_match() {
-        let hints = LrclibHints::new("Example Song", "Unknown Artist", "", 180.0, true);
+        let hints = LyricsSearchHints::new("Example Song", "Unknown Artist", "", 180.0, true);
         assert!(!hints.queries("Example Song", "Unknown Artist").is_empty());
         assert!(hints.best(&[candidate("Example Song", "Singer 1", 180.0),
             candidate("Example Song", "Singer 2", 181.0)]).is_none());
@@ -1204,17 +1448,17 @@ mod lrclib_search_tests {
 
     #[test]
     fn artist_and_duration_rank_the_correct_record() {
-        let hints = LrclibHints::new("KSP - Example Song (Official MV)", "Upload Channel", "", 235.0, true);
+        let hints = LyricsSearchHints::new("KSP - Example Song (Official MV)", "Upload Channel", "", 235.0, true);
         let results = vec![candidate("Example Song", "Another Artist", 235.0),
             candidate("Example Song", "KSP + Guest", 238.0)];
         assert_eq!(hints.best(&results).unwrap().artist_name, "KSP + Guest");
-        let live = LrclibHints::new("Example Song - Live", "KSP", "", 235.0, true);
+        let live = LyricsSearchHints::new("Example Song - Live", "KSP", "", 235.0, true);
         assert!(live.best(&[candidate("Live", "Example Song", 235.0)]).is_none());
     }
 
     #[test]
     fn feature_credit_and_video_label_match_original_not_remix() {
-        let hints = LrclibHints::new("PIKASONIC & Tatsunoshin - Lockdown (ft.NEONA) [Official Video]", "PIKASONIC", "", 211.0, true);
+        let hints = LyricsSearchHints::new("PIKASONIC & Tatsunoshin - Lockdown (ft.NEONA) [Official Video]", "PIKASONIC", "", 211.0, true);
         let records = vec![candidate("Lockdown (KOTONOHOUSE Remix)", "PIKASONIC", 186.0),
             candidate("Lockdown (feat. NEONA)", "PIKASONIC & Tatsunoshin", 211.0)];
         assert_eq!(hints.best(&records).unwrap().track_name, "Lockdown (feat. NEONA)");
@@ -1244,7 +1488,7 @@ mod lrclib_search_tests {
             ("Artist - Song (me)", "Artist", "Song (me)"),
             ("Artist - A-MV", "Artist", "A-MV"),
         ] {
-            let hints = LrclibHints::new(raw, artist, "", 210.0, true);
+            let hints = LyricsSearchHints::new(raw, artist, "", 210.0, true);
             assert_eq!(hints.titles.first().map(String::as_str), Some(expected), "{raw}");
             assert!(hints.titles.iter().any(|t| t == raw), "lost raw title: {raw}");
             let queries = hints.queries(raw, artist);
@@ -1259,20 +1503,20 @@ mod lrclib_search_tests {
         for raw in ["Artist - Song (Live) [Official MV]", "Artist - Song (Remix)",
             "Artist - Song (TV Size)", "Artist - Song (Full Version)", "Artist - Song - Extended Mix",
             "Song - Live", "Song - TV Size", "Song - Full Version", "「Song」 (Acoustic)"] {
-            let hints = LrclibHints::new(raw, "Video Channel", "", 210.0, true);
+            let hints = LyricsSearchHints::new(raw, "Video Channel", "", 210.0, true);
             assert!(!hints.acceptable(&candidate("Song", "Artist", 210.0)), "{raw}");
         }
-        let hints = LrclibHints::new("Artist - Song (Live) [Official MV]", "Video Channel", "", 210.0, true);
+        let hints = LyricsSearchHints::new("Artist - Song (Live) [Official MV]", "Video Channel", "", 210.0, true);
         assert_eq!(hints.titles.first().map(String::as_str), Some("Song (Live)"));
         assert!(hints.acceptable(&candidate("Song (Live)", "Artist", 210.0)));
-        let local = LrclibHints::new("Song [OP]", "Artist", "", 210.0, false);
+        let local = LyricsSearchHints::new("Song [OP]", "Artist", "", 210.0, false);
         assert_eq!(local.titles, ["Song [OP]"]);
     }
 
     #[test]
     fn bilingual_spellings_are_searchable_but_need_artist_evidence_for_auto_match() {
         let raw = "[OP] Mili - 示例曲 / Example Song [Official MV]";
-        let hints = LrclibHints::new(raw, "Video Channel", "", 210.0, true);
+        let hints = LyricsSearchHints::new(raw, "Video Channel", "", 210.0, true);
         for title in ["示例曲 / Example Song", "示例曲", "Example Song"] {
             assert!(hints.titles.iter().any(|t| t == title));
             assert!(hints.queries(raw, "Video Channel").iter()
@@ -1294,7 +1538,7 @@ mod lrclib_search_tests {
             (title, "Unknown Artist", true),
             ("Mili - world.execute(me); (Official MV)", "Mili", true),
         ] {
-            let hints = LrclibHints::new(raw, artist, "", 210.0, online);
+            let hints = LyricsSearchHints::new(raw, artist, "", 210.0, online);
             assert_eq!(hints.titles.first().map(String::as_str), Some(title));
             let queries = hints.queries(raw, artist);
             assert_eq!(queries.first(), Some(&"q=world.execute%28me%29%3B".to_owned()));
@@ -1304,7 +1548,7 @@ mod lrclib_search_tests {
             let records = [candidate(title, "Mili", 210.0)];
             assert_eq!(hints.best(&records).map(|r| r.track_name.as_str()), Some(title));
         }
-        let hints = LrclibHints::new("world.execute(me)", "Mili", "", 210.0, true);
+        let hints = LyricsSearchHints::new("world.execute(me)", "Mili", "", 210.0, true);
         assert_eq!(hints.titles.first().map(String::as_str), Some("world.execute(me)"));
         assert_eq!(hints.queries("world.execute(me)", "Mili")[0], "q=world.execute%28me%29");
     }
@@ -1318,7 +1562,7 @@ mod lrclib_search_tests {
         assert_eq!(titles, ["world.execute(me);", "world.execute(me)"]);
         assert_eq!(track_key(&titles[0]), track_key(&titles[1]));
 
-        let mut hints = LrclibHints::new("world.execute(me);", "Unknown Artist", "", 210.0, true);
+        let mut hints = LyricsSearchHints::new("world.execute(me);", "Unknown Artist", "", 210.0, true);
         hints.titles = titles;
         let queries = hints.queries("world.execute(me);", "Unknown Artist");
         assert!(queries.iter().any(|q| q == "q=world.execute%28me%29"));
@@ -1328,16 +1572,16 @@ mod lrclib_search_tests {
     #[test]
     fn query_specific_errors_allow_fallback_but_rate_limits_stop_search() {
         for status in [400, 404, 422, 500] {
-            assert!(lrclib_try_next_query(&ureq::Error::StatusCode(status)));
+            assert!(search_try_next_query(&ureq::Error::StatusCode(status)));
         }
         for status in [401, 403, 429, 503] {
-            assert!(!lrclib_try_next_query(&ureq::Error::StatusCode(status)));
+            assert!(!search_try_next_query(&ureq::Error::StatusCode(status)));
         }
     }
 
     #[test]
     fn instrumental_requires_matching_artist_and_duration() {
-        let hints = LrclibHints::new("Distinct Song", "Artist", "", 180.0, true);
+        let hints = LyricsSearchHints::new("Distinct Song", "Artist", "", 180.0, true);
         let record = |artist: &str, secs: f64| parse_lyric_candidate(serde_json::from_value(json!({
             "trackName": "Distinct Song", "artistName": artist, "duration": secs, "instrumental": true
         })).unwrap()).unwrap();
@@ -1349,7 +1593,7 @@ mod lrclib_search_tests {
 
     #[test]
     fn netease_supports_simplified_title_and_explicit_vocal_credit() {
-        let hints = LrclibHints::new("魔法少女ノ魔女裁判 「LaVI-Bavellabion」 Lyric Video", "Game Channel", "", 248.0, true)
+        let hints = LyricsSearchHints::new("魔法少女ノ魔女裁判 「LaVI-Bavellabion」 Lyric Video", "Game Channel", "", 248.0, true)
             .with_vocal_credits(&["三木谷奈々".into()]);
         let results = vec![candidate("LaVI-Bavellabion (feat. GUMI)", "SLAVE.V-V-R + GUMI", 249.0),
             candidate("LaVI-Bavellabion", "三木谷奈々", 250.0)];
@@ -1361,6 +1605,92 @@ mod lrclib_search_tests {
         assert_eq!(parsed[0].1.duration_secs, 180.0);
         assert!(netease_original_lines(&json!({"code":200,"lrc":{"lyric":"[00:00.00]純音樂
 [00:01.00]作詞: Someone"}})).is_none());
+    }
+
+    #[test]
+    fn shared_query_plan_preserves_symbolic_remix_title_and_original() {
+        let raw = "$・¥・€ 〜Death Hardcore Remix〜";
+        let hints = LyricsSearchHints::new(raw, "Test Singer", "", 176.0, true);
+        assert_eq!(hints.titles.first().map(String::as_str), Some(raw));
+        assert_ne!(track_key(raw), track_key("¥・$・€ 〜Death Hardcore Remix〜"));
+        assert!(!hints.acceptable(&candidate("$・¥・€", "Test Singer", 176.0)));
+        assert!(hints.acceptable(&candidate(raw, "Test Singer", 176.0)));
+        let original = hints.original_remix_hints().unwrap();
+        assert_eq!(original.titles, ["$・¥・€"]);
+        assert!(original.acceptable(&candidate("$・¥・€", "Test Singer", 230.0)));
+        assert!(!original.acceptable(&candidate("$・¥・€", "Other Singer", 176.0)));
+        assert!(!original.acceptable(&candidate("$・¥・€ (Live)", "Test Singer", 176.0)));
+        assert!(!original.acceptable(&candidate("$・€", "Test Singer", 176.0)));
+        assert!(LyricsSearchHints::new("Song (Cover)", "Singer", "", 180.0, true).original_remix_hints().is_none());
+        assert!(LyricsSearchHints::new(raw, "Unknown Artist", "", 180.0, true).original_remix_hints().is_none());
+        for name in ["Artist - Song (Club Remix)", "Song - Club Remix", "Song ～Club Remix～"] {
+            let version = LyricsSearchHints::new(name, "Artist", "", 180.0, true);
+            assert_eq!(version.original_remix_hints().unwrap().titles, ["Song"], "{name}");
+        }
+        let queries = original.search_queries("$・¥・€", "Test Singer");
+        let query = &queries[0];
+        assert_eq!(query.keyword(), "$・¥・€");
+        for provider in [LyricsProvider::Netease, LyricsProvider::Lrclib, LyricsProvider::Mugen] {
+            assert!(provider.search_url(query).contains(&*urlencoding::encode("$・¥・€")));
+        }
+        let japanese = LyricsSearchHints::new("リスポーン！！", "角巻わため", "", 207.0, true);
+        assert!(japanese.acceptable(&candidate("リスポーン!!", "角巻わため", 210.0)));
+    }
+
+    #[test]
+    fn mugen_uses_title_and_singer_metadata_and_extracts_only_base_text() {
+        let hints = LyricsSearchHints::new("リスポーン！！", "角巻わため", "", 207.0, true);
+        let value = json!({"content": [{
+            "kid": "12345678-1234-1234-1234-123456789abc",
+            "titles": {"jpn": "リスポーン!!", "qro": "Respawn!!"},
+            "titles_default_language": "jpn", "singers": [{"name": "Watame Tsunomaki",
+                "i18n": {"jpn": "角巻わため", "eng": "Watame Tsunomaki"}}],
+            "duration": 210, "langs": [{"name": "Japanese"}]
+        }, {
+            "kid": "12345678-1234-1234-1234-123456789abd",
+            "titles": {"jpn": "リスポーン!!"}, "duration": 210,
+            "versions": [{"name": "Remix"}], "singers": [{"name": "角巻わため"}]
+        }]});
+        let records = mugen_records(&value, &hints);
+        assert_eq!(records.len(), 1);
+        assert!(records[0].japanese);
+        assert!(hints.acceptable(&records[0].candidate));
+        assert!(hints.artist_matches(&records[0].candidate.artist_name));
+        let lyrics = json!({"lyrics": [
+            {"fullText": [{"text":"架空|かくう"}, {"text":"#|の"}, {"text":"のテスト文章です"}]},
+            {"fullText": [{"text":"動作確認用の文字列です"}]}
+        ]});
+        assert_eq!(mugen_original_lines(&lyrics, true).unwrap(), ["架空のテスト文章です", "動作確認用の文字列です"]);
+        let romanized = json!({"lyrics": [
+            {"fullText":[{"text":"only romanized text"}]},
+            {"fullText":[{"text":"another romanized line"}]}
+        ]});
+        assert!(mugen_original_lines(&romanized, true).is_none());
+    }
+
+    #[test]
+    fn providers_start_together_and_priority_is_not_completion_order() {
+        let ready = std::sync::Barrier::new(3);
+        let selected = parallel_providers(|provider, _cancel| {
+            ready.wait();
+            match provider {
+                LyricsProvider::Netease => {
+                    std::thread::sleep(Duration::from_millis(30));
+                    Some("first priority")
+                }
+                _ => Some("faster response"),
+            }
+        });
+        assert_eq!(selected, Some((LyricsProvider::Netease, "first priority")));
+        let selected = parallel_providers(|provider, _| match provider {
+            LyricsProvider::Netease => None,
+            LyricsProvider::Lrclib => Some(2),
+            LyricsProvider::Mugen => Some(3),
+        });
+        assert_eq!(selected, Some((LyricsProvider::Lrclib, 2)));
+        assert_eq!(parallel_providers(|provider, _| (provider == LyricsProvider::Mugen).then_some(3)),
+            Some((LyricsProvider::Mugen, 3)));
+        assert_eq!(parallel_providers::<u8, _>(|_, _| None), None);
     }
 
     #[test]

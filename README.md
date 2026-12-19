@@ -159,3 +159,5 @@ GPL-3.0-or-later — see [LICENSE](LICENSE).
 ### Third-party data
 
 Chinese title normalization incorporates character-mapping data derived from [OpenCC](https://github.com/BYVoid/OpenCC), licensed under Apache-2.0. See [OpenCC's license](app-core/data/OPENCC-LICENSE.txt). The license is embedded in the application and written alongside the analyzer resources; the Linux server archive also includes a copy.
+
+Automatic lyric matching also queries [Kara.moe / Karaoke Mugen](https://kara.moe/) through its public API, without an account. Database metadata is attributed to the Kara.moe database contributors (ODbL); karaoke synchronization contributions have their own license and the underlying lyrics remain the property of their respective rights holders. See the [Kara.moe database license](https://github.com/karamoe/karaokebase/blob/master/LICENSE.md). Nightingale does not bundle the karaoke database or reuse its original timing for remixes.

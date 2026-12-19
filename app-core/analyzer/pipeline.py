@@ -105,6 +105,19 @@ def transcribe_or_align(
 ):
     """Choose between lyrics alignment and full transcription."""
     if lyrics_path and os.path.isfile(lyrics_path):
+        # Remix fallback carries a cache marker until independently checked
+        # against the actual vocal transcription. Normal/manual lyrics are
+        # unchanged and still skip full ASR.
+        with open(lyrics_path, "r", encoding="utf-8") as f:
+            verify_remix = json.load(f).get("verify_remix") is True
+        if verify_remix:
+            return transcribe_vocals(
+                vocals_path, audio_path, device,
+                language_override=language_override,
+                pre_align_cleanup=pre_align_cleanup,
+                detect_instrumental=detect_instrumental,
+                remix_lyrics_path=lyrics_path,
+            )
         print(f"[nightingale:LOG] Using pre-fetched lyrics: {lyrics_path}", flush=True)
         return align_lyrics(
             lyrics_path, vocals_path, device,

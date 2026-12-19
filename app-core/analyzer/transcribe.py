@@ -1,6 +1,10 @@
 """Qwen3-ASR transcription of separated vocals with existing forced alignment."""
 
 import re
+import json
+import os
+import unicodedata
+from difflib import SequenceMatcher
 
 import cjk
 from audio import load_audio, ALIGNMENT_SAMPLE_RATE, detect_vocal_region, highpass_filter, normalize_rms, confidently_instrumental
@@ -16,6 +20,7 @@ def transcribe_vocals(
     language_override: str | None = None,
     pre_align_cleanup=None,
     detect_instrumental=True,
+    remix_lyrics_path=None,
 ) -> dict:
     """Recognize actual vocal chunks, then align their words against the full stem."""
     import qwen_asr
@@ -24,6 +29,7 @@ def transcribe_vocals(
     full_audio = load_audio(vocals_path)
     duration_secs = len(full_audio) / ALIGNMENT_SAMPLE_RATE
     if not len(full_audio):
+        _discard_unverified_remix(remix_lyrics_path)
         return {"language": language_override or "unknown", "segments": [], "source": "generated"}
     # Do this before gain normalization, which amplifies separation leakage.
     if detect_instrumental:
@@ -31,6 +37,7 @@ def transcribe_vocals(
             original_audio = load_audio(original_audio_path)
             if confidently_instrumental(full_audio, original_audio):
                 progress(90, "Nearly silent vocal stem; skipping transcription")
+                _discard_unverified_remix(remix_lyrics_path)
                 return {"language": "unknown", "segments": [], "source": "generated", "no_stems": True}
             del original_audio
         except (OSError, RuntimeError) as error:
@@ -48,9 +55,75 @@ def transcribe_vocals(
         seg["start"] = round(seg["start"] + offset, 3)
         seg["end"] = round(seg["end"] + offset, 3)
     hard_free_gpu("qwen3_asr_before_alignment")
+    if remix_lyrics_path:
+        # Reuse these ASR chunks if the original is not actually sung in the
+        # remix. Never force-align unrelated lyrics just to get timestamps.
+        checked = _try_remix_lyrics(remix_lyrics_path, raw_segments, duration_secs,
+                                    vocals_path, device, language_override, pre_align_cleanup)
+        if checked is not None:
+            return checked
     return _build_result_from_raw_segments(
         raw_segments, full_audio, language, duration_secs, device, pre_align_cleanup, "qwen3_asr",
     )
+
+
+def _remix_text_key(lines):
+    text = "".join(cjk.parse_reading_markup(line)[0] for line in lines if isinstance(line, str))
+    return "".join(ch for ch in unicodedata.normalize("NFKC", text).casefold() if ch.isalnum())
+
+
+def _remix_words_match(lines, raw_segments):
+    """Conservative independent text check; reject omissions/extra verses."""
+    expected = _remix_text_key(lines)
+    actual = _remix_text_key(seg.get("text", "") for seg in raw_segments)
+    # Short or highly divergent ASR output is not sufficient evidence.
+    # Bound worst-case comparison cost for malformed/repetitive lyrics.
+    if min(len(expected), len(actual)) < 12 or max(len(expected), len(actual)) > 8000:
+        return False
+    if min(len(expected), len(actual)) / max(len(expected), len(actual)) < 0.85:
+        return False
+    matcher = SequenceMatcher(None, expected, actual, autojunk=False)
+    matched = sum(block.size for block in matcher.get_matching_blocks())
+    return matched / len(expected) >= 0.85 and matched / len(actual) >= 0.85
+
+
+def _discard_unverified_remix(path):
+    if path:
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        except OSError as error:
+            print(f"[nightingale:LOG] Could not remove unverified remix lyrics: {error}", flush=True)
+
+
+def _try_remix_lyrics(path, raw_segments, duration_secs, vocals_path, device,
+                      language_override, pre_align_cleanup):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            reference = json.load(f)
+        if not _remix_words_match(reference.get("lines", []),
+                                  _filter_hallucinations(raw_segments, duration_secs)):
+            print("[nightingale:LOG] Original lyrics do not match remix vocals; using ASR", flush=True)
+            _discard_unverified_remix(path)
+            return None
+
+        from align import align_lyrics
+        print("[nightingale:LOG] Original lyrics match remix vocals; realigning without source timings", flush=True)
+        result = align_lyrics(path, vocals_path, device, language_override=language_override,
+                              pre_align_cleanup=pre_align_cleanup)
+        if not result.get("segments"):
+            raise ValueError("Remix alignment returned no segments")
+        # Only successful verification and alignment promote the candidate
+        # to the regular lyric cache. The original timestamps are never used.
+        reference.pop("verify_remix", None)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(reference, f, ensure_ascii=False, indent=2)
+        return result
+    except Exception as error:
+        print(f"[nightingale:LOG] Remix lyric verification/alignment failed: {error}; using ASR", flush=True)
+        _discard_unverified_remix(path)
+        return None
 
 
 def _build_result_from_raw_segments(
