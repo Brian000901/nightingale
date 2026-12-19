@@ -1127,6 +1127,7 @@ def _map_words_to_lines(
     line_spans: list[list[tuple[int, int, str]]],
     language: str,
     line_windows: list[tuple[float, float]] | None = None,
+    *, split_long: bool = True,
 ) -> list[dict]:
     """Map aligned word timestamps back to original lyric lines.
 
@@ -1237,7 +1238,7 @@ def _map_words_to_lines(
         flush=True,
     )
 
-    return _split_long_segments(segments, joiner=" ")
+    return _split_long_segments(segments, joiner=" ") if split_long else segments
 
 
 def _interpolate_missing(word_entries: list[dict]):

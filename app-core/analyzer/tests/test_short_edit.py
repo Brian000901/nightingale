@@ -146,6 +146,41 @@ class ShortEditTests(unittest.TestCase):
         self.assertEqual([(w["start"], w["end"]) for w in result["segments"][0]["words"]], [(2., 3.), (3., 4.)])
         self.assertTrue(all(not w.get("estimated") for s in result["segments"] for w in s["words"]))
 
+    def test_caption_refinement_cannot_push_intro_late_or_compress_words(self):
+        def cue(text, start, end, words=None):
+            return {"text": text, "start": start, "end": end, "words": words or [
+                {"word": text, "start": start, "end": end, "estimated": True}]}
+
+        native = [{"word": "Native", "start": 30.2, "end": 31.},
+                  {"word": "time", "start": 31., "end": 32.}]
+        segments = [cue("Hey hey hey", 2., 6.), cue("Native time", 30., 32., native),
+                    cue("Fast words here", 35., 40.), cue("Clear words", 42., 44.)]
+        candidates = [cue("Hey hey hey", 2., 6., [
+            {"word": word, "start": 29. + index, "end": 29.4 + index, "score": .9}
+            for index, word in enumerate("Hey hey hey".split())]),
+            cue("Fast words here", 35., 40., [
+                {"word": word, "start": 39. + .025 * index, "end": 39.025 + .025 * index, "score": .9}
+                for index, word in enumerate("Fast words here".split())]),
+            cue("Clear words", 42., 44., [
+                {"word": "Clear", "start": 42.2, "end": 43., "score": .8},
+                {"word": "words", "start": 43., "end": 44., "score": .8}])]
+        model = Mock(return_value={"segments": []})
+        result = {"language": "en", "segments": segments}
+        with patch.dict(sys.modules, {
+            "analyzer_compat": types.SimpleNamespace(align_device_for=lambda device: device,
+                align_with_fallback=model, progress=Mock(), get_align_backend=lambda: "wav2vec2"),
+            "align": types.SimpleNamespace(_map_chars_to_lines_cjk=Mock(), _map_words_to_lines=Mock(return_value=candidates),
+                _trim_words_to_vocals=Mock(), _window_segments=Mock()),
+        }):
+            self.assertIs(short_edit.refine_timed_lines(result, np.zeros(16000 * 45), "cpu", caption=True), result)
+        model.assert_called_once()
+        self.assertEqual([(s["start"], s["end"]) for s in model.call_args.args[0]], [(2., 6.), (35., 40.), (42., 44.)])
+        self.assertEqual([(s["start"], s["end"]) for s in segments], [(2., 6.), (30., 32.), (35., 40.), (42., 44.)])
+        self.assertTrue(segments[0]["words"][0]["estimated"])
+        self.assertEqual(segments[1]["words"], native)
+        self.assertTrue(segments[2]["words"][0]["estimated"])
+        self.assertEqual(len(segments[3]["words"]), 2)
+
     def test_provenance_and_no_overwrite(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "lyrics.json"

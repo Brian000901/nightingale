@@ -235,34 +235,27 @@ def _try_remix_lyrics(path, raw_segments, duration_secs, vocals_path, device,
         print(f"[nightingale:LOG] Remix lyric verification/alignment failed: {error}; trying automatic CC fallback", flush=True)
 
     captions = reference.get("automatic_cc_fallback")
-    if isinstance(captions, list):
-        lines = [line.strip() for line in captions if isinstance(line, str) and line.strip()]
-        if lines:
-            try:
-                from align import align_lyrics
-                print("[nightingale:LOG] Realigning YouTube automatic captions after remix rejection", flush=True)
-                # Keep the original marked unverified while aligning. Only
-                # publish the caption cache if the fallback actually succeeds.
-                with tempfile.TemporaryDirectory(prefix=".remix-caption-", dir=os.path.dirname(os.path.abspath(path))) as tmp:
-                    candidate = os.path.join(tmp, "lyrics.json")
-                    with open(candidate, "w", encoding="utf-8") as f:
-                        json.dump({"lines": lines, "lyrics_provider": "youtube_auto"}, f, ensure_ascii=False, indent=2)
-                    result = align_lyrics(candidate, vocals_path, device, language_override=language_override,
-                                          pre_align_cleanup=pre_align_cleanup)
-                    if not result.get("segments"):
-                        raise ValueError("Automatic CC alignment returned no segments")
-                    os.replace(candidate, path)
-                    result["lyrics_provider"] = "youtube_auto"
-                    return result
-            except Exception as error:
-                print(f"[nightingale:LOG] Automatic CC fallback alignment failed: {error}", flush=True)
-
+    if isinstance(captions, dict):
+        try:
+            from provider_timing import native_youtube_captions
+            from short_edit import refine_timed_lines
+            result = native_youtube_captions(captions.get("timed_lyrics"), captions.get("lines"),
+                                             duration_secs, language_override)
+            if result is not None:
+                audio = load_audio(vocals_path)
+                result = refine_timed_lines(result, audio, device, pre_align_cleanup, caption=True)
+                _promote_remix_lyrics(path, captions["lines"], provider="youtube_auto",
+                                      timed_lyrics=captions["timed_lyrics"])
+                result["lyrics_provider"] = "youtube_auto"
+                return result
+        except Exception as error:
+            print(f"[nightingale:LOG] Native automatic CC fallback unavailable: {error}", flush=True)
     print("[nightingale:LOG] No usable remix lyrics or automatic CC; using existing ASR", flush=True)
     _discard_unverified_remix(path)
     return None
 
 
-def _promote_remix_lyrics(path, lines, provider=None, variant=None):
+def _promote_remix_lyrics(path, lines, provider=None, variant=None, timed_lyrics=None):
     # Atomic replacement keeps the pending marker intact if a write fails.
     with tempfile.TemporaryDirectory(prefix=".remix-lyrics-", dir=os.path.dirname(os.path.abspath(path))) as tmp:
         candidate = os.path.join(tmp, "lyrics.json")
@@ -272,6 +265,8 @@ def _promote_remix_lyrics(path, lines, provider=None, variant=None):
                 value["lyrics_provider"] = provider
             if variant:
                 value["lyrics_variant"] = variant
+            if timed_lyrics is not None:
+                value["timed_lyrics"] = timed_lyrics
             json.dump(value, f, ensure_ascii=False, indent=2)
         os.replace(candidate, path)
 

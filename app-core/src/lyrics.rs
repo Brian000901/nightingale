@@ -1523,10 +1523,10 @@ pub(crate) fn fetch_automatic_lyrics(song: &Song, cache: &CacheDir) -> Option<Au
         // Pending remixes written by older builds lack the caption fallback.
         // Populate it once on retry, without touching normal/manual lyrics.
         if value.get("verify_remix").and_then(|v| v.as_bool()) == Some(true)
-            && value.get("automatic_cc_fallback").is_none()
+            && value.get("automatic_cc_fallback").is_none_or(|fallback| fallback.is_array())
         {
             let fallback = crate::youtube_captions::YoutubeCaptions::probe(song)
-                .and_then(|captions| captions.download(cache, true));
+                .and_then(|captions| captions.download_payload(cache, true));
             value["automatic_cc_fallback"] = serde_json::json!(fallback);
             if let Err(e) = write_automatic_lyrics_cache(cache, &existing, &value) {
                 warn!("[lyrics] Failed to cache remix caption fallback: {e}");
@@ -1536,60 +1536,9 @@ pub(crate) fn fetch_automatic_lyrics(song: &Song, cache: &CacheDir) -> Option<Au
     }
     let captions = crate::youtube_captions::YoutubeCaptions::probe(song);
     let from_cc = |automatic| {
-        let timed = captions.as_ref()?.download_timed(cache, automatic)?;
-        let lines: Vec<String> = timed.iter().map(|line| line.text.clone()).collect();
-        let timed_lyrics = if timed.len() >= 2
-            && timed.iter().all(|line| line.end > line.start && line.start.is_finite() && line.end.is_finite())
-        {
-            if timed.iter().all(|line| line.words.is_some()) {
-                let data: Vec<serde_json::Value> = timed
-                    .iter()
-                    .filter_map(|line| {
-                        let words = line.words.as_ref()?;
-                        Some(serde_json::json!({
-                            "text": line.text,
-                            "start": line.start,
-                            "end": line.end,
-                            "words": words.iter().map(|w| serde_json::json!({
-                                "word": w.word,
-                                "start": w.start,
-                                "end": w.end,
-                            })).collect::<Vec<_>>(),
-                        }))
-                    })
-                    .collect();
-                Some(serde_json::json!({
-                    "format": "youtube_cc",
-                    "duration": song.duration_secs,
-                    "data": data,
-                }))
-            } else {
-                let data: Vec<serde_json::Value> = timed
-                    .iter()
-                    .map(|line| serde_json::json!({
-                        "text": line.text,
-                        "start": line.start,
-                        "end": line.end,
-                    }))
-                    .collect();
-                Some(serde_json::json!({
-                    "format": "youtube_cc_lines",
-                    "duration": song.duration_secs,
-                    "data": data,
-                }))
-            }
-        } else {
-            None
-        };
-        // Realign the supplied words against separated vocals when timing
-        // verification fails; otherwise calibrate the first line and trust
-        // the caption timeline.
+        let payload = captions.as_ref()?.download_payload(cache, automatic)?;
         let path = cache.lyrics_path(&song.file_hash);
-        write_automatic_lyrics_cache(cache, &path, &serde_json::json!({
-            "lines": lines,
-            "lyrics_provider": if automatic { "youtube_auto" } else { "youtube_manual" },
-            "timed_lyrics": timed_lyrics,
-        })).ok().map(|()| path)
+        write_automatic_lyrics_cache(cache, &path, &payload).ok().map(|()| path)
     };
     let track = captions.as_ref().and_then(|c| c.track_title.as_deref());
     let hints = LyricsSearchHints::from_song(song).with_vocal_credits(
@@ -1617,7 +1566,7 @@ pub(crate) fn fetch_automatic_lyrics(song: &Song, cache: &CacheDir) -> Option<Au
             // the unverified remix so Python can select it only if the
             // original lyrics fail verification or alignment.
             let automatic_cc_fallback = if matches!(&found, FoundLyrics::Lines(_)) {
-                captions.as_ref().and_then(|c| c.download(cache, true))
+                captions.as_ref().and_then(|c| c.download_payload(cache, true))
             } else { None };
             if let Some(result) = cache_provider_lyrics(
                 song, cache, provider, found, true, automatic_cc_fallback,
@@ -2259,7 +2208,7 @@ fn parallel_lyrics(hints: &LyricsSearchHints, queries: &[SearchQuery]) -> Option
 }
 
 fn cache_provider_lyrics(song: &Song, cache: &CacheDir, provider: LyricsProvider, found: FoundLyrics,
-    remix: bool, automatic_cc_fallback: Option<Vec<String>>) -> Option<AutomaticLyrics>
+    remix: bool, automatic_cc_fallback: Option<serde_json::Value>) -> Option<AutomaticLyrics>
 {
     match found {
         FoundLyrics::Instrumental if !remix => Some(AutomaticLyrics::Instrumental),

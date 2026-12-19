@@ -137,10 +137,28 @@ def transcribe_or_align(
             return transcribe_vocals(vocals_path, audio_path, device,
                                     language_override=language_override, song_title=song_title,
                                     pre_align_cleanup=pre_align_cleanup, detect_instrumental=detect_instrumental)
+        if lyrics_data.get("lyrics_provider") in ("youtube_auto", "youtube_manual") or (
+                isinstance(timing, dict) and timing.get("format") in ("youtube_cc", "youtube_cc_lines")):
+            from audio import load_audio, ALIGNMENT_SAMPLE_RATE
+            from provider_timing import native_youtube_captions
+            from short_edit import refine_timed_lines
+
+            audio = load_audio(vocals_path)
+            result = native_youtube_captions(timing, lyrics_data.get("lines"),
+                                             len(audio) / ALIGNMENT_SAMPLE_RATE, language_override)
+            if result is not None:
+                result = refine_timed_lines(result, audio, device, pre_align_cleanup, caption=True)
+                result["lyrics_provider"] = lyrics_data.get("lyrics_provider")
+                progress(90, "YouTube caption timing retained")
+                return result
+            print("[nightingale:LOG] YouTube captions lack usable native timing; checking actual vocals", flush=True)
+            return transcribe_vocals(vocals_path, audio_path, device,
+                                    language_override=language_override, song_title=song_title,
+                                    pre_align_cleanup=pre_align_cleanup, detect_instrumental=detect_instrumental)
         windows_override = None
         from multilingual import needs_multilingual
         complex_lyrics = needs_multilingual(lyrics_data.get("lines", []))
-        if not complex_lyrics and isinstance(timing, dict) and timing.get("format") in ("youtube_cc_lines", "provider_line_windows"):
+        if not complex_lyrics and isinstance(timing, dict) and timing.get("format") == "provider_line_windows":
             from provider_timing import calibrate_line_windows
             windows_override = calibrate_line_windows(
                 timing, vocals_path, device, language_override, pre_align_cleanup,

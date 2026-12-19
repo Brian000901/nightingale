@@ -224,8 +224,10 @@ impl YoutubeCaptions {
         Some(Self { video, duration: checked.duration_secs, manual, automatic, vocal_credits, track_title })
     }
 
-    pub(crate) fn download(&self, cache: &CacheDir, automatic: bool) -> Option<Vec<String>> {
-        Some(self.download_timed(cache, automatic)?.into_iter().map(|line| line.text).collect())
+    pub(crate) fn download_payload(&self, cache: &CacheDir, automatic: bool) -> Option<Value> {
+        let language = (if automatic { &self.automatic } else { &self.manual }).as_deref()?;
+        let timed = self.download_timed(cache, automatic)?;
+        Some(caption_payload(&timed, self.duration, language, automatic))
     }
 
     pub(crate) fn download_timed(&self, cache: &CacheDir, automatic: bool) -> Option<Vec<TimedCaptionLine>> {
@@ -260,6 +262,30 @@ impl YoutubeCaptions {
         tracing::info!(automatic, language, lines = lines.len(), "Using YouTube lyric captions");
         Some(lines)
     }
+}
+
+fn caption_payload(timed: &[TimedCaptionLine], duration: f64, language: &str, automatic: bool) -> Value {
+    let lines: Vec<_> = timed.iter().map(|line| &line.text).collect();
+    let all_words = timed.iter().all(|line| line.words.is_some());
+    let data: Vec<_> = timed.iter().map(|line| {
+        let mut value = serde_json::json!({"text": line.text, "start": line.start, "end": line.end});
+        if let Some(words) = &line.words {
+            value["words"] = serde_json::json!(words.iter().map(|w| serde_json::json!({
+                "word": w.word, "start": w.start, "end": w.end,
+            })).collect::<Vec<_>>());
+        }
+        value
+    }).collect();
+    serde_json::json!({
+        "lines": lines,
+        "lyrics_provider": if automatic { "youtube_auto" } else { "youtube_manual" },
+        "timed_lyrics": {
+            "format": if all_words { "youtube_cc" } else { "youtube_cc_lines" },
+            "duration": duration,
+            "language_hint": base_language(language),
+            "data": data,
+        },
+    })
 }
 
 fn sparse_automatic_captions(duration: f64, lines: usize) -> bool {
@@ -616,6 +642,11 @@ mod online_search_tests {
         assert!((words[1].start - 1.8).abs() < 1e-6);
         assert!((words[1].end - 3.0).abs() < 1e-6);
         assert!(timed[1].words.is_none());
+        let payload = caption_payload(&timed, 10.0, "en-orig", true);
+        assert_eq!(payload["timed_lyrics"]["format"], "youtube_cc_lines");
+        assert_eq!(payload["timed_lyrics"]["language_hint"], "en");
+        assert_eq!(payload["timed_lyrics"]["data"][0]["words"][1]["start"], 1.8);
+        assert!(payload["timed_lyrics"]["data"][1].get("words").is_none());
     }
 
     #[test]

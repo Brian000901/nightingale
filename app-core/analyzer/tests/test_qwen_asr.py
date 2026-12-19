@@ -493,6 +493,37 @@ class IntegrationTests(unittest.TestCase):
             finally:
                 sys.modules.pop("pipeline", None)
 
+    def test_youtube_caption_pipeline_refines_native_cues_without_realignment(self):
+        native = {"language": "en", "segments": [{"text": "early cue", "start": 2., "end": 5.}], "source": "lyrics"}
+        stubs = {
+            "gpu": types.SimpleNamespace(hard_free_gpu=Mock(), log_vram=Mock()),
+            "analyzer_compat": types.SimpleNamespace(progress=Mock()),
+            "key_detect": types.SimpleNamespace(detect_key=Mock()),
+            "stems": types.SimpleNamespace(separate_stems=Mock(), separate_stems_uvr=Mock()),
+            "transcribe": types.SimpleNamespace(transcribe_vocals=Mock()),
+            "align": types.SimpleNamespace(align_lyrics=Mock()),
+            "provider_timing": types.SimpleNamespace(native_youtube_captions=Mock(return_value=native)),
+            "short_edit": types.SimpleNamespace(refine_timed_lines=Mock(return_value=native)),
+        }
+        with patch.dict(sys.modules, stubs), tempfile.TemporaryDirectory() as tmp, \
+             patch("audio.load_audio", return_value=np.zeros(40 * SR)):
+            import pipeline
+            try:
+                path = Path(tmp) / "lyrics.json"
+                for provider in ("youtube_auto", "youtube_manual"):
+                    path.write_text(json.dumps({"lines": ["early cue", "next cue", "last cue"],
+                                                "lyrics_provider": provider,
+                                                "timed_lyrics": {"format": "youtube_cc_lines", "duration": 40}}))
+                    result = pipeline.transcribe_or_align("vocals", "original", "cpu", lyrics_path=str(path))
+                    self.assertEqual(result["segments"][0]["start"], 2.)
+                    self.assertEqual(result["lyrics_provider"], provider)
+                self.assertEqual(stubs["short_edit"].refine_timed_lines.call_count, 2)
+                self.assertTrue(stubs["short_edit"].refine_timed_lines.call_args.kwargs["caption"])
+                stubs["align"].align_lyrics.assert_not_called()
+                stubs["transcribe"].transcribe_vocals.assert_not_called()
+            finally:
+                sys.modules.pop("pipeline", None)
+
     def test_lyrics_failure_keeps_original_media_and_diagnostic(self):
         stubs = {
             "gpu": types.SimpleNamespace(hard_free_gpu=Mock(), log_vram=Mock()),

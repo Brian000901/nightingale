@@ -215,17 +215,80 @@ def _language(text, hint, override=None):
     return "ja" if hint == "ja" else "en"
 
 
-def _is_anchorable(segment, language):
-    text = segment["text"]
-    if language == "ja":
-        if any("ぁ" <= ch <= "ヶ" or cjk._is_kanji(ch) for ch in text):
-            from transcribe import _has_mixed_japanese
-            if _has_mixed_japanese(text):
-                return False
-            text = cjk.to_alignment_text(text, "ja")
-    elif cjk.is_cjk(language):
-        text = cjk.to_alignment_text(text, language)
-    return len(_key(text)) >= 4
+def native_youtube_captions(payload, expected_lines, duration, language_override=None):
+    """Reuse this video's original caption cues, including any native word times."""
+    if not isinstance(payload, dict) or payload.get("format") not in ("youtube_cc", "youtube_cc_lines"):
+        return None
+    data = payload.get("data")
+    if not isinstance(data, list) or not 2 <= len(data) <= 1000:
+        return None
+    try:
+        recording = float(payload["duration"])
+        if not math.isfinite(recording + duration) or abs(recording - duration) > 3.0:
+            return None
+        if expected_lines is not None and (len(data) != len(expected_lines) or any(
+                _key(item["text"]) != _key(line) for item, line in zip(data, expected_lines))):
+            return None
+        segments = []
+        previous = -1.0
+        for item in data:
+            text = item["text"]
+            start, end = float(item["start"]), float(item["end"])
+            if (not isinstance(text, str) or not _key(text) or not math.isfinite(start + end)
+                    or start < previous or not 0 <= start < min(end, duration) or end > duration + 3.5):
+                return None
+            previous = start
+            end = min(duration, end)
+            words = [{"word": text, "start": start, "end": end, "estimated": True}]
+            raw_words = item.get("words")
+            if isinstance(raw_words, list) and 0 < len(raw_words) <= 2000:
+                try:
+                    native = [_word(word["word"], word["start"], word["end"]) for word in raw_words]
+                    if (_key("".join(word["word"] for word in native)) == _key(text)
+                            and all(math.isfinite(word["start"] + word["end"])
+                                    and start <= word["start"] < word["end"] <= float(item["end"])
+                                    for word in native)
+                            and all(right["start"] >= left["end"] for left, right in zip(native, native[1:]))
+                            and native[-1]["start"] < end):
+                        native[-1]["end"] = min(end, native[-1]["end"])
+                        words = native
+                except (KeyError, TypeError, ValueError):
+                    pass  # Keep the actual line cue when word timing is malformed.
+            # A multiline CC event may have several lines with identical
+            # timestamps. Show both together without inventing separate cues.
+            if segments and segments[-1]["start"] == start:
+                segment = segments[-1]
+                segment["text"] += " " + text
+                segment["end"] = max(segment["end"], end)
+                if (not any(word.get("estimated") for word in segment["words"] + words)
+                        and segment["words"][-1]["end"] <= words[0]["start"]):
+                    segment["words"].extend(words)
+                else:
+                    segment["words"] = [{"word": segment["text"], "start": start, "end": segment["end"], "estimated": True}]
+            else:
+                segments.append({"text": text, "start": start, "end": end, "words": words})
+    except (KeyError, TypeError, ValueError):
+        return None
+
+    from multilingual import needs_multilingual, _reading
+    lines = [segment["text"] for segment in segments]
+    hint = payload.get("language_hint")
+    language = _language("".join(lines), hint, language_override)
+    if needs_multilingual(lines):
+        language = "mul"
+    elif language_override in (None, "", "auto", "unknown", "und") and hint:
+        from qwen_asr import language_code
+        hinted = language_code(hint)
+        if hinted and (language == "en" or (language == "zh" and hinted in ("zh", "yue"))):
+            language = hinted
+    for segment in segments:
+        if language == "mul":
+            for word in segment["words"]:
+                _reading(word)
+        elif cjk.is_supported_lang(language):
+            cjk.attach_reading(segment["words"], language, line=segment["text"])
+    print(f"[nightingale:LOG] Reusing native YouTube caption timestamps: {len(segments)} cues", flush=True)
+    return {"language": language, "segments": segments, "source": "lyrics"}
 
 
 def _anchor_window(first, language, duration):
@@ -271,7 +334,7 @@ def _offset_from_words(first, words, line_level):
     return (a + b) / 2
 
 
-def _first_line_offset(first, audio, language, device, cleanup, line_level=False):
+def _first_line_offset(first, audio, language, device, cleanup):
     duration = len(audio) / ALIGNMENT_SAMPLE_RATE
     candidate = _anchor_window(first, language, duration)
     if candidate is None:
@@ -281,7 +344,7 @@ def _first_line_offset(first, audio, language, device, cleanup, line_level=False
                                   align_device_for(device), cleanup, model_name=cjk.align_model_for(align_language))
     segments = aligned.get("segments", [])
     words = segments[0].get("words", []) if len(segments) == 1 else []
-    return _offset_from_words(first, words, line_level)
+    return _offset_from_words(first, words, False)
 
 
 def _provider_line_offset(segments, audio, language, device, cleanup):
@@ -331,12 +394,9 @@ def _provider_line_offset(segments, audio, language, device, cleanup):
 
 
 def calibrate_line_windows(payload, vocals_path, device, language_override=None, pre_align_cleanup=None, expected_lines=None):
-    """Calibrate the first anchorable lyric line offset and return
-    shifted per-line windows so word-level forced alignment runs strictly
-    inside each line's window."""
-    if not isinstance(payload, dict) or payload.get("format") not in ("youtube_cc_lines", "provider_line_windows"):
+    """Corroborate external lyric sources with distributed acoustic anchors."""
+    if not isinstance(payload, dict) or payload.get("format") != "provider_line_windows":
         return None
-    provider_lines = payload["format"] == "provider_line_windows"
     try:
         segments = _youtube_cc(payload["data"])
     except Exception as error:
@@ -355,17 +415,11 @@ def calibrate_line_windows(payload, vocals_path, device, language_override=None,
     duration = len(audio) / ALIGNMENT_SAMPLE_RATE
     try:
         recording = float(payload["duration"])
-        if not math.isfinite(recording) or abs(recording - duration) > (8.0 if provider_lines else 3.0) or segments[-1]["end"] > duration + (8.0 if provider_lines else 3.5):
+        if not math.isfinite(recording) or abs(recording - duration) > 8.0 or segments[-1]["end"] > duration + 8.0:
             return None
         language = _language("".join(s["text"] for s in segments), payload.get("language_hint"), language_override)
-        progress(75, "Checking lyric line timing..." if provider_lines else "Checking first caption line timing...")
-        if provider_lines:
-            offset = _provider_line_offset(segments, audio, language, device, pre_align_cleanup)
-        else:
-            anchor = next((seg for seg in segments[:3] if _is_anchorable(seg, language)), None)
-            if anchor is None:
-                return None
-            offset = _first_line_offset(anchor, audio, language, device, pre_align_cleanup, line_level=True)
+        progress(75, "Checking lyric line timing...")
+        offset = _provider_line_offset(segments, audio, language, device, pre_align_cleanup)
         if offset is None or segments[0]["start"] + offset < -0.05 or segments[-1]["start"] + offset >= duration:
             return None
         windows = []
@@ -373,8 +427,7 @@ def calibrate_line_windows(payload, vocals_path, device, language_override=None,
             start = round(max(0.0, segment["start"] + offset), 3)
             end = round(min(duration, max(start + 0.05, segment["end"] + offset)), 3)
             windows.append({"start": start, "end": end})
-        kind = "Lyric" if provider_lines else "Caption"
-        progress(78, f"{kind} line windows calibrated ({offset:+.2f}s offset)")
+        progress(78, f"Lyric line windows calibrated ({offset:+.2f}s offset)")
         return windows
     except Exception as error:
         print(f"[nightingale:LOG] Could not calibrate caption line windows ({type(error).__name__}); using full alignment", flush=True)
@@ -382,10 +435,12 @@ def calibrate_line_windows(payload, vocals_path, device, language_override=None,
 
 
 def try_timed_lyrics(payload, vocals_path, device, language_override=None, pre_align_cleanup=None, expected_lines=None):
+    if isinstance(payload, dict) and payload.get("format") in ("youtube_cc", "youtube_cc_lines"):
+        audio = load_audio(vocals_path)
+        return native_youtube_captions(payload, expected_lines, len(audio) / ALIGNMENT_SAMPLE_RATE, language_override)
     segments = parse_timing(payload)
     if not segments:
         return None
-    line_level = payload.get("format") == "youtube_cc"
     if payload.get("language_hint") == "ja" and not any(
             "ぁ" <= ch <= "ヶ" or cjk._is_kanji(ch)
             for seg in segments for ch in seg["text"]):
@@ -407,27 +462,15 @@ def try_timed_lyrics(payload, vocals_path, device, language_override=None, pre_a
             return None
         language = _language("".join(s["text"] for s in segments), payload.get("language_hint"), language_override)
         progress(75, "Checking first lyric line timing...")
-        anchor = (
-            next((seg for seg in segments[:3] if _is_anchorable(seg, language)), None)
-            if line_level else segments[0]
-        )
-        offset = (
-            _first_line_offset(anchor, audio, language, device, pre_align_cleanup, line_level=line_level)
-            if anchor is not None else None
-        )
+        offset = _first_line_offset(segments[0], audio, language, device, pre_align_cleanup)
         if offset is None or segments[0]["start"] + offset < -0.05:
             return None
-        if line_level:
-            if segments[-1]["start"] + offset >= duration:
-                return None
-        elif segments[-1]["end"] + offset > duration + 0.05:
+        if segments[-1]["end"] + offset > duration + 0.05:
             return None
         for segment in segments:
             for word in segment["words"]:
                 start = round(max(0., word["start"] + offset), 3)
                 end = round(min(duration, word["end"] + offset), 3)
-                if line_level and end <= start:
-                    end = round(min(duration, start + 0.05), 3)
                 word["start"], word["end"] = start, end
             segment["start"], segment["end"] = segment["words"][0]["start"], segment["words"][-1]["end"]
             # No duplicate reading on already romanized Japanese text.

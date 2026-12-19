@@ -77,47 +77,79 @@ class RemixLyricsTests(unittest.TestCase):
                     self.path, self.raw, 18, "vocals", "cpu", None, None))
         self.assertFalse(self.path.exists())
 
-    def test_mismatch_uses_captions_and_promotes_only_successful_caption_cache(self):
-        captions = self.stage_captions()
-        expected = {"segments": [{"text": "Synthetic caption line one"}], "source": "lyrics"}
+    def test_legacy_captions_without_native_times_reuse_asr(self):
+        self.stage_captions()
         wrong = [{"text": "different words", "start": 0, "end": 12}]
-
-        def align_caption(path, *args, **kwargs):
-            self.assertEqual(json.loads(Path(path).read_text(encoding="utf-8")), {"lines": captions, "lyrics_provider": "youtube_auto"})
-            self.assertTrue(json.loads(self.path.read_text(encoding="utf-8"))["verify_remix"])
-            return expected
-
-        align = Mock(side_effect=align_caption)
+        align = Mock()
         with patch.dict(sys.modules, {"align": types.SimpleNamespace(align_lyrics=align)}):
             with patch.object(transcribe, "_filter_hallucinations", return_value=wrong):
-                self.assertIs(transcribe._try_remix_lyrics(
-                    self.path, wrong, 18, "vocals", "cpu", None, None), expected)
-        align.assert_called_once()
-        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8")), {"lines": captions, "lyrics_provider": "youtube_auto"})
+                self.assertIsNone(transcribe._try_remix_lyrics(
+                    self.path, wrong, 18, "vocals", "cpu", None, None))
+        align.assert_not_called()
+        self.assertFalse(self.path.exists())
+
+    def test_timed_remix_caption_fallback_retains_native_cues(self):
+        lines = ["Early lyric line", "Later lyric line"]
+        payload = {"lines": lines, "lyrics_provider": "youtube_auto", "timed_lyrics": {
+            "format": "youtube_cc_lines", "duration": 18., "data": [
+                {"text": lines[0], "start": 1., "end": 4.},
+                {"text": lines[1], "start": 11., "end": 14.},
+            ]}}
+        reference = json.loads(self.path.read_text(encoding="utf-8"))
+        reference["automatic_cc_fallback"] = payload
+        self.path.write_text(json.dumps(reference), encoding="utf-8")
+        wrong = [{"text": "different words", "start": 0, "end": 12}]
+        result = {"segments": [{"text": lines[0], "start": 1., "end": 4.}]}
+        align = Mock()
+        native = Mock(return_value=result)
+        refine = Mock(return_value=result)
+        with patch.dict(sys.modules, {
+            "align": types.SimpleNamespace(align_lyrics=align),
+            "provider_timing": types.SimpleNamespace(native_youtube_captions=native),
+            "short_edit": types.SimpleNamespace(refine_timed_lines=refine),
+        }), patch.object(transcribe, "_filter_hallucinations", return_value=wrong), \
+             patch.object(transcribe, "load_audio", return_value=np.zeros(18 * transcribe.ALIGNMENT_SAMPLE_RATE)):
+            self.assertIs(transcribe._try_remix_lyrics(self.path, wrong, 18., "vocals", "cpu", None, None), result)
+        align.assert_not_called()
+        native.assert_called_once()
+        self.assertTrue(refine.call_args.kwargs["caption"])
+        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8")), payload)
 
     def test_original_alignment_error_also_uses_captions(self):
         captions = self.stage_captions()
+        payload = {"lines": captions, "lyrics_provider": "youtube_auto", "timed_lyrics": {"format": "youtube_cc_lines"}}
+        reference = json.loads(self.path.read_text(encoding="utf-8"))
+        reference["automatic_cc_fallback"] = payload
+        self.path.write_text(json.dumps(reference), encoding="utf-8")
         expected = {"segments": [{"text": "caption"}]}
-        align = Mock(side_effect=[RuntimeError("original alignment failed"), expected])
-        with patch.dict(sys.modules, {"align": types.SimpleNamespace(align_lyrics=align)}):
-            with patch.object(transcribe, "_filter_hallucinations", return_value=self.raw):
-                self.assertIs(transcribe._try_remix_lyrics(
-                    self.path, self.raw, 18, "vocals", "cpu", None, None), expected)
-        self.assertEqual(align.call_count, 2)
-        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8")), {"lines": captions, "lyrics_provider": "youtube_auto"})
+        align = Mock(side_effect=RuntimeError("original alignment failed"))
+        with patch.dict(sys.modules, {"align": types.SimpleNamespace(align_lyrics=align),
+            "provider_timing": types.SimpleNamespace(native_youtube_captions=Mock(return_value=expected)),
+            "short_edit": types.SimpleNamespace(refine_timed_lines=Mock(return_value=expected))}), \
+             patch.object(transcribe, "_filter_hallucinations", return_value=self.raw), \
+             patch.object(transcribe, "load_audio", return_value=np.zeros(18 * transcribe.ALIGNMENT_SAMPLE_RATE)):
+            self.assertIs(transcribe._try_remix_lyrics(
+                self.path, self.raw, 18, "vocals", "cpu", None, None), expected)
+        align.assert_called_once()
+        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8")), payload)
 
-    def test_failed_or_empty_caption_alignment_discards_pending_cache(self):
-        for error in (RuntimeError("caption alignment failed"), {"segments": []}):
+    def test_invalid_native_caption_timing_discards_pending_cache(self):
+        for error in (RuntimeError("caption timing failed"), None):
             with self.subTest(error=error):
                 self.path.write_text(json.dumps({"lines": self.lines, "verify_remix": True}), encoding="utf-8")
-                self.stage_captions()
+                captions = self.stage_captions()
+                reference = json.loads(self.path.read_text(encoding="utf-8"))
+                reference["automatic_cc_fallback"] = {"lines": captions, "timed_lyrics": {"format": "youtube_cc_lines"}}
+                self.path.write_text(json.dumps(reference), encoding="utf-8")
                 wrong = [{"text": "different words", "start": 0, "end": 12}]
-                align = Mock(side_effect=[error])
-                with patch.dict(sys.modules, {"align": types.SimpleNamespace(align_lyrics=align)}):
+                align = Mock()
+                with patch.dict(sys.modules, {"align": types.SimpleNamespace(align_lyrics=align),
+                    "provider_timing": types.SimpleNamespace(native_youtube_captions=Mock(side_effect=[error])),
+                    "short_edit": types.SimpleNamespace(refine_timed_lines=Mock())}):
                     with patch.object(transcribe, "_filter_hallucinations", return_value=wrong):
                         self.assertIsNone(transcribe._try_remix_lyrics(
                             self.path, wrong, 18, "vocals", "cpu", None, None))
-                align.assert_called_once()
+                align.assert_not_called()
                 self.assertFalse(self.path.exists())
 
     def test_rejected_captions_reuse_existing_asr_chunks(self):
@@ -145,7 +177,7 @@ class RemixLyricsTests(unittest.TestCase):
                 remix_lyrics_path=self.path)
         self.assertIs(result, expected)
         asr.assert_called_once()
-        align.assert_called_once()
+        align.assert_not_called()
         build.assert_called_once()
         self.assertIs(build.call_args.args[0], wrong)
         self.assertFalse(self.path.exists())

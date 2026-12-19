@@ -103,7 +103,7 @@ lines:
             self.assertIsNone(timing.try_timed_lyrics(self.payload, "vocals", "cpu"))
             load.assert_not_called()
 
-    def test_youtube_cc_word_level_calibrates_first_line_and_trusts_remaining(self):
+    def test_youtube_cc_word_times_are_used_directly(self):
         payload = {
             "format": "youtube_cc",
             "duration": 20.0,
@@ -130,50 +130,34 @@ lines:
                 },
             ],
         }
-        mock_words = [
-            {"word": "First", "start": 2.5, "end": 3.2, "score": 0.9},
-            {"word": "caption", "start": 3.2, "end": 4.0, "score": 0.85},
-            {"word": "line", "start": 4.0, "end": 4.8, "score": 0.9},
-        ]
         with patch.object(timing, "load_audio", return_value=np.zeros(20 * SR)), \
              patch.object(timing.cjk, "attach_reading"), \
-             patch.object(timing, "align_with_fallback", return_value={"segments": [{"words": mock_words}]}) as align:
+             patch.object(timing, "align_with_fallback") as align:
             result = timing.try_timed_lyrics(payload, "vocals", "cpu")
         self.assertIsNotNone(result)
-        align.assert_called_once()
-        self.assertEqual(result["segments"][0]["words"][0]["start"], 2.5)
-        self.assertEqual(result["segments"][1]["words"][1]["start"], 10.0)
-        self.assertEqual(result["segments"][1]["end"], 12.5)
+        align.assert_not_called()
+        self.assertEqual(result["segments"][0]["words"][0]["start"], 2.0)
+        self.assertEqual(result["segments"][1]["words"][1]["start"], 9.5)
+        self.assertEqual(result["segments"][1]["end"], 12.0)
 
-    def test_youtube_cc_lines_calibrates_windows_without_short_circuiting(self):
+    def test_youtube_cc_lines_keep_native_windows_even_for_repetitive_intro(self):
         payload = {
             "format": "youtube_cc_lines",
             "duration": 20.0,
             "data": [
-                {"text": "First caption line", "start": 2.0, "end": 6.5},
+                {"text": "hey hey hey hey hey hey", "start": 2.0, "end": 6.5},
                 {"text": "Second caption line", "start": 8.0, "end": 12.0},
                 {"text": "Final caption line", "start": 15.0, "end": 21.0},
             ],
         }
-        # try_timed_lyrics must NOT accept line-level youtube_cc_lines directly.
-        self.assertIsNone(timing.try_timed_lyrics(payload, "vocals", "cpu"))
-        # Vocal starts +0.5s later than caption, ends earlier than lingering display box (6.5 vs 4.8).
-        mock_words = [
-            {"word": "First", "start": 2.5, "end": 3.2, "score": 0.9},
-            {"word": "caption", "start": 3.2, "end": 4.0, "score": 0.85},
-            {"word": "line", "start": 4.0, "end": 4.8, "score": 0.9},
-        ]
         with patch.object(timing, "load_audio", return_value=np.zeros(20 * SR)), \
-             patch.object(timing, "align_with_fallback", return_value={"segments": [{"words": mock_words}]}) as align:
-            windows = timing.calibrate_line_windows(payload, "vocals", "cpu")
-        align.assert_called_once()
-        self.assertEqual(windows, [
-            {"start": 2.5, "end": 7.0},
-            {"start": 8.5, "end": 12.5},
-            {"start": 15.5, "end": 20.0},
-        ])
+             patch.object(timing, "align_with_fallback") as align:
+            result = timing.try_timed_lyrics(payload, "vocals", "cpu")
+        align.assert_not_called()
+        self.assertEqual([(s["start"], s["end"]) for s in result["segments"]], [(2., 6.5), (8., 12.), (15., 20.)])
+        self.assertTrue(all(s["words"][0]["estimated"] for s in result["segments"]))
 
-    def test_youtube_cc_lines_rejects_mismatched_offset_or_low_confidence(self):
+    def test_youtube_cc_rejects_invalid_timeline_but_never_calibrates(self):
         payload = {
             "format": "youtube_cc_lines",
             "duration": 20.0,
@@ -182,14 +166,26 @@ lines:
                 {"text": "Second caption line", "start": 8.0, "end": 12.0},
             ],
         }
-        for words in (
-            [{"word": "First", "start": 2.2, "end": 4.5, "score": 0.1}],
-            [{"word": "First", "start": 7.0, "end": 9.0, "score": 0.95}],
-            [{"word": "First", "start": 2.0, "end": 9.0, "score": 0.95}],
-        ):
-            with patch.object(timing, "load_audio", return_value=np.zeros(20 * SR)), \
-                 patch.object(timing, "align_with_fallback", return_value={"segments": [{"words": words}]}):
-                self.assertIsNone(timing.calibrate_line_windows(payload, "vocals", "cpu"))
+        self.assertIsNone(timing.native_youtube_captions(payload, None, 40.))
+        self.assertIsNone(timing.native_youtube_captions(payload, ["Different text", "Second caption line"], 20.))
+        payload["data"][1]["start"] = 1.
+        self.assertIsNone(timing.native_youtube_captions(payload, None, 20.))
+        with patch.object(timing, "align_with_fallback") as align:
+            self.assertIsNone(timing.calibrate_line_windows(payload, "vocals", "cpu"))
+        align.assert_not_called()
+
+    def test_youtube_cc_mixed_native_word_and_line_timing(self):
+        payload = {"format": "youtube_cc_lines", "duration": 40., "language_hint": "en", "data": [
+            {"text": "Hey hey hey", "start": 2., "end": 5.},
+            {"text": "Second line", "start": 32., "end": 36., "words": [
+                {"word": "Second", "start": 32.5, "end": 33.5},
+                {"word": "line", "start": 33.5, "end": 35.5},
+            ]},
+        ]}
+        result = timing.native_youtube_captions(payload, ["Hey hey hey", "Second line"], 40.)
+        self.assertEqual(result["segments"][0]["start"], 2.)
+        self.assertTrue(result["segments"][0]["words"][0]["estimated"])
+        self.assertEqual(result["segments"][1]["words"], payload["data"][1]["words"])
 
     def test_provider_line_timing_uses_distributed_anchors_when_intro_is_noisy(self):
         data = [{"text": f"Test lyric line {index}", "start": start, "end": start + 2.5}
