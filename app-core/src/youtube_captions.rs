@@ -254,7 +254,7 @@ impl YoutubeCaptions {
         }
         let path = temp.path().join(format!("caption.{language}.json3"));
         let lines = read_caption_timed(&path)?;
-        if automatic && sparse_automatic_captions(self.duration, lines.len()) {
+        if automatic && sparse_automatic_captions(self.duration, &lines) {
             tracing::info!(language, lines = lines.len(), duration = self.duration,
                 "Ignoring sparse automatic captions; checking actual vocals");
             return None;
@@ -288,8 +288,47 @@ fn caption_payload(timed: &[TimedCaptionLine], duration: f64, language: &str, au
     })
 }
 
-fn sparse_automatic_captions(duration: f64, lines: usize) -> bool {
-    duration >= 60.0 && lines < 3
+fn sparse_automatic_captions(duration: f64, lines: &[TimedCaptionLine]) -> bool {
+    if duration >= 60.0 && lines.len() < 3 {
+        return true;
+    }
+    if !duration.is_finite() || duration < 45.0 {
+        return false;
+    }
+    let characters = lines.iter().map(|line| line.text.chars().filter(|c| c.is_alphanumeric()).count()).sum::<usize>();
+    if characters as f64 >= duration * 0.65 {
+        return false;
+    }
+    let mut intervals: Vec<_> = lines.iter()
+        .filter(|line| line.start.is_finite() && line.end.is_finite() && line.end > line.start)
+        .map(|line| (line.start.max(0.0), line.end.min(duration)))
+        .collect();
+    intervals.sort_by(|left, right| left.0.total_cmp(&right.0));
+    let mut covered = 0.0;
+    let mut previous_end: f64 = 0.0;
+    for (start, end) in intervals {
+        covered += (end - start.max(previous_end)).max(0.0);
+        previous_end = previous_end.max(end);
+    }
+    // Four brief exclamations in a two-minute performance are usually an
+    // incomplete ASR track, even though there are more than three cues.
+    covered < duration * 0.25
+}
+
+pub(crate) fn sparse_cached_automatic_captions(value: &Value) -> bool {
+    if value.get("lyrics_provider").and_then(Value::as_str) != Some("youtube_auto") {
+        return false;
+    }
+    let Some(timing) = value.get("timed_lyrics") else { return false; };
+    let Some(duration) = timing.get("duration").and_then(Value::as_f64) else { return false; };
+    let Some(data) = timing.get("data").and_then(Value::as_array) else { return false; };
+    let lines: Vec<_> = data.iter().filter_map(|line| Some(TimedCaptionLine {
+        text: line.get("text")?.as_str()?.to_owned(),
+        start: line.get("start")?.as_f64()?,
+        end: line.get("end")?.as_f64()?,
+        words: None,
+    })).collect();
+    lines.len() == data.len() && sparse_automatic_captions(duration, &lines)
 }
 
 fn read_caption_timed(path: &Path) -> Option<Vec<TimedCaptionLine>> {
@@ -682,8 +721,29 @@ mod online_search_tests {
         assert_eq!(select_tracks(&metadata), (Some("ja".into()), None));
         assert_eq!(extract_vocal_credits("歌:福賀くるみ(CV:鈴木愛奈)\n作曲：早田仁知\n歌:福賀くるみ(CV:鈴木愛奈)"),
             ["福賀くるみ", "鈴木愛奈", "福賀くるみ(CV:鈴木愛奈)"]);
-        assert!(sparse_automatic_captions(243.4, 2));
-        assert!(!sparse_automatic_captions(90.0, 13));
+        let sparse = vec![TimedCaptionLine { text: "Oh".into(), start: 1.0, end: 2.0, words: None },
+                          TimedCaptionLine { text: "Ah".into(), start: 7.0, end: 8.0, words: None }];
+        assert!(sparse_automatic_captions(243.4, &sparse));
+        let dense: Vec<_> = (0..13).map(|index| TimedCaptionLine {
+            text: "An actual lyric line".into(), start: index as f64 * 5.0,
+            end: index as f64 * 5.0 + 4.0, words: None,
+        }).collect();
+        assert!(!sparse_automatic_captions(90.0, &dense));
+    }
+
+    #[test]
+    fn rejects_fragmentary_auto_caption_track_even_with_four_cues() {
+        let data = json!([
+            {"text":"Oh", "start":48.28, "end":50.28},
+            {"text":"Oh", "start":63.96, "end":67.23},
+            {"text":"ricca-san", "start":67.23, "end":69.68},
+            {"text":"ah", "start":77.61, "end":79.64},
+        ]);
+        let value = json!({"lyrics_provider":"youtube_auto", "timed_lyrics":{"duration":119.0, "data":data}});
+        assert!(sparse_cached_automatic_captions(&value));
+        let mut manual = value;
+        manual["lyrics_provider"] = json!("youtube_manual");
+        assert!(!sparse_cached_automatic_captions(&manual));
     }
 
     #[test]

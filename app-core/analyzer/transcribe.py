@@ -237,17 +237,20 @@ def _try_remix_lyrics(path, raw_segments, duration_secs, vocals_path, device,
     captions = reference.get("automatic_cc_fallback")
     if isinstance(captions, dict):
         try:
-            from provider_timing import native_youtube_captions
+            from provider_timing import automatic_caption_rejection, native_youtube_captions
             from short_edit import refine_timed_lines
             result = native_youtube_captions(captions.get("timed_lyrics"), captions.get("lines"),
                                              duration_secs, language_override)
             if result is not None:
                 audio = load_audio(vocals_path)
-                result = refine_timed_lines(result, audio, device, pre_align_cleanup, caption=True)
-                _promote_remix_lyrics(path, captions["lines"], provider="youtube_auto",
-                                      timed_lyrics=captions["timed_lyrics"])
-                result["lyrics_provider"] = "youtube_auto"
-                return result
+                reason = automatic_caption_rejection(result["segments"], audio)
+                if reason is None:
+                    result = refine_timed_lines(result, audio, device, pre_align_cleanup, caption=True)
+                    _promote_remix_lyrics(path, captions["lines"], provider="youtube_auto",
+                                          timed_lyrics=captions["timed_lyrics"])
+                    result["lyrics_provider"] = "youtube_auto"
+                    return result
+                print(f"[nightingale:LOG] Ignoring incomplete remix caption fallback: {reason}", flush=True)
         except Exception as error:
             print(f"[nightingale:LOG] Native automatic CC fallback unavailable: {error}", flush=True)
     print("[nightingale:LOG] No usable remix lyrics or automatic CC; using existing ASR", flush=True)

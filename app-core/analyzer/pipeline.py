@@ -140,12 +140,17 @@ def transcribe_or_align(
         if lyrics_data.get("lyrics_provider") in ("youtube_auto", "youtube_manual") or (
                 isinstance(timing, dict) and timing.get("format") in ("youtube_cc", "youtube_cc_lines")):
             from audio import load_audio, ALIGNMENT_SAMPLE_RATE
-            from provider_timing import native_youtube_captions
+            from provider_timing import automatic_caption_rejection, native_youtube_captions
             from short_edit import refine_timed_lines
 
             audio = load_audio(vocals_path)
             result = native_youtube_captions(timing, lyrics_data.get("lines"),
                                              len(audio) / ALIGNMENT_SAMPLE_RATE, language_override)
+            if result is not None and lyrics_data.get("lyrics_provider") == "youtube_auto":
+                reason = automatic_caption_rejection(result["segments"], audio)
+                if reason is not None:
+                    print(f"[nightingale:LOG] Ignoring incomplete automatic captions: {reason}", flush=True)
+                    result = None
             if result is not None:
                 result = refine_timed_lines(result, audio, device, pre_align_cleanup, caption=True)
                 result["lyrics_provider"] = lyrics_data.get("lyrics_provider")

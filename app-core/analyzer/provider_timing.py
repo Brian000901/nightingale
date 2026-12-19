@@ -291,6 +291,47 @@ def native_youtube_captions(payload, expected_lines, duration, language_override
     return {"language": language, "segments": segments, "source": "lyrics"}
 
 
+def automatic_caption_rejection(segments, audio):
+    """Reject only clearly incomplete automatic tracks, without moving cues."""
+    import numpy as np
+    from audio import _windowed_rms
+
+    duration = len(audio) / ALIGNMENT_SAMPLE_RATE
+    characters = sum(len(_key(segment["text"])) for segment in segments)
+    covered = 0.0
+    previous_end = 0.0
+    for segment in segments:
+        start, end = segment["start"], min(duration, segment["end"])
+        covered += max(0.0, end - max(start, previous_end))
+        previous_end = max(previous_end, end)
+
+    # The same inexpensive check used on newly downloaded automatic captions
+    # also catches older, already-cached fragments.
+    if ((duration >= 60 and len(segments) < 3)
+            or (duration >= 45 and characters < duration * 0.65 and covered < duration * 0.25)):
+        return f"only {characters} characters over {covered:.1f}/{duration:.1f}s of caption cues"
+
+    # Compare cue coverage with sustained audible vocals, rather than with
+    # the whole video. Long intros and instrumental breaks need no captions.
+    if duration < 30:
+        return None
+    rms = np.asarray(_windowed_rms(audio, ALIGNMENT_SAMPLE_RATE, 0.5))
+    if not rms.size or not np.isfinite(rms).all():
+        return None
+    active = rms >= max(0.005, float(rms.max()) * 0.15)
+    active_seconds = float(active.sum()) * 0.5
+    if active_seconds < 15 or characters >= active_seconds:
+        return None
+    centers = (np.arange(len(rms)) + 0.5) * 0.5
+    has_caption = np.zeros(len(rms), dtype=bool)
+    for segment in segments:
+        has_caption |= (centers >= segment["start"] - 0.5) & (centers <= segment["end"] + 0.5)
+    covered_active = float((active & has_caption).sum()) * 0.5
+    if covered_active < active_seconds * 0.25:
+        return f"only {characters} characters covering {covered_active:.1f}/{active_seconds:.1f}s of active vocals"
+    return None
+
+
 def _anchor_window(first, language, duration):
     text = first["text"]
     if language == "ja":

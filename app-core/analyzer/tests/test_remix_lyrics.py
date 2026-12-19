@@ -105,7 +105,7 @@ class RemixLyricsTests(unittest.TestCase):
         refine = Mock(return_value=result)
         with patch.dict(sys.modules, {
             "align": types.SimpleNamespace(align_lyrics=align),
-            "provider_timing": types.SimpleNamespace(native_youtube_captions=native),
+            "provider_timing": types.SimpleNamespace(native_youtube_captions=native, automatic_caption_rejection=Mock(return_value=None)),
             "short_edit": types.SimpleNamespace(refine_timed_lines=refine),
         }), patch.object(transcribe, "_filter_hallucinations", return_value=wrong), \
              patch.object(transcribe, "load_audio", return_value=np.zeros(18 * transcribe.ALIGNMENT_SAMPLE_RATE)):
@@ -124,7 +124,7 @@ class RemixLyricsTests(unittest.TestCase):
         expected = {"segments": [{"text": "caption"}]}
         align = Mock(side_effect=RuntimeError("original alignment failed"))
         with patch.dict(sys.modules, {"align": types.SimpleNamespace(align_lyrics=align),
-            "provider_timing": types.SimpleNamespace(native_youtube_captions=Mock(return_value=expected)),
+            "provider_timing": types.SimpleNamespace(native_youtube_captions=Mock(return_value=expected), automatic_caption_rejection=Mock(return_value=None)),
             "short_edit": types.SimpleNamespace(refine_timed_lines=Mock(return_value=expected))}), \
              patch.object(transcribe, "_filter_hallucinations", return_value=self.raw), \
              patch.object(transcribe, "load_audio", return_value=np.zeros(18 * transcribe.ALIGNMENT_SAMPLE_RATE)):
@@ -144,7 +144,7 @@ class RemixLyricsTests(unittest.TestCase):
                 wrong = [{"text": "different words", "start": 0, "end": 12}]
                 align = Mock()
                 with patch.dict(sys.modules, {"align": types.SimpleNamespace(align_lyrics=align),
-                    "provider_timing": types.SimpleNamespace(native_youtube_captions=Mock(side_effect=[error])),
+                    "provider_timing": types.SimpleNamespace(native_youtube_captions=Mock(side_effect=[error]), automatic_caption_rejection=Mock(return_value=None)),
                     "short_edit": types.SimpleNamespace(refine_timed_lines=Mock())}):
                     with patch.object(transcribe, "_filter_hallucinations", return_value=wrong):
                         self.assertIsNone(transcribe._try_remix_lyrics(

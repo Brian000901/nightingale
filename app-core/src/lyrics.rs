@@ -205,7 +205,8 @@ fn short_edit_tag(text: &str) -> bool {
         "tvsize" | "tvver" | "tvversion" | "shortver" | "shortversion" | "shortedit"
         | "radioedit" | "animeedit" | "animetvsize" | "ncop" | "nced"
         | "ノンクレジットop" | "ノンクレジットed" | "ノンクレジットオープニング"
-        | "ノンクレジットエンディング" | "短版" | "電視版" | "电视版")
+        | "ノンクレジットエンディング" | "短版" | "電視版" | "电视版"
+        | "ワンコーラス" | "1コーラス" | "onechorus")
 }
 
 fn short_edit_context(text: &str) -> bool {
@@ -215,7 +216,7 @@ fn short_edit_context(text: &str) -> bool {
     // titles. Avoid treating an OP/ED substring of an ordinary word as a tag.
     if ["tvsize", "tvversion", "shortversion", "shortver", "shortedit",
         "radioedit", "animeedit", "ノンクレジット", "ノンテロップ", "オープニング", "エンディング", "片頭曲", "片尾曲",
-        "アニメop", "アニメed", "電視版", "电视版"]
+        "アニメop", "アニメed", "電視版", "电视版", "ワンコーラス", "1コーラス", "onechorus"]
         .iter().any(|tag| key.contains(*tag))
     { return true; }
     normalized.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| {
@@ -749,6 +750,11 @@ impl LyricsSearchHints {
             "cover" | "remix" | "medley" | "mashup" | "instrumental" | "karaoke" | "live"))
         { return None; }
         let cleaned = clean_video_title(strip_edit_tag(raw_title, short_edit_tag));
+        let cleaned = ["歌いました", "歌ってみた"].iter()
+            .find_map(|suffix| cleaned.strip_suffix(*suffix)
+                .filter(|base| base.ends_with(char::is_whitespace))
+                .map(str::trim_end))
+            .unwrap_or(cleaned.as_str()).to_owned();
         let mut hints = Self::new(&cleaned, raw_artist, &self.album, self.duration, true);
         // Anime uploads frequently quote the series name first and the
         // actual song second. Give an explicit second quoted title priority.
@@ -1520,19 +1526,31 @@ pub(crate) fn fetch_automatic_lyrics(song: &Song, cache: &CacheDir) -> Option<Au
         && serde_json::from_value::<LyricsFile>(value.clone()).ok()
             .is_some_and(|lyrics| lyrics.lines.iter().any(|line| !line.trim().is_empty()))
     {
-        // Pending remixes written by older builds lack the caption fallback.
-        // Populate it once on retry, without touching normal/manual lyrics.
-        if value.get("verify_remix").and_then(|v| v.as_bool()) == Some(true)
-            && value.get("automatic_cc_fallback").is_none_or(|fallback| fallback.is_array())
-        {
-            let fallback = crate::youtube_captions::YoutubeCaptions::probe(song)
-                .and_then(|captions| captions.download_payload(cache, true));
-            value["automatic_cc_fallback"] = serde_json::json!(fallback);
-            if let Err(e) = write_automatic_lyrics_cache(cache, &existing, &value) {
-                warn!("[lyrics] Failed to cache remix caption fallback: {e}");
+        if crate::youtube_captions::sparse_cached_automatic_captions(&value) {
+            // Only discard the generated caption sidecar that was just
+            // inspected. Preserve any manual edit made in the meantime.
+            let unchanged = std::fs::read(&existing).ok()
+                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+                .is_some_and(|current| current == value);
+            if !unchanged || std::fs::remove_file(&existing).is_err() {
+                return Some(AutomaticLyrics::Lyrics(existing));
             }
+            info!("[lyrics] Discarding incomplete cached YouTube automatic captions");
+        } else {
+            // Pending remixes written by older builds lack the caption fallback.
+            // Populate it once on retry, without touching normal/manual lyrics.
+            if value.get("verify_remix").and_then(|v| v.as_bool()) == Some(true)
+                && value.get("automatic_cc_fallback").is_none_or(|fallback| fallback.is_array())
+            {
+                let fallback = crate::youtube_captions::YoutubeCaptions::probe(song)
+                    .and_then(|captions| captions.download_payload(cache, true));
+                value["automatic_cc_fallback"] = serde_json::json!(fallback);
+                if let Err(e) = write_automatic_lyrics_cache(cache, &existing, &value) {
+                    warn!("[lyrics] Failed to cache remix caption fallback: {e}");
+                }
+            }
+            return Some(AutomaticLyrics::Lyrics(existing));
         }
-        return Some(AutomaticLyrics::Lyrics(existing));
     }
     let captions = crate::youtube_captions::YoutubeCaptions::probe(song);
     let from_cc = |automatic| {
@@ -2716,6 +2734,15 @@ mod lrclib_search_tests {
         let short_ref = normal.short_edit_hints(raw, channel, None).unwrap();
         assert!(short_ref.acceptable(&records[0].candidate));
         assert!(short_ref.confident(&records[0].candidate));
+    }
+
+    #[test]
+    fn japanese_one_chorus_cover_uses_clean_song_title_for_verified_reference() {
+        let title = "【Ado】妄想感傷代償連盟 歌いました【ワンコーラス】";
+        let normal = LyricsSearchHints::new(title, "Ado", "", 119.0, true);
+        let reference = normal.short_edit_hints(title, "Ado", None).expect("one-chorus reference");
+        assert_eq!(reference.titles.first().map(String::as_str), Some("妄想感傷代償連盟"));
+        assert!(reference.short_edit_fallback);
     }
 
     #[test]
