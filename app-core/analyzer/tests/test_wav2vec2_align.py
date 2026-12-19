@@ -192,7 +192,6 @@ class CtcTests(unittest.TestCase):
 
     def test_mixed_japanese_lines_preserve_order_and_fallback(self):
         import importlib, types
-        import transcribe
 
         def fake_tokenize(surface, language, spans=None):
             return [(ch, ch) for ch in surface if ch.strip()]
@@ -233,39 +232,42 @@ class CtcTests(unittest.TestCase):
             align_with_fallback=fake_align,
             get_align_backend=lambda: "wav2vec2",
         )
-        with patch.dict(sys.modules, {"analyzer_compat": shim}):
+        stub_gpu = types.SimpleNamespace(hard_free_gpu=lambda *_: None)
+        with patch.dict(sys.modules, {"analyzer_compat": shim, "gpu": stub_gpu}):
+            transcribe = importlib.import_module("transcribe")
             align = importlib.import_module("align")
-        try:
-            lines = [
-                "あいう Ignition えお",
-                "かきくけこさしすせそたちつてと",
-                "なにぬねのはひふへほ",
-                "まみむめも",
-            ]
-            windows = [(0.2, 4.9), (9.63, 13.40), (11.50, 14.90), (20.0, 22.0)]
-            audio = np.zeros(16000 * 25, dtype=np.float32)
-            with patch.object(cjk, "tokenize_for_alignment", side_effect=fake_tokenize), \
-                 patch.object(cjk, "attribute_chars_to_tokens", side_effect=fake_attribute), \
-                 patch.object(cjk, "merge_punct", side_effect=lambda e: e), \
-                 patch.object(cjk, "attach_reading"), \
-                 patch.object(transcribe, "align_with_fallback", fake_align):
-                result = align._align_mixed_japanese_lines(
-                    lines, [[] for _ in lines], windows, 25.0, audio, "cpu",
-                )
-            segs = result["segments"]
-            self.assertEqual(result["language"], "ja")
-            self.assertEqual(result["source"], "lyrics")
-            # Exact 1-to-1 line preservation in original order (no splitting/interleaving).
-            self.assertEqual([s["text"] for s in segs], lines)
-            # Non-overlapping segment starts/ends.
-            for prev, cur in zip(segs, segs[1:]):
-                self.assertGreaterEqual(cur["start"], prev["end"])
-            # Failed line keeps its supplied window instead of being dropped.
-            self.assertEqual(segs[3]["start"], 20.0)
-            self.assertEqual(segs[3]["end"], 22.0)
-            self.assertTrue(segs[3]["words"][0].get("estimated"))
-        finally:
-            sys.modules.pop("align", None)
+            try:
+                lines = [
+                    "あいう Ignition えお",
+                    "かきくけこさしすせそたちつてと",
+                    "なにぬねのはひふへほ",
+                    "まみむめも",
+                ]
+                windows = [(0.2, 4.9), (9.63, 13.40), (11.50, 14.90), (20.0, 22.0)]
+                audio = np.zeros(16000 * 25, dtype=np.float32)
+                with patch.object(cjk, "tokenize_for_alignment", side_effect=fake_tokenize), \
+                     patch.object(cjk, "attribute_chars_to_tokens", side_effect=fake_attribute), \
+                     patch.object(cjk, "merge_punct", side_effect=lambda e: e), \
+                     patch.object(cjk, "attach_reading"), \
+                     patch.object(transcribe, "align_with_fallback", fake_align):
+                    result = align._align_mixed_japanese_lines(
+                        lines, [[] for _ in lines], windows, 25.0, audio, "cpu",
+                    )
+                segs = result["segments"]
+                self.assertEqual(result["language"], "ja")
+                self.assertEqual(result["source"], "lyrics")
+                # Exact 1-to-1 line preservation in original order (no splitting/interleaving).
+                self.assertEqual([s["text"] for s in segs], lines)
+                # Non-overlapping segment starts/ends.
+                for prev, cur in zip(segs, segs[1:]):
+                    self.assertGreaterEqual(cur["start"], prev["end"])
+                # Failed line keeps its supplied window instead of being dropped.
+                self.assertEqual(segs[3]["start"], 20.0)
+                self.assertEqual(segs[3]["end"], 22.0)
+                self.assertTrue(segs[3]["words"][0].get("estimated"))
+            finally:
+                sys.modules.pop("align", None)
+                sys.modules.pop("transcribe", None)
 
 
 if __name__ == "__main__":
