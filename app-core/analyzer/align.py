@@ -101,15 +101,12 @@ def align_lyrics(
     else:
         progress(58, "Detecting language...")
         detected = qwen_asr.detect_language(audio, device)
-        if lyrics_data.get("lyrics_provider") == "youtube_auto":
-            language = detected
-        else:
-            language = _reconcile_script_language(clean_lines, detected)
-            if language != detected:
-                print(
-                    f"[nightingale:LOG] Overriding detected language '{detected}' -> '{language}' based on lyric script",
-                    flush=True,
-                )
+        language = _reconcile_script_language(clean_lines, detected)
+        if language != detected:
+            print(
+                f"[nightingale:LOG] Overriding detected language '{detected}' -> '{language}' based on lyric script",
+                flush=True,
+            )
         print(f"[nightingale:LOG] Detected language: '{language}'", flush=True)
         progress(58, f"Detected language: {language}")
 

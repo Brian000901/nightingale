@@ -1452,7 +1452,7 @@ fn write_automatic_lyrics_cache(cache: &CacheDir, path: &Path, value: &serde_jso
 
 /// Respect an existing lyric sidecar (including manual edits), then try
 /// original-language human CC, parallel providers (ordered preference),
-/// verified original-mix fallback, original-language automatic CC, ASR.
+/// verified original-mix fallback, short-edit references, ASR.
 /// Short-edit references are searched in the background only if the earlier
 /// sources fail; they are never written into the trusted lyric cache here.
 pub(crate) enum AutomaticLyrics {
@@ -1521,51 +1521,43 @@ impl ShortEditSearch {
 }
 pub(crate) fn fetch_automatic_lyrics(song: &Song, cache: &CacheDir) -> Option<AutomaticLyrics> {
     let existing = cache.lyrics_path(&song.file_hash);
-    if let Some(mut value) = std::fs::read(&existing).ok()
+    if let Some(value) = std::fs::read(&existing).ok()
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
         && serde_json::from_value::<LyricsFile>(value.clone()).ok()
             .is_some_and(|lyrics| lyrics.lines.iter().any(|line| !line.trim().is_empty()))
     {
-        if crate::youtube_captions::sparse_cached_automatic_captions(&value) {
-            // Only discard the generated caption sidecar that was just
-            // inspected. Preserve any manual edit made in the meantime.
+        if value.get("lyrics_provider").and_then(|provider| provider.as_str()) == Some("youtube_auto") {
+            // Remove only the unsupported generated-caption sidecar that was
+            // just inspected. Preserve any manual edit made in the meantime.
             let unchanged = std::fs::read(&existing).ok()
                 .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
                 .is_some_and(|current| current == value);
-            if !unchanged || std::fs::remove_file(&existing).is_err() {
+            if !unchanged {
                 return Some(AutomaticLyrics::Lyrics(existing));
             }
-            info!("[lyrics] Discarding incomplete cached YouTube automatic captions");
-        } else {
-            // Pending remixes written by older builds lack the caption fallback.
-            // Populate it once on retry, without touching normal/manual lyrics.
-            if value.get("verify_remix").and_then(|v| v.as_bool()) == Some(true)
-                && value.get("automatic_cc_fallback").is_none_or(|fallback| fallback.is_array())
-            {
-                let fallback = crate::youtube_captions::YoutubeCaptions::probe(song)
-                    .and_then(|captions| captions.download_payload(cache, true));
-                value["automatic_cc_fallback"] = serde_json::json!(fallback);
-                if let Err(e) = write_automatic_lyrics_cache(cache, &existing, &value) {
-                    warn!("[lyrics] Failed to cache remix caption fallback: {e}");
-                }
+            if let Err(error) = std::fs::remove_file(&existing) {
+                warn!("[lyrics] Could not remove legacy automatic caption cache: {error}");
+            } else {
+                info!("[lyrics] Discarding cached YouTube automatic captions");
             }
+        } else {
             return Some(AutomaticLyrics::Lyrics(existing));
         }
     }
     let captions = crate::youtube_captions::YoutubeCaptions::probe(song);
-    let from_cc = |automatic| {
-        let payload = captions.as_ref()?.download_payload(cache, automatic)?;
-        let path = cache.lyrics_path(&song.file_hash);
-        write_automatic_lyrics_cache(cache, &path, &payload).ok().map(|()| path)
-    };
     let track = captions.as_ref().and_then(|c| c.track_title.as_deref());
     let hints = LyricsSearchHints::from_song(song).with_vocal_credits(
         captions.as_ref().map(|c| c.vocal_credits.as_slice()).unwrap_or_default())
         .with_short_edit_track(&song.title, track);
-    if let Some(path) = from_cc(false) { return Some(AutomaticLyrics::Lyrics(path)); }
+    if let Some(payload) = captions.as_ref().and_then(|captions| captions.download_payload(cache)) {
+        let path = cache.lyrics_path(&song.file_hash);
+        if write_automatic_lyrics_cache(cache, &path, &payload).is_ok() {
+            return Some(AutomaticLyrics::Lyrics(path));
+        }
+    }
     let queries = hints.search_queries(&song.title, &song.artist);
     if let Some((provider, found)) = parallel_lyrics(&hints, &queries)
-        && let Some(result) = cache_provider_lyrics(song, cache, provider, found, false, None)
+        && let Some(result) = cache_provider_lyrics(song, cache, provider, found, false)
     {
         return Some(result);
     }
@@ -1580,20 +1572,13 @@ pub(crate) fn fetch_automatic_lyrics(song: &Song, cache: &CacheDir) -> Option<Au
     if let Some(original) = hints.original_remix_hints() {
         let queries = original.search_queries(original.titles.first()?, "");
         if let Some((provider, found)) = parallel_lyrics(&original, &queries) {
-            // Rust is responsible for network access. Stage automatic CC with
-            // the unverified remix so Python can select it only if the
-            // original lyrics fail verification or alignment.
-            let automatic_cc_fallback = if matches!(&found, FoundLyrics::Lines(_)) {
-                captions.as_ref().and_then(|c| c.download_payload(cache, true))
-            } else { None };
             if let Some(result) = cache_provider_lyrics(
-                song, cache, provider, found, true, automatic_cc_fallback,
+                song, cache, provider, found, true,
             ) {
                 return Some(result);
             }
         }
     }
-    if let Some(path) = from_cc(true) { return Some(AutomaticLyrics::Lyrics(path)); }
     let hints = hints.short_edit_hints(&song.title, &song.artist, track)?;
     let queries = hints.search_queries(hints.titles.first()?, &song.artist);
     Some(AutomaticLyrics::ShortEdit(ShortEditSearch { hints, queries, prepared: None }))
@@ -2226,7 +2211,7 @@ fn parallel_lyrics(hints: &LyricsSearchHints, queries: &[SearchQuery]) -> Option
 }
 
 fn cache_provider_lyrics(song: &Song, cache: &CacheDir, provider: LyricsProvider, found: FoundLyrics,
-    remix: bool, automatic_cc_fallback: Option<serde_json::Value>) -> Option<AutomaticLyrics>
+    remix: bool) -> Option<AutomaticLyrics>
 {
     match found {
         FoundLyrics::Instrumental if !remix => Some(AutomaticLyrics::Instrumental),
@@ -2240,7 +2225,6 @@ fn cache_provider_lyrics(song: &Song, cache: &CacheDir, provider: LyricsProvider
                     "lines": lines,
                     "verify_remix": true,
                     "lyrics_provider": provider.provenance(),
-                    "automatic_cc_fallback": automatic_cc_fallback,
                 })).map(|()| path)
             } else {
                 write_automatic_lyrics_cache(cache, &path, &serde_json::json!({

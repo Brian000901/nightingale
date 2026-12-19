@@ -113,6 +113,17 @@ def transcribe_or_align(
         # unchanged and still skip full ASR.
         with open(lyrics_path, "r", encoding="utf-8") as f:
             lyrics_data = json.load(f)
+        provider = lyrics_data.get("lyrics_provider")
+        timing = lyrics_data.get("timed_lyrics")
+        if provider == "youtube_auto" or (isinstance(timing, dict)
+                and timing.get("format") in ("youtube_cc", "youtube_cc_lines") and provider != "youtube_manual"):
+            # Older installations may still have a generated or unlabelled
+            # YouTube subtitle cache. Only explicitly manual CC is accepted.
+            print("[nightingale:LOG] Ignoring legacy YouTube automatic captions; checking actual vocals", flush=True)
+            return transcribe_vocals(vocals_path, audio_path, device,
+                                    language_override=language_override, song_title=song_title,
+                                    pre_align_cleanup=pre_align_cleanup, detect_instrumental=detect_instrumental,
+                                    short_edit_references=short_edit_references, short_edit_lyrics_output=short_edit_lyrics_output)
         if lyrics_data.get("recording_excerpt"):
             from short_edit import cached_recording_result
             result = cached_recording_result(lyrics_data, vocals_path, language_override, device, pre_align_cleanup)
@@ -128,29 +139,14 @@ def transcribe_or_align(
                 detect_instrumental=detect_instrumental,
                 remix_lyrics_path=lyrics_path,
             )
-        timing = lyrics_data.get("timed_lyrics")
-        if (lyrics_data.get("lyrics_provider") == "youtube_auto"
-                and len(lyrics_data.get("lines", [])) < 3
-                and isinstance(timing, dict) and isinstance(timing.get("duration"), (int, float))
-                and timing["duration"] >= 60):
-            print("[nightingale:LOG] Ignoring sparse cached automatic captions; checking actual vocals", flush=True)
-            return transcribe_vocals(vocals_path, audio_path, device,
-                                    language_override=language_override, song_title=song_title,
-                                    pre_align_cleanup=pre_align_cleanup, detect_instrumental=detect_instrumental)
-        if lyrics_data.get("lyrics_provider") in ("youtube_auto", "youtube_manual") or (
-                isinstance(timing, dict) and timing.get("format") in ("youtube_cc", "youtube_cc_lines")):
+        if provider == "youtube_manual":
             from audio import load_audio, ALIGNMENT_SAMPLE_RATE
-            from provider_timing import automatic_caption_rejection, native_youtube_captions
+            from provider_timing import native_youtube_captions
             from short_edit import refine_timed_lines
 
             audio = load_audio(vocals_path)
             result = native_youtube_captions(timing, lyrics_data.get("lines"),
                                              len(audio) / ALIGNMENT_SAMPLE_RATE, language_override)
-            if result is not None and lyrics_data.get("lyrics_provider") == "youtube_auto":
-                reason = automatic_caption_rejection(result["segments"], audio)
-                if reason is not None:
-                    print(f"[nightingale:LOG] Ignoring incomplete automatic captions: {reason}", flush=True)
-                    result = None
             if result is not None:
                 result = refine_timed_lines(result, audio, device, pre_align_cleanup, caption=True)
                 result["lyrics_provider"] = lyrics_data.get("lyrics_provider")
@@ -194,8 +190,7 @@ def transcribe_or_align(
         }
         if windows_override is not None:
             align_kwargs["windows_override"] = windows_override
-        provider = lyrics_data.get("lyrics_provider")
-        automatic_provider = provider in ("youtube_auto", "youtube_manual", "netease", "lrclib", "utaten")
+        automatic_provider = provider in ("youtube_manual", "netease", "lrclib", "utaten")
         alignment_error = None
         try:
             result = align_lyrics(lyrics_path, vocals_path, device, **align_kwargs)

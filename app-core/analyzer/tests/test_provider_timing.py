@@ -187,27 +187,6 @@ lines:
         self.assertTrue(result["segments"][0]["words"][0]["estimated"])
         self.assertEqual(result["segments"][1]["words"], payload["data"][1]["words"])
 
-    def test_sparse_english_auto_captions_do_not_replace_japanese_song(self):
-        data = [
-            {"text": "Oh", "start": 48.28, "end": 50.28},
-            {"text": "Oh", "start": 63.96, "end": 67.23},
-            {"text": "ricca-san", "start": 67.23, "end": 69.68},
-            {"text": "ah", "start": 77.61, "end": 79.64},
-        ]
-        result = timing.native_youtube_captions({"format": "youtube_cc_lines", "duration": 119.,
-            "language_hint": "en", "data": data}, [item["text"] for item in data], 119.)
-        reason = timing.automatic_caption_rejection(result["segments"], np.ones(119 * SR, dtype=np.float32) * .1)
-        self.assertIn("14 characters", reason)
-
-    def test_auto_caption_coverage_uses_active_vocals_not_instrumental_time(self):
-        data = [{"text": text, "start": start, "end": start + 2.}
-                for text, start in zip(("Bright river", "Quiet night", "Silver cloud", "Morning rain"), (20., 22., 24., 26.))]
-        audio = np.ones(60 * SR, dtype=np.float32) * .1
-        self.assertIn("active vocals", timing.automatic_caption_rejection(data, audio))
-        mostly_instrumental = np.zeros_like(audio)
-        mostly_instrumental[19 * SR:29 * SR] = .1
-        self.assertIsNone(timing.automatic_caption_rejection(data, mostly_instrumental))
-
     def test_provider_line_timing_uses_distributed_anchors_when_intro_is_noisy(self):
         data = [{"text": f"Test lyric line {index}", "start": start, "end": start + 2.5}
                 for index, start in enumerate((1.0, 5.0, 9.0, 13.0, 17.0))]

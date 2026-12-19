@@ -1,4 +1,4 @@
-//! Optional, original-language YouTube CC inputs to the existing lyric aligner.
+//! Optional, original-language manual YouTube CC inputs to the existing lyric aligner.
 //! Never download video again, and never let a caption failure fail analysis.
 use std::{fs, path::Path, process::Command, time::Duration};
 
@@ -35,7 +35,6 @@ pub(crate) struct YoutubeCaptions {
     video: ParsedOnlineUrl,
     duration: f64,
     manual: Option<String>,
-    automatic: Option<String>,
     pub(crate) vocal_credits: Vec<String>,
     pub(crate) track_title: Option<String>,
 }
@@ -80,8 +79,8 @@ fn is_original_track(formats: &Value) -> bool {
     })
 }
 
-fn tracks(metadata: &Value, key: &str) -> Vec<String> {
-    let mut result: Vec<String> = metadata.get(key).and_then(Value::as_object)
+fn manual_tracks(metadata: &Value) -> Vec<String> {
+    let mut result: Vec<String> = metadata.get("subtitles").and_then(Value::as_object)
         .into_iter()
         .flat_map(|tracks| tracks.iter())
         .filter(|(language, formats)| safe_language(language) && is_original_track(formats))
@@ -106,7 +105,7 @@ fn pick_language(tracks: &[String], original: Option<&str>) -> Option<String> {
         .or_else(|| (tracks.len() == 1).then(|| tracks[0].clone()))
 }
 
-fn title_contradicts_auto_lang(title: &str, tag: &str) -> bool {
+fn title_contradicts_language(title: &str, tag: &str) -> bool {
     let has_kana = title.chars().any(|c| ('ぁ'..='ゖ').contains(&c) || ('ァ'..='ヶ').contains(&c));
     let has_hangul = title.chars().any(|c| ('\u{ac00}'..='\u{d7af}').contains(&c));
     let base = base_language(tag);
@@ -114,20 +113,15 @@ fn title_contradicts_auto_lang(title: &str, tag: &str) -> bool {
         || (base.eq_ignore_ascii_case("ja") && has_hangul && !has_kana)
 }
 
-fn select_tracks(metadata: &Value) -> (Option<String>, Option<String>) {
+fn select_manual_track(metadata: &Value) -> Option<String> {
     let title = metadata.get("title").and_then(Value::as_str).unwrap_or_default();
-    let manual = tracks(metadata, "subtitles");
-    let automatic: Vec<String> = tracks(metadata, "automatic_captions")
-        .into_iter()
-        .filter(|tag| !title_contradicts_auto_lang(title, tag))
-        .collect();
-    let original = automatic.iter().find(|tag| tag.ends_with("-orig")).map(String::as_str)
+    let manual = manual_tracks(metadata);
+    let original = manual.iter().find(|tag| tag.ends_with("-orig")).map(String::as_str)
         .or_else(|| metadata.get("language").and_then(Value::as_str)
-            .filter(|tag| safe_language(tag) && !title_contradicts_auto_lang(title, tag)))
-        // With no explicit language, a single untranslated ASR track is a
-        // better hint than the video's title or the uploader's language.
-        .or_else(|| (automatic.len() == 1).then(|| automatic[0].as_str()));
-    (pick_language(&manual, original), pick_language(&automatic, original))
+            .filter(|tag| safe_language(tag) && !title_contradicts_language(title, tag)));
+    // With one untranslated manual track, its language is preferable to an
+    // unmatched metadata hint. Never use auto-generated CC as a language hint.
+    pick_language(&manual, original).or_else(|| (manual.len() == 1).then(|| manual[0].clone()))
 }
 
 /// Only use explicitly labeled singer credits, not arbitrary description
@@ -218,30 +212,26 @@ impl YoutubeCaptions {
         if metadata.get("id").and_then(Value::as_str) != Some(video.video_id.as_str()) {
             return None;
         }
-        let (manual, automatic) = select_tracks(&metadata);
+        let manual = select_manual_track(&metadata);
         let vocal_credits = metadata.get("description").and_then(Value::as_str).map(extract_vocal_credits).unwrap_or_default();
         let track_title = extract_track_title(&metadata);
-        Some(Self { video, duration: checked.duration_secs, manual, automatic, vocal_credits, track_title })
+        Some(Self { video, duration: checked.duration_secs, manual, vocal_credits, track_title })
     }
 
-    pub(crate) fn download_payload(&self, cache: &CacheDir, automatic: bool) -> Option<Value> {
-        let language = (if automatic { &self.automatic } else { &self.manual }).as_deref()?;
-        let timed = self.download_timed(cache, automatic)?;
-        Some(caption_payload(&timed, self.duration, language, automatic))
+    pub(crate) fn download_payload(&self, cache: &CacheDir) -> Option<Value> {
+        let language = self.manual.as_deref()?;
+        let timed = self.download_timed(cache)?;
+        Some(caption_payload(&timed, self.duration, language))
     }
 
-    pub(crate) fn download_timed(&self, cache: &CacheDir, automatic: bool) -> Option<Vec<TimedCaptionLine>> {
-        let language = (if automatic { &self.automatic } else { &self.manual }).as_deref()?;
+    fn download_timed(&self, cache: &CacheDir) -> Option<Vec<TimedCaptionLine>> {
+        let language = self.manual.as_deref()?;
         if !safe_language(language) {
             return None;
         }
         let temp = TempDirGuard::new_in(&cache.path, "captions").ok()?;
         let mut cmd = command(&self.video)?;
-        if automatic {
-            cmd.args(["--no-write-subs", "--write-auto-subs"]);
-        } else {
-            cmd.args(["--write-subs", "--no-write-auto-subs"]);
-        }
+        cmd.args(["--write-subs", "--no-write-auto-subs"]);
         cmd.args(["--sub-format", "json3", "--sub-langs"])
             // yt-dlp uses regex for language selectors. The validated language
             // tag contains no metacharacters; anchor it to one exact track.
@@ -254,17 +244,12 @@ impl YoutubeCaptions {
         }
         let path = temp.path().join(format!("caption.{language}.json3"));
         let lines = read_caption_timed(&path)?;
-        if automatic && sparse_automatic_captions(self.duration, &lines) {
-            tracing::info!(language, lines = lines.len(), duration = self.duration,
-                "Ignoring sparse automatic captions; checking actual vocals");
-            return None;
-        }
-        tracing::info!(automatic, language, lines = lines.len(), "Using YouTube lyric captions");
+        tracing::info!(language, lines = lines.len(), "Using manual YouTube lyric captions");
         Some(lines)
     }
 }
 
-fn caption_payload(timed: &[TimedCaptionLine], duration: f64, language: &str, automatic: bool) -> Value {
+fn caption_payload(timed: &[TimedCaptionLine], duration: f64, language: &str) -> Value {
     let lines: Vec<_> = timed.iter().map(|line| &line.text).collect();
     let all_words = timed.iter().all(|line| line.words.is_some());
     let data: Vec<_> = timed.iter().map(|line| {
@@ -278,7 +263,7 @@ fn caption_payload(timed: &[TimedCaptionLine], duration: f64, language: &str, au
     }).collect();
     serde_json::json!({
         "lines": lines,
-        "lyrics_provider": if automatic { "youtube_auto" } else { "youtube_manual" },
+        "lyrics_provider": "youtube_manual",
         "timed_lyrics": {
             "format": if all_words { "youtube_cc" } else { "youtube_cc_lines" },
             "duration": duration,
@@ -286,49 +271,6 @@ fn caption_payload(timed: &[TimedCaptionLine], duration: f64, language: &str, au
             "data": data,
         },
     })
-}
-
-fn sparse_automatic_captions(duration: f64, lines: &[TimedCaptionLine]) -> bool {
-    if duration >= 60.0 && lines.len() < 3 {
-        return true;
-    }
-    if !duration.is_finite() || duration < 45.0 {
-        return false;
-    }
-    let characters = lines.iter().map(|line| line.text.chars().filter(|c| c.is_alphanumeric()).count()).sum::<usize>();
-    if characters as f64 >= duration * 0.65 {
-        return false;
-    }
-    let mut intervals: Vec<_> = lines.iter()
-        .filter(|line| line.start.is_finite() && line.end.is_finite() && line.end > line.start)
-        .map(|line| (line.start.max(0.0), line.end.min(duration)))
-        .collect();
-    intervals.sort_by(|left, right| left.0.total_cmp(&right.0));
-    let mut covered = 0.0;
-    let mut previous_end: f64 = 0.0;
-    for (start, end) in intervals {
-        covered += (end - start.max(previous_end)).max(0.0);
-        previous_end = previous_end.max(end);
-    }
-    // Four brief exclamations in a two-minute performance are usually an
-    // incomplete ASR track, even though there are more than three cues.
-    covered < duration * 0.25
-}
-
-pub(crate) fn sparse_cached_automatic_captions(value: &Value) -> bool {
-    if value.get("lyrics_provider").and_then(Value::as_str) != Some("youtube_auto") {
-        return false;
-    }
-    let Some(timing) = value.get("timed_lyrics") else { return false; };
-    let Some(duration) = timing.get("duration").and_then(Value::as_f64) else { return false; };
-    let Some(data) = timing.get("data").and_then(Value::as_array) else { return false; };
-    let lines: Vec<_> = data.iter().filter_map(|line| Some(TimedCaptionLine {
-        text: line.get("text")?.as_str()?.to_owned(),
-        start: line.get("start")?.as_f64()?,
-        end: line.get("end")?.as_f64()?,
-        words: None,
-    })).collect();
-    lines.len() == data.len() && sparse_automatic_captions(duration, &lines)
 }
 
 fn read_caption_timed(path: &Path) -> Option<Vec<TimedCaptionLine>> {
@@ -623,7 +565,7 @@ mod online_search_tests {
             "subtitles":{"ja":original.clone(),"en":translated.clone(),"live_chat":original.clone()},
             "automatic_captions":{"ja-orig":original,"en":translated}
         });
-        assert_eq!(select_tracks(&metadata), (Some("ja".into()), Some("ja-orig".into())));
+        assert_eq!(select_manual_track(&metadata), Some("ja".into()));
     }
 
     #[test]
@@ -681,7 +623,8 @@ mod online_search_tests {
         assert!((words[1].start - 1.8).abs() < 1e-6);
         assert!((words[1].end - 3.0).abs() < 1e-6);
         assert!(timed[1].words.is_none());
-        let payload = caption_payload(&timed, 10.0, "en-orig", true);
+        let payload = caption_payload(&timed, 10.0, "en-orig");
+        assert_eq!(payload["lyrics_provider"], "youtube_manual");
         assert_eq!(payload["timed_lyrics"]["format"], "youtube_cc_lines");
         assert_eq!(payload["timed_lyrics"]["language_hint"], "en");
         assert_eq!(payload["timed_lyrics"]["data"][0]["words"][1]["start"], 1.8);
@@ -689,25 +632,25 @@ mod online_search_tests {
     }
 
     #[test]
-    fn reject_auto_caption_contradicting_title_script() {
+    fn automatic_captions_are_never_selected() {
         let original = json!([{"ext":"json3", "url":"https://www.youtube.com/api/timedtext?lang=ko"}]);
         let ja_title_bad_ko = json!({
             "title": "TVアニメ「FX戦士くるみちゃん」スペシャルED「$・¥・€ 〜Death Hardcore Remix〜」",
             "automatic_captions": {"ko-orig": original.clone()}
         });
-        assert_eq!(select_tracks(&ja_title_bad_ko), (None, None));
+        assert_eq!(select_manual_track(&ja_title_bad_ko), None);
 
         let ja_title_good_ja = json!({
             "title": "TVアニメ「FX戦士くるみちゃん」スペシャルED",
             "automatic_captions": {"ja-orig": original.clone(), "ko-orig": original.clone()}
         });
-        assert_eq!(select_tracks(&ja_title_good_ja), (None, Some("ja-orig".into())));
+        assert_eq!(select_manual_track(&ja_title_good_ja), None);
 
         let ko_title_bad_ja = json!({
             "title": "한국어 노래 공식 뮤직비디오",
             "automatic_captions": {"ja-orig": original}
         });
-        assert_eq!(select_tracks(&ko_title_bad_ja), (None, None));
+        assert_eq!(select_manual_track(&ko_title_bad_ja), None);
     }
 
     #[test]
@@ -718,32 +661,9 @@ mod online_search_tests {
             "subtitles": {"ja": [{"ext":"json3", "url":"https://www.youtube.com/api/timedtext?lang=ja"}]},
             "automatic_captions": {"ko-orig": [{"ext":"json3", "url":"https://www.youtube.com/api/timedtext?lang=ko"}]}
         });
-        assert_eq!(select_tracks(&metadata), (Some("ja".into()), None));
+        assert_eq!(select_manual_track(&metadata), Some("ja".into()));
         assert_eq!(extract_vocal_credits("歌:福賀くるみ(CV:鈴木愛奈)\n作曲：早田仁知\n歌:福賀くるみ(CV:鈴木愛奈)"),
             ["福賀くるみ", "鈴木愛奈", "福賀くるみ(CV:鈴木愛奈)"]);
-        let sparse = vec![TimedCaptionLine { text: "Oh".into(), start: 1.0, end: 2.0, words: None },
-                          TimedCaptionLine { text: "Ah".into(), start: 7.0, end: 8.0, words: None }];
-        assert!(sparse_automatic_captions(243.4, &sparse));
-        let dense: Vec<_> = (0..13).map(|index| TimedCaptionLine {
-            text: "An actual lyric line".into(), start: index as f64 * 5.0,
-            end: index as f64 * 5.0 + 4.0, words: None,
-        }).collect();
-        assert!(!sparse_automatic_captions(90.0, &dense));
-    }
-
-    #[test]
-    fn rejects_fragmentary_auto_caption_track_even_with_four_cues() {
-        let data = json!([
-            {"text":"Oh", "start":48.28, "end":50.28},
-            {"text":"Oh", "start":63.96, "end":67.23},
-            {"text":"ricca-san", "start":67.23, "end":69.68},
-            {"text":"ah", "start":77.61, "end":79.64},
-        ]);
-        let value = json!({"lyrics_provider":"youtube_auto", "timed_lyrics":{"duration":119.0, "data":data}});
-        assert!(sparse_cached_automatic_captions(&value));
-        let mut manual = value;
-        manual["lyrics_provider"] = json!("youtube_manual");
-        assert!(!sparse_cached_automatic_captions(&manual));
     }
 
     #[test]

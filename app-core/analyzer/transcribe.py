@@ -72,8 +72,8 @@ def transcribe_vocals(
         seg["end"] = round(seg["end"] + offset, 3)
     hard_free_gpu("qwen3_asr_before_alignment")
     if remix_lyrics_path:
-        # Prefer the original only if it matches, then YouTube automatic CC.
-        # Reuse these ASR chunks when neither source yields usable alignment.
+        # Prefer the original only if it matches. Reuse these ASR chunks
+        # when the original source does not yield usable alignment.
         checked = _try_remix_lyrics(remix_lyrics_path, raw_segments, duration_secs,
                                     vocals_path, device, language_override, pre_align_cleanup)
         if checked is not None:
@@ -222,7 +222,7 @@ def _try_remix_lyrics(path, raw_segments, duration_secs, vocals_path, device,
             if not result.get("segments"):
                 raise ValueError("Remix alignment returned no segments")
             # Only successful verification and alignment promote the original.
-            # Drop both the pending marker and the unused caption fallback.
+            # Drop the pending marker and any legacy fallback data.
             provider = reference.get("lyrics_provider")
             _promote_remix_lyrics(path, reference["lines"], provider=provider,
                                   variant="remix_original" if provider else None)
@@ -230,35 +230,14 @@ def _try_remix_lyrics(path, raw_segments, duration_secs, vocals_path, device,
                 result["lyrics_provider"] = provider
                 result["lyrics_variant"] = "remix_original"
             return result
-        print("[nightingale:LOG] Original lyrics do not match remix vocals; trying automatic CC fallback", flush=True)
+        print("[nightingale:LOG] Original lyrics do not match remix vocals; using existing ASR", flush=True)
     except Exception as error:
-        print(f"[nightingale:LOG] Remix lyric verification/alignment failed: {error}; trying automatic CC fallback", flush=True)
-
-    captions = reference.get("automatic_cc_fallback")
-    if isinstance(captions, dict):
-        try:
-            from provider_timing import automatic_caption_rejection, native_youtube_captions
-            from short_edit import refine_timed_lines
-            result = native_youtube_captions(captions.get("timed_lyrics"), captions.get("lines"),
-                                             duration_secs, language_override)
-            if result is not None:
-                audio = load_audio(vocals_path)
-                reason = automatic_caption_rejection(result["segments"], audio)
-                if reason is None:
-                    result = refine_timed_lines(result, audio, device, pre_align_cleanup, caption=True)
-                    _promote_remix_lyrics(path, captions["lines"], provider="youtube_auto",
-                                          timed_lyrics=captions["timed_lyrics"])
-                    result["lyrics_provider"] = "youtube_auto"
-                    return result
-                print(f"[nightingale:LOG] Ignoring incomplete remix caption fallback: {reason}", flush=True)
-        except Exception as error:
-            print(f"[nightingale:LOG] Native automatic CC fallback unavailable: {error}", flush=True)
-    print("[nightingale:LOG] No usable remix lyrics or automatic CC; using existing ASR", flush=True)
+        print(f"[nightingale:LOG] Remix lyric verification/alignment failed: {error}; using existing ASR", flush=True)
     _discard_unverified_remix(path)
     return None
 
 
-def _promote_remix_lyrics(path, lines, provider=None, variant=None, timed_lyrics=None):
+def _promote_remix_lyrics(path, lines, provider=None, variant=None):
     # Atomic replacement keeps the pending marker intact if a write fails.
     with tempfile.TemporaryDirectory(prefix=".remix-lyrics-", dir=os.path.dirname(os.path.abspath(path))) as tmp:
         candidate = os.path.join(tmp, "lyrics.json")
@@ -268,8 +247,6 @@ def _promote_remix_lyrics(path, lines, provider=None, variant=None, timed_lyrics
                 value["lyrics_provider"] = provider
             if variant:
                 value["lyrics_variant"] = variant
-            if timed_lyrics is not None:
-                value["timed_lyrics"] = timed_lyrics
             json.dump(value, f, ensure_ascii=False, indent=2)
         os.replace(candidate, path)
 

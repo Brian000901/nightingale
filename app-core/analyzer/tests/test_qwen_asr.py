@@ -502,7 +502,7 @@ class IntegrationTests(unittest.TestCase):
             "stems": types.SimpleNamespace(separate_stems=Mock(), separate_stems_uvr=Mock()),
             "transcribe": types.SimpleNamespace(transcribe_vocals=Mock()),
             "align": types.SimpleNamespace(align_lyrics=Mock()),
-            "provider_timing": types.SimpleNamespace(native_youtube_captions=Mock(return_value=native), automatic_caption_rejection=Mock(return_value=None)),
+            "provider_timing": types.SimpleNamespace(native_youtube_captions=Mock(return_value=native)),
             "short_edit": types.SimpleNamespace(refine_timed_lines=Mock(return_value=native)),
         }
         with patch.dict(sys.modules, stubs), tempfile.TemporaryDirectory() as tmp, \
@@ -510,28 +510,34 @@ class IntegrationTests(unittest.TestCase):
             import pipeline
             try:
                 path = Path(tmp) / "lyrics.json"
-                for provider in ("youtube_auto", "youtube_manual"):
-                    path.write_text(json.dumps({"lines": ["early cue", "next cue", "last cue"],
-                                                "lyrics_provider": provider,
-                                                "timed_lyrics": {"format": "youtube_cc_lines", "duration": 40}}))
-                    result = pipeline.transcribe_or_align("vocals", "original", "cpu", lyrics_path=str(path))
-                    self.assertEqual(result["segments"][0]["start"], 2.)
-                    self.assertEqual(result["lyrics_provider"], provider)
-                self.assertEqual(stubs["short_edit"].refine_timed_lines.call_count, 2)
+                path.write_text(json.dumps({"lines": ["early cue", "next cue", "last cue"],
+                                            "lyrics_provider": "youtube_manual",
+                                            "timed_lyrics": {"format": "youtube_cc_lines", "duration": 40}}))
+                result = pipeline.transcribe_or_align("vocals", "original", "cpu", lyrics_path=str(path))
+                self.assertEqual(result["segments"][0]["start"], 2.)
+                self.assertEqual(result["lyrics_provider"], "youtube_manual")
+                stubs["short_edit"].refine_timed_lines.assert_called_once()
                 self.assertTrue(stubs["short_edit"].refine_timed_lines.call_args.kwargs["caption"])
                 stubs["align"].align_lyrics.assert_not_called()
                 stubs["transcribe"].transcribe_vocals.assert_not_called()
-                # A sparse automatic track must go through actual ASR,
-                # rather than using the language of its unrelated captions.
-                path.write_text(json.dumps({"lines": ["Oh", "Oh", "test", "ah"],
-                                            "lyrics_provider": "youtube_auto",
-                                            "timed_lyrics": {"format": "youtube_cc_lines", "duration": 40}}))
-                stubs["provider_timing"].automatic_caption_rejection.return_value = "insufficient content"
+                # Reject legacy automatic captions regardless of coverage.
                 stubs["transcribe"].transcribe_vocals.return_value = {"language": "ja", "source": "generated"}
-                result = pipeline.transcribe_or_align("vocals", "original", "cpu", lyrics_path=str(path), song_title="日本語の歌")
-                self.assertEqual(result["language"], "ja")
-                stubs["transcribe"].transcribe_vocals.assert_called_once()
-                self.assertEqual(stubs["short_edit"].refine_timed_lines.call_count, 2)
+                for provider, lines in (
+                    ("youtube_auto", ["Oh", "Oh"]),
+                    ("youtube_auto", ["Synthetic lyric line"] * 20),
+                    (None, ["Unknown caption origin"]),
+                ):
+                    with self.subTest(provider=provider, lines=len(lines)):
+                        payload = {"lines": lines, "timed_lyrics": {"format": "youtube_cc_lines", "duration": 40}}
+                        if provider is not None:
+                            payload["lyrics_provider"] = provider
+                        path.write_text(json.dumps(payload))
+                        result = pipeline.transcribe_or_align("vocals", "original", "cpu", lyrics_path=str(path), song_title="日本語の歌")
+                        self.assertEqual(result["language"], "ja")
+                self.assertEqual(stubs["transcribe"].transcribe_vocals.call_count, 3)
+                stubs["short_edit"].refine_timed_lines.assert_called_once()
+                stubs["provider_timing"].native_youtube_captions.assert_called_once()
+                stubs["align"].align_lyrics.assert_not_called()
             finally:
                 sys.modules.pop("pipeline", None)
 
