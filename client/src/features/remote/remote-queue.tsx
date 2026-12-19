@@ -185,7 +185,10 @@ function PlaybackControl({ entryCount }: { entryCount: number }) {
         </>
       )}
 
-      <RemoteTransportBar transport={transport} />
+      <RemoteTransportBar
+        transport={transport}
+        onNextSong={status.hasNext && !isLoading ? () => mutate('next') : undefined}
+      />
 
       <Separator className="bg-border/60" />
 

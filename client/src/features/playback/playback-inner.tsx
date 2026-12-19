@@ -129,7 +129,7 @@ function PlaybackLayout({
     active: true,
     paused,
     finished: result.open,
-    hasNext: result.onNext !== undefined,
+    hasNext: result.onNext !== undefined && !result.nextPending,
     sessionPlayback,
   };
   const actions = playbackActions(status);
@@ -170,7 +170,7 @@ function PlaybackLayout({
       playing: isPlaying,
       paused,
       finished: result.open,
-      hasNext: result.onNext !== undefined,
+      hasNext: status.hasNext,
       sessionPlayback,
       positionMs: Math.round(position * 1000),
       durationMs: Math.round(duration * 1000),
@@ -251,6 +251,7 @@ function PlaybackLayout({
         config={config}
         position={hudPosition}
         windowControls={sessionWindowControls}
+        onNextSong={result.nextPending ? undefined : result.onNext}
       />
       {!instrumental && segments.length > 0 && !isPitchGuideTheme(theme) && (
         <PitchGraph series={mic.series} position={hudPosition} scale={pitchGraphScale} />

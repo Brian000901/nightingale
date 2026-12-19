@@ -8,7 +8,7 @@
  */
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 
 import {
   loadPlaybackOptions,
@@ -160,16 +160,10 @@ function useRemoteClock(progress: PlaybackProgress | undefined): RemoteClock {
 export type RemoteTransport = Pick<RemoteClock, 'getCurrentTime' | 'subscribe'> & {
   duration: number;
   seek: (seconds: number) => void;
-  lines: {
-    isAvailable: () => { previous: boolean; next: boolean };
-    seek: (delta: 1 | -1) => void;
-  };
 };
 
 /**
- * Everything `TransportControls` needs, backed by the host's published clock.
- * Line jumps use the host's own line boundaries, so the phone never needs the
- * lyrics.
+ * Timeline and seek operations backed by the host's published clock.
  */
 export function useRemoteTransport(
   progress: PlaybackProgress | undefined,
@@ -177,8 +171,6 @@ export function useRemoteTransport(
 ): RemoteTransport {
   const { getCurrentTime, subscribe, setPosition } = useRemoteClock(progress);
   const sendRef = useLatestRef(onSeek);
-  const previousLineMs = progress?.previousLineMs ?? null;
-  const nextLineMs = progress?.nextLineMs ?? null;
 
   const seek = useCallback(
     (seconds: number) => {
@@ -187,24 +179,11 @@ export function useRemoteTransport(
     },
     [sendRef, setPosition],
   );
-  const lines = useMemo(
-    () => ({
-      isAvailable: () => ({ previous: previousLineMs !== null, next: nextLineMs !== null }),
-      seek: (delta: 1 | -1) => {
-        const targetMs = delta === 1 ? nextLineMs : previousLineMs;
-        if (targetMs !== null) {
-          seek(targetMs / 1000);
-        }
-      },
-    }),
-    [nextLineMs, previousLineMs, seek],
-  );
 
   return {
     duration: (progress?.durationMs ?? 0) / 1000,
     getCurrentTime,
     subscribe,
     seek,
-    lines,
   };
 }

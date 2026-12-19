@@ -514,6 +514,7 @@ type PlaybackHudProps = {
   config: AppConfig | null;
   position?: PlaybackHudPosition;
   windowControls?: boolean;
+  onNextSong?: () => void;
 };
 
 function PlaybackHudImpl({
@@ -522,6 +523,7 @@ function PlaybackHudImpl({
   config,
   position = 'top',
   windowControls = false,
+  onNextSong,
 }: PlaybackHudProps) {
   useTranslation();
   const { duration, paused } = usePlaybackTransportState();
@@ -597,7 +599,7 @@ function PlaybackHudImpl({
           </p>
           <PlaybackTransportControls
             duration={duration}
-            segments={segments}
+            onNextSong={onNextSong}
             paused={paused}
             onTogglePlay={paused ? handleContinue : handlePause}
           />

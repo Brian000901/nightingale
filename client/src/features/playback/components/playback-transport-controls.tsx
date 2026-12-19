@@ -3,18 +3,15 @@ import {
   PlayIcon,
   RotateCcwIcon,
   RotateCwIcon,
-  SkipBackIcon,
   SkipForwardIcon,
   type LucideIcon,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 
 import { usePlaybackTransportActions } from '@/features/playback/providers';
-import { findCurrentSegment } from '@/features/playback/utils/lyrics-gap';
 import { t } from '@/i18n';
 import { cn } from '@/shared/utils/cn';
 import { formatSeconds } from '@/shared/utils/format-duration';
-import type { Segment } from '@/types/Transcript';
 
 const isSeekKey = (key: string) =>
   ['ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'].includes(key);
@@ -23,7 +20,6 @@ type TransportButtonProps = {
   icon: LucideIcon;
   label: string;
   disabled?: boolean;
-  buttonRef?: React.Ref<HTMLButtonElement>;
   onClick: () => void;
 };
 
@@ -31,12 +27,10 @@ function TransportButton({
   icon: Icon,
   label,
   disabled = false,
-  buttonRef,
   onClick,
 }: TransportButtonProps) {
   return (
     <button
-      ref={buttonRef}
       type="button"
       aria-label={label}
       title={label}
@@ -53,18 +47,12 @@ function TransportButton({
   );
 }
 
-/** Lyric-line jumping for whatever owns the timeline. */
-export type TransportLines = {
-  isAvailable: () => { previous: boolean; next: boolean };
-  seek: (delta: 1 | -1) => void;
-};
-
 export type TransportControlsProps = {
   duration: number;
   subscribe: (fn: (time: number) => void) => () => void;
   getCurrentTime: () => number;
   seek: (seconds: number) => void;
-  lines: TransportLines;
+  onNextSong?: () => void;
   playToggle?: { paused: boolean; onToggle: () => void };
   className?: string;
 };
@@ -78,14 +66,12 @@ export function TransportControls({
   subscribe,
   getCurrentTime,
   seek,
-  lines,
+  onNextSong,
   playToggle,
   className,
 }: TransportControlsProps) {
   const timerRef = useRef<HTMLParagraphElement>(null);
   const sliderRef = useRef<HTMLInputElement>(null);
-  const previousLineRef = useRef<HTMLButtonElement>(null);
-  const nextLineRef = useRef<HTMLButtonElement>(null);
   const draggingRef = useRef(false);
 
   const updateTime = useCallback(
@@ -99,16 +85,8 @@ export function TransportControls({
           timerRef.current.textContent = `${formatSeconds(clamped)} / ${formatSeconds(duration)}`;
         }
       }
-
-      const available = lines.isAvailable();
-      if (previousLineRef.current) {
-        previousLineRef.current.disabled = !available.previous;
-      }
-      if (nextLineRef.current) {
-        nextLineRef.current.disabled = !available.next;
-      }
     },
-    [duration, lines],
+    [duration],
   );
 
   useEffect(() => {
@@ -150,12 +128,6 @@ export function TransportControls({
             />
           )}
           <TransportButton
-            icon={SkipBackIcon}
-            label={t('playback.playbackTransportControls.previousLyricLine')}
-            buttonRef={previousLineRef}
-            onClick={() => lines.seek(-1)}
-          />
-          <TransportButton
             icon={RotateCcwIcon}
             label={t('playback.playbackTransportControls.jump1SecondBack')}
             onClick={() => seekRelative(-1)}
@@ -167,9 +139,9 @@ export function TransportControls({
           />
           <TransportButton
             icon={SkipForwardIcon}
-            label={t('playback.playbackTransportControls.nextLyricLine')}
-            buttonRef={nextLineRef}
-            onClick={() => lines.seek(1)}
+            label={t('playback.result.nextSong')}
+            disabled={onNextSong === undefined}
+            onClick={() => onNextSong?.()}
           />
         </div>
       </div>
@@ -200,50 +172,23 @@ export function TransportControls({
 /** Binds the transport controls to the playback surface's own audio engine. */
 export function PlaybackTransportControls({
   duration,
-  segments,
+  onNextSong,
   paused,
   onTogglePlay,
 }: {
   duration: number;
-  segments: Segment[];
+  onNextSong?: () => void;
   paused: boolean;
   onTogglePlay: () => void;
 }) {
   const { subscribe, getCurrentTime, seek } = usePlaybackTransportActions();
-  const hintRef = useRef(0);
-
-  const lines = useMemo<TransportLines>(() => {
-    const currentLine = () => {
-      if (segments.length === 0) {
-        return -1;
-      }
-      const index = findCurrentSegment(segments, getCurrentTime(), hintRef.current);
-      hintRef.current = index;
-      return index;
-    };
-
-    return {
-      isAvailable: () => {
-        const index = currentLine();
-        return { previous: index > 0, next: index >= 0 && index < segments.length - 1 };
-      },
-      seek: (delta) => {
-        const index = currentLine();
-        if (index < 0) {
-          return;
-        }
-        seek(segments[Math.max(0, Math.min(segments.length - 1, index + delta))].start);
-      },
-    };
-  }, [getCurrentTime, seek, segments]);
-
   return (
     <TransportControls
       duration={duration}
       subscribe={subscribe}
       getCurrentTime={getCurrentTime}
       seek={seek}
-      lines={lines}
+      onNextSong={onNextSong}
       playToggle={{ paused, onToggle: onTogglePlay }}
     />
   );
