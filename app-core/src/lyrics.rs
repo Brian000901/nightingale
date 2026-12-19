@@ -108,6 +108,11 @@ struct LyricsSearchHints {
     titles: Vec<String>,
     translated_titles: Vec<String>,
     artists: Vec<String>,
+    // Keep title/artist orientations paired. An alternative song title must
+    // not borrow the uploader or the artist inferred from the other split.
+    primary_pair: Option<(String, String)>,
+    reverse_pair: Option<(String, String)>,
+    uploader: String,
     vocal_credits: Vec<String>,
     album: String,
     duration: f64,
@@ -432,11 +437,41 @@ fn artist_parts(artist: &str) -> Vec<String> {
     parts
 }
 
+// A shortened Western artist label is not a global alias. Require whole
+// words, and independently corroborate every omitted word with the uploader
+// (or a verified vocal credit). Never use arbitrary substring/fuzzy matches.
+fn artist_words(name: &str) -> Vec<String> {
+    let normalized: String = name.nfkc().flat_map(char::to_lowercase).collect();
+    normalized.split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty()).map(str::to_owned).collect()
+}
+
+fn artist_abbreviation(short: &str, full: &str, uploader: &str, credited: bool) -> bool {
+    let short = artist_words(short);
+    let full = artist_words(full);
+    let channel = if uploader.eq_ignore_ascii_case("Unknown Artist") {
+        Vec::new()
+    } else {
+        artist_words(uploader.trim().strip_suffix(" - Topic").unwrap_or(uploader.trim()))
+    };
+    if short.is_empty() || short.iter().any(|word| word.len() < 3
+        || !word.chars().all(|c| c.is_ascii_alphabetic()))
+        || full.len() <= short.len() || !short.iter().all(|word| full.contains(word))
+    { return false; }
+    let omitted: Vec<_> = full.iter().filter(|word| !short.contains(word)).collect();
+    !omitted.is_empty() && (credited || omitted.iter().all(|word|
+        word.len() >= 3 && word.chars().all(|c| c.is_ascii_alphabetic())
+            && !matches!(word.as_str(), "official" | "music" | "channel" | "topic" | "records" | "artist")
+            && channel.contains(word)))
+}
+
 impl LyricsSearchHints {
     fn new(title: &str, artist: &str, album: &str, duration: f64, online: bool) -> Self {
         let mut titles = Vec::new();
         let mut translated_titles = Vec::new();
         let mut artists = artist_parts(artist);
+        let mut primary_pair = None;
+        let mut reverse_pair = None;
         if online {
             let cleaned = clean_video_title(title);
             let cleaned = strip_feature_credit(&cleaned).to_owned();
@@ -466,14 +501,32 @@ impl LyricsSearchHints {
                 let right = clean_video_title(right);
                 let matches_artist = |part: &str| artist_parts(part).iter()
                     .any(|piece| artists.iter().any(|a| match_key(a) == match_key(piece)));
-                let reversed = matches_artist(&right) && !matches_artist(&left);
+                let left_known = matches_artist(&left);
+                let right_known = matches_artist(&right);
+                let reversed = right_known && !left_known;
+                // Be conservative around version qualifiers, bilingual titles,
+                // multi-segment titles, and explicit quoted song names.
+                let simple_pair = titles.is_empty()
+                    && !version_label(&left) && !version_label(&right)
+                    && !left.contains(" / ") && !right.contains(" / ")
+                    && !left.contains(" ／ ") && !right.contains(" ／ ")
+                    && split_artist_title(&right).is_none()
+                    && !track_key(&left).is_empty() && !track_key(&right).is_empty()
+                    && track_key(&left) != track_key(&right);
                 if reversed {
+                    if simple_pair { primary_pair = Some((left.clone(), right.clone())); }
                     push_song_title(&mut titles, &mut translated_titles, &left);
-                } else if standalone_version_segment(&right) || (remix_label(&right) && remix_base_title(&right).is_none() && !matches_artist(&left)) {
+                } else if standalone_version_segment(&right) || (remix_label(&right) && remix_base_title(&right).is_none() && !left_known) {
                     // Ambiguous "song - Live / TV Size / Remix" is a version,
                     // not a singer named "song" and a track named "Live".
                     push_song_title(&mut titles, &mut translated_titles, untagged);
                 } else {
+                    if simple_pair {
+                        primary_pair = Some((right.clone(), left.clone()));
+                        if !left_known && !right_known {
+                            reverse_pair = Some((left.clone(), right.clone()));
+                        }
+                    }
                     push_song_title(&mut titles, &mut translated_titles, &right);
                     for a in artist_parts(&left) {
                         if !artists.iter().any(|old| match_key(old) == match_key(&a)) {
@@ -488,7 +541,8 @@ impl LyricsSearchHints {
             push_title(&mut titles, &cleaned);
         }
         push_title(&mut titles, title);
-        Self { titles, translated_titles, artists, vocal_credits: Vec::new(), album: album.to_owned(), duration, online, remix_fallback: false }
+        Self { titles, translated_titles, artists, primary_pair, reverse_pair, uploader: artist.to_owned(),
+            vocal_credits: Vec::new(), album: album.to_owned(), duration, online, remix_fallback: false }
     }
 
     fn from_song(song: &Song) -> Self {
@@ -520,14 +574,49 @@ impl LyricsSearchHints {
         })
     }
 
+    fn primary_title_matches(&self, title: &str) -> bool {
+        let key = track_key(title);
+        self.titles.iter().any(|hint| track_key(hint) == key)
+    }
+
+    fn pair_matches(&self, result: &LrclibCandidate, pair: &(String, String)) -> bool {
+        let (title, artist) = pair;
+        if self.remix_fallback || result.instrumental
+            || track_key(title) != track_key(&result.track_name)
+            || !self.duration.is_finite() || self.duration <= 0.0
+            || !result.duration_secs.is_finite() || result.duration_secs <= 0.0
+            || (self.duration - result.duration_secs).abs() > 8.0
+            || (self.duration - result.duration_secs).abs() / self.duration > 0.15
+            || (!self.vocal_credits.is_empty() && !self.artist_matches(&result.artist_name))
+        { return false; }
+        let credited = !self.vocal_credits.is_empty() && self.artist_matches(&result.artist_name);
+        let parts = artist_parts(&result.artist_name);
+        artist_parts(artist).iter().any(|short| {
+            let key = match_key(short);
+            key.chars().count() >= 2 && parts.iter().any(|full|
+                match_key(full) == key || artist_abbreviation(short, full, &self.uploader, credited))
+        })
+    }
+
+    fn paired_artist_matches(&self, result: &LrclibCandidate) -> bool {
+        self.primary_pair.iter().chain(self.reverse_pair.iter())
+            .any(|pair| self.pair_matches(result, pair))
+    }
+
+    fn candidate_artist_matches(&self, result: &LrclibCandidate) -> bool {
+        (self.primary_title_matches(&result.track_name) && self.artist_matches(&result.artist_name))
+            || self.paired_artist_matches(result)
+    }
+
     fn title_similarity(&self, title: &str) -> u32 {
         let key = track_key(title);
-        self.titles.iter().map(|hint| similarity(&track_key(hint), &key)).max().unwrap_or(0)
+        self.titles.iter().chain(self.reverse_pair.iter().map(|pair| &pair.0))
+            .map(|hint| similarity(&track_key(hint), &key)).max().unwrap_or(0)
     }
 
     fn score(&self, result: &LrclibCandidate) -> i64 {
         let title = i64::from(self.title_similarity(&result.track_name)) * 1000;
-        let artist = if self.artist_matches(&result.artist_name) { 15_000 } else { 0 };
+        let artist = if self.candidate_artist_matches(result) { 15_000 } else { 0 };
         let album = if !self.album.is_empty() && match_key(&self.album) == match_key(&result.album_name) { 500 } else { 0 };
         let delta = (result.duration_secs - self.duration).abs();
         let duration = if delta.is_finite() { (5000.0 - delta * 100.0).max(0.0) as i64 } else { 0 };
@@ -537,12 +626,13 @@ impl LyricsSearchHints {
     fn acceptable(&self, result: &LrclibCandidate) -> bool {
         // Similar titles may appear in the manual picker, but never
         // automatically substitute lyrics from a different song or version.
-        if !self.titles.iter().any(|title| track_key(title) == track_key(&result.track_name))
-            || !self.duration.is_finite() || self.duration <= 0.0
+        if !self.duration.is_finite() || self.duration <= 0.0
             || !result.duration_secs.is_finite() || result.duration_secs <= 0.0
         {
             return false;
         }
+        if self.paired_artist_matches(result) { return true; }
+        if !self.primary_title_matches(&result.track_name) { return false; }
         let delta = (self.duration - result.duration_secs).abs();
         let artist = self.artist_matches(&result.artist_name);
         if self.remix_fallback {
@@ -581,16 +671,27 @@ impl LyricsSearchHints {
     }
 
     fn best<'a>(&self, results: &'a [LrclibCandidate]) -> Option<&'a LrclibCandidate> {
+        // If both title/artist orientations have corroborated matches, neither
+        // orientation is safe to choose automatically, regardless of ranking.
+        if let (Some(primary), Some(reverse)) = (&self.primary_pair, &self.reverse_pair)
+            && results.iter().any(|r| self.pair_matches(r, primary)
+                || (track_key(&r.track_name) == track_key(&primary.0) && self.acceptable(r)
+                    && self.artist_matches(&r.artist_name)))
+            && results.iter().any(|r| self.pair_matches(r, reverse))
+        { return None; }
         let best = results.iter().filter(|r| self.acceptable(r)).max_by_key(|r| self.score(r))?;
         // Contradictory exact records must not silently suppress lyrics.
         if best.instrumental && results.iter().any(|r| !r.instrumental && self.acceptable(r)) {
             return results.iter().filter(|r| !r.instrumental && self.acceptable(r)).max_by_key(|r| self.score(r));
         }
-        if !self.artist_matches(&best.artist_name) {
+        if !self.candidate_artist_matches(best)
+            || self.reverse_pair.as_ref().is_some_and(|pair| self.pair_matches(best, pair))
+        {
             let best_parts = artist_parts(&best.artist_name);
             // Different singers with equally plausible title/duration: leave
             // the choice to the editor rather than align the wrong lyrics.
             if results.iter().any(|r| self.acceptable(r)
+                && (!self.candidate_artist_matches(best) || track_key(&r.track_name) == track_key(&best.track_name))
                 && !artist_parts(&r.artist_name).iter().any(|a| best_parts.iter().any(|b| match_key(a) == match_key(b))))
             {
                 return None;
@@ -608,6 +709,10 @@ impl LyricsSearchHints {
         let known = !raw_artist.trim().is_empty() && !raw_artist.eq_ignore_ascii_case("Unknown Artist");
         if let Some(title) = self.titles.first() {
             add(SearchQuery::Keyword(title.clone()));
+            if let Some((reverse_title, reverse_artist)) = &self.reverse_pair {
+                add(SearchQuery::Keyword(reverse_title.clone()));
+                add(SearchQuery::Track(reverse_title.clone(), Some(reverse_artist.clone())));
+            }
             let artist = self.vocal_credits.first().or(self.artists.get(1)).or(self.artists.first());
             if let Some(artist) = artist {
                 add(SearchQuery::Track(title.clone(), Some(artist.clone())));
@@ -645,7 +750,7 @@ impl LyricsSearchHints {
     }
 
     fn confident(&self, candidate: &LrclibCandidate) -> bool {
-        !candidate.instrumental && self.artist_matches(&candidate.artist_name)
+        !candidate.instrumental && self.candidate_artist_matches(candidate)
             && (self.remix_fallback || (self.duration - candidate.duration_secs).abs() <= 8.0)
     }
 
@@ -1290,7 +1395,10 @@ fn search_provider(provider: LyricsProvider, agent: &ureq::Agent, hints: &Lyrics
 {
     let mut results: Vec<SearchRecord> = Vec::new();
     let mut seen = Vec::new();
-    for query in queries {
+    // The reverse keyword and structured query precede the primary structured
+    // query; do not accept an early hit before checking both orientations.
+    let orientation_queries = if hints.reverse_pair.is_some() { 4 } else { 1 };
+    for (index, query) in queries.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) || started.elapsed() >= Duration::from_secs(18) { break; }
         let url = provider.search_url(query);
         if seen.contains(&url) { continue; }
@@ -1317,7 +1425,8 @@ fn search_provider(provider: LyricsProvider, agent: &ureq::Agent, hints: &Lyrics
             }) { results.push(record); }
         }
         let candidates: Vec<_> = results.iter().map(|r| r.candidate.clone()).collect();
-        if hints.best(&candidates).is_some_and(|r| hints.confident(r)) { break; }
+        if index + 1 >= orientation_queries
+            && hints.best(&candidates).is_some_and(|r| hints.confident(r)) { break; }
     }
     results.sort_by_key(|r| std::cmp::Reverse(hints.score(&r.candidate)));
     results
@@ -1453,6 +1562,61 @@ mod lrclib_search_tests {
             "trackName": title, "artistName": artist, "duration": duration,
             "albumName": "", "plainLyrics": "Test text", "syncedLyrics": null
         })).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn reversed_video_title_with_abbreviated_singer_uses_independent_evidence() {
+        let raw = "Neurotoxin - Evil (Official Video)";
+        let hints = LyricsSearchHints::new(raw, "Neuro-sama", "", 207.0, true);
+        let queries = hints.queries(raw, "Neuro-sama");
+        assert_eq!(queries[0], "q=Evil");
+        assert_eq!(queries[1], "q=Neurotoxin");
+        assert!(queries.iter().any(|q| q == "track_name=Neurotoxin&artist_name=Evil"));
+        assert!(queries.iter().any(|q| q == &format!("q={}", urlencoding::encode(raw))));
+        assert!(queries.len() <= 8);
+        let good = candidate("Neurotoxin", "Evil Neuro", 207.0);
+        let mut instrumental = candidate("Neurotoxin", "Sakuzyo", 161.0);
+        instrumental.instrumental = true;
+        let results = [
+            candidate("Neurotoxin", "DEEP-EX-SENSE", 157.0),
+            candidate("Neurotoxin", "Ttx", 312.0),
+            candidate("Neurotoxin", "Other Singer", 207.0),
+            instrumental, candidate("Evil", "Unrelated Artist", 207.0),
+            good.clone(),
+        ];
+        assert_eq!(hints.best(&results).unwrap().artist_name, "Evil Neuro");
+        assert_eq!(hints.title_similarity("Neurotoxin"), 100);
+        assert!(hints.confident(&good));
+        for (artist, duration) in [("Evil Genius", 207.0), ("Evilish Neuro", 207.0),
+            ("Evil Neuro Guest", 207.0), ("Neuro-sama", 207.0), ("Evil Neuro", 218.0)] {
+            assert!(!hints.acceptable(&candidate("Neurotoxin", artist, duration)), "{artist} {duration}");
+        }
+        assert!(!hints.acceptable(&candidate("Neurotoxin (Live)", "Evil Neuro", 207.0)));
+        let mut instrumental = good.clone();
+        instrumental.instrumental = true;
+        assert!(!hints.acceptable(&instrumental));
+        let unknown = LyricsSearchHints::new(raw, "Unrelated Channel", "", 207.0, true);
+        assert!(!unknown.acceptable(&good));
+        assert!(unknown.with_vocal_credits(&["Evil Neuro".into()]).acceptable(&good));
+        assert!(!hints.with_vocal_credits(&["Another Singer".into()]).acceptable(&good));
+    }
+
+    #[test]
+    fn both_title_orientations_and_unambiguous_titles_keep_separate_artist_evidence() {
+        let hints = LyricsSearchHints::new("Neurotoxin - Evil", "Neuro-sama", "", 207.0, true);
+        assert!(hints.best(&[candidate("Neurotoxin", "Evil Neuro", 207.0),
+            candidate("Evil", "Neurotoxin", 207.0)]).is_none());
+        let forward = LyricsSearchHints::new("Evil - Neurotoxin", "Neuro-sama", "", 207.0, true);
+        assert!(forward.confident(&candidate("Neurotoxin", "Evil Neuro", 207.0)));
+        let known = LyricsSearchHints::new("Mili - world.execute(me); [Official MV]", "Mili", "", 210.0, true);
+        assert!(known.reverse_pair.is_none());
+        assert!(!known.acceptable(&candidate("Mili", "world.execute(me);", 210.0)));
+        assert!(known.acceptable(&candidate("world.execute(me);", "Mili", 210.0)));
+        for raw in ["Artist - Song (Live)", "Artist - One - Two",
+            "Artist - 示例曲 / Example Song", "Song - Remix", "Artist - Song (Cover)"] {
+            assert!(LyricsSearchHints::new(raw, "Video Channel", "", 210.0, true).reverse_pair.is_none(), "{raw}");
+        }
+        assert!(LyricsSearchHints::new("Neurotoxin - Evil", "Neuro-sama", "", 207.0, false).reverse_pair.is_none());
     }
 
     #[test]
