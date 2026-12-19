@@ -128,11 +128,34 @@ def _youtube_cc(data):
         text = item.get("text", "")
         if not isinstance(text, str) or not _key(text):
             continue
-        start, end = float(item["start"]), float(item["end"])
-        if not (math.isfinite(start) and math.isfinite(end) and 0 <= start < end):
-            raise ValueError("invalid youtube_cc timestamps")
-        result.append(_segment(text, [_word(text, start, end)]))
+        raw_words = item.get("words")
+        if isinstance(raw_words, list):
+            if not raw_words or len(raw_words) > 2000:
+                raise ValueError("invalid youtube_cc words")
+            words = [_word(w["word"], w["start"], w["end"]) for w in raw_words]
+            for w in words:
+                if not (math.isfinite(w["start"]) and math.isfinite(w["end"]) and 0 <= w["start"] < w["end"]):
+                    raise ValueError("invalid youtube_cc word timestamps")
+            result.append(_segment(text, words))
+        else:
+            start, end = float(item["start"]), float(item["end"])
+            if not (math.isfinite(start) and math.isfinite(end) and 0 <= start < end):
+                raise ValueError("invalid youtube_cc timestamps")
+            result.append(_segment(text, [_word(text, start, end)]))
     return result
+
+
+def _youtube_cc_words(data):
+    segments = _youtube_cc(data)
+    for item in data:
+        if not isinstance(item, dict):
+            raise ValueError("invalid youtube_cc entry")
+        text = item.get("text", "")
+        if not isinstance(text, str) or not _key(text):
+            continue
+        if not isinstance(item.get("words"), list):
+            raise ValueError("youtube_cc requires word-level timestamps")
+    return segments
 
 
 def parse_timing(payload):
@@ -143,7 +166,7 @@ def parse_timing(payload):
         "mugen": _mugen,
         "lyricsfile": _lyricsfile,
         "yrc": _yrc,
-        "youtube_cc": _youtube_cc,
+        "youtube_cc": _youtube_cc_words,
     }.get(payload.get("format"))
     if parser is None:
         return None
@@ -241,6 +264,52 @@ def _first_line_offset(first, audio, language, device, cleanup, line_level=False
     if abs(a - b) > max(0.65, (end - start) * 0.20) or max(abs(a), abs(b)) > 3.5:
         return None
     return (a + b) / 2
+
+
+def calibrate_line_windows(payload, vocals_path, device, language_override=None, pre_align_cleanup=None, expected_lines=None):
+    """Calibrate the first anchorable YouTube caption line offset and return
+    shifted per-line windows so word-level forced alignment runs strictly
+    inside each line's window."""
+    if not isinstance(payload, dict) or payload.get("format") != "youtube_cc_lines":
+        return None
+    try:
+        segments = _youtube_cc(payload["data"])
+    except Exception as error:
+        print(f"[nightingale:LOG] Invalid caption line windows ({type(error).__name__}); using full alignment", flush=True)
+        return None
+    if len(segments) < 2 or len(segments) > 1000:
+        return None
+    if expected_lines:
+        expected = _key("".join(expected_lines))
+        actual = _key("".join(s["text"] for s in segments))
+        if not expected or not actual or max(len(expected), len(actual)) > 15000:
+            return None
+        if SequenceMatcher(None, expected, actual, autojunk=False).ratio() < 0.97:
+            return None
+    audio = load_audio(vocals_path)
+    duration = len(audio) / ALIGNMENT_SAMPLE_RATE
+    try:
+        recording = float(payload["duration"])
+        if not math.isfinite(recording) or abs(recording - duration) > 3.0 or segments[-1]["end"] > duration + 3.5:
+            return None
+        language = _language("".join(s["text"] for s in segments), payload.get("language_hint"), language_override)
+        progress(75, "Checking first caption line timing...")
+        anchor = next((seg for seg in segments[:3] if _is_anchorable(seg, language)), None)
+        if anchor is None:
+            return None
+        offset = _first_line_offset(anchor, audio, language, device, pre_align_cleanup, line_level=True)
+        if offset is None or segments[0]["start"] + offset < -0.05 or segments[-1]["start"] + offset >= duration:
+            return None
+        windows = []
+        for segment in segments:
+            start = round(max(0.0, segment["start"] + offset), 3)
+            end = round(min(duration, max(start + 0.05, segment["end"] + offset)), 3)
+            windows.append({"start": start, "end": end})
+        progress(78, f"Caption line windows calibrated ({offset:+.2f}s offset)")
+        return windows
+    except Exception as error:
+        print(f"[nightingale:LOG] Could not calibrate caption line windows ({type(error).__name__}); using full alignment", flush=True)
+        return None
 
 
 def try_timed_lyrics(payload, vocals_path, device, language_override=None, pre_align_cleanup=None, expected_lines=None):

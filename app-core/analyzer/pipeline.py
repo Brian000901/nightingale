@@ -121,7 +121,14 @@ def transcribe_or_align(
                 remix_lyrics_path=lyrics_path,
             )
         timing = lyrics_data.get("timed_lyrics")
-        if timing:
+        windows_override = None
+        if isinstance(timing, dict) and timing.get("format") == "youtube_cc_lines":
+            from provider_timing import calibrate_line_windows
+            windows_override = calibrate_line_windows(
+                timing, vocals_path, device, language_override, pre_align_cleanup,
+                expected_lines=lyrics_data.get("lines"),
+            )
+        elif timing:
             from provider_timing import try_timed_lyrics
             result = try_timed_lyrics(timing, vocals_path, device, language_override, pre_align_cleanup,
                                       expected_lines=lyrics_data.get("lines"))
@@ -139,11 +146,13 @@ def transcribe_or_align(
                         language_override=language_override, pre_align_cleanup=pre_align_cleanup,
                         detect_instrumental=detect_instrumental)
         print(f"[nightingale:LOG] Using pre-fetched lyrics: {lyrics_path}", flush=True)
-        result = align_lyrics(
-            lyrics_path, vocals_path, device,
-            language_override=language_override,
-            pre_align_cleanup=pre_align_cleanup,
-        )
+        align_kwargs = {
+            "language_override": language_override,
+            "pre_align_cleanup": pre_align_cleanup,
+        }
+        if windows_override is not None:
+            align_kwargs["windows_override"] = windows_override
+        result = align_lyrics(lyrics_path, vocals_path, device, **align_kwargs)
         for field in ("lyrics_provider", "lyrics_variant"):
             if isinstance(lyrics_data.get(field), str):
                 result[field] = lyrics_data[field]

@@ -17,6 +17,7 @@ def align_lyrics(
     device: str,
     language_override: str | None = None,
     pre_align_cleanup=None,
+    windows_override=None,
 ) -> dict:
     """Align pre-existing lyrics to vocals audio using wav2vec2.
 
@@ -34,7 +35,10 @@ def align_lyrics(
 
     lines = lyrics_data.get("lines", [])
     print(f"[nightingale:LOG] Lyrics loaded: {len(lines)} lines", flush=True)
-    windows = _line_windows(lyrics_data.get("windows"), len(lines))
+    windows = _line_windows(
+        windows_override if windows_override is not None else lyrics_data.get("windows"),
+        len(lines),
+    )
 
     # {base|note} markup puts a note above a word; strip it here so the
     # aligners and displayed text only see the base, and keep the spans.

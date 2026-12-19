@@ -103,17 +103,33 @@ lines:
             self.assertIsNone(timing.try_timed_lyrics(self.payload, "vocals", "cpu"))
             load.assert_not_called()
 
-    def test_youtube_cc_calibrates_first_line_and_trusts_remaining(self):
+    def test_youtube_cc_word_level_calibrates_first_line_and_trusts_remaining(self):
         payload = {
             "format": "youtube_cc",
             "duration": 20.0,
             "data": [
-                {"text": "First caption line", "start": 2.0, "end": 6.5},
-                {"text": "Second caption line", "start": 8.0, "end": 12.0},
-                {"text": "Final caption line", "start": 15.0, "end": 21.0},
+                {
+                    "text": "First caption line",
+                    "start": 2.0,
+                    "end": 5.0,
+                    "words": [
+                        {"word": "First ", "start": 2.0, "end": 3.0},
+                        {"word": "caption ", "start": 3.0, "end": 4.0},
+                        {"word": "line", "start": 4.0, "end": 5.0},
+                    ],
+                },
+                {
+                    "text": "Second caption line",
+                    "start": 8.0,
+                    "end": 12.0,
+                    "words": [
+                        {"word": "Second ", "start": 8.0, "end": 9.5},
+                        {"word": "caption ", "start": 9.5, "end": 10.5},
+                        {"word": "line", "start": 10.5, "end": 12.0},
+                    ],
+                },
             ],
         }
-        # Vocal starts +0.5s later than caption, ends earlier than lingering display box (6.5 vs 4.8).
         mock_words = [
             {"word": "First", "start": 2.5, "end": 3.2, "score": 0.9},
             {"word": "caption", "start": 3.2, "end": 4.0, "score": 0.85},
@@ -125,16 +141,41 @@ lines:
             result = timing.try_timed_lyrics(payload, "vocals", "cpu")
         self.assertIsNotNone(result)
         align.assert_called_once()
-        # Start offset = +0.5s applied to all lines; final end clamped to duration (20.0).
-        self.assertEqual(result["segments"][0]["start"], 2.5)
-        self.assertEqual(result["segments"][1]["start"], 8.5)
+        self.assertEqual(result["segments"][0]["words"][0]["start"], 2.5)
+        self.assertEqual(result["segments"][1]["words"][1]["start"], 10.0)
         self.assertEqual(result["segments"][1]["end"], 12.5)
-        self.assertEqual(result["segments"][2]["start"], 15.5)
-        self.assertEqual(result["segments"][2]["end"], 20.0)
 
-    def test_youtube_cc_rejects_mismatched_offset_or_low_confidence(self):
+    def test_youtube_cc_lines_calibrates_windows_without_short_circuiting(self):
         payload = {
-            "format": "youtube_cc",
+            "format": "youtube_cc_lines",
+            "duration": 20.0,
+            "data": [
+                {"text": "First caption line", "start": 2.0, "end": 6.5},
+                {"text": "Second caption line", "start": 8.0, "end": 12.0},
+                {"text": "Final caption line", "start": 15.0, "end": 21.0},
+            ],
+        }
+        # try_timed_lyrics must NOT accept line-level youtube_cc_lines directly.
+        self.assertIsNone(timing.try_timed_lyrics(payload, "vocals", "cpu"))
+        # Vocal starts +0.5s later than caption, ends earlier than lingering display box (6.5 vs 4.8).
+        mock_words = [
+            {"word": "First", "start": 2.5, "end": 3.2, "score": 0.9},
+            {"word": "caption", "start": 3.2, "end": 4.0, "score": 0.85},
+            {"word": "line", "start": 4.0, "end": 4.8, "score": 0.9},
+        ]
+        with patch.object(timing, "load_audio", return_value=np.zeros(20 * SR)), \
+             patch.object(timing, "align_with_fallback", return_value={"segments": [{"words": mock_words}]}) as align:
+            windows = timing.calibrate_line_windows(payload, "vocals", "cpu")
+        align.assert_called_once()
+        self.assertEqual(windows, [
+            {"start": 2.5, "end": 7.0},
+            {"start": 8.5, "end": 12.5},
+            {"start": 15.5, "end": 20.0},
+        ])
+
+    def test_youtube_cc_lines_rejects_mismatched_offset_or_low_confidence(self):
+        payload = {
+            "format": "youtube_cc_lines",
             "duration": 20.0,
             "data": [
                 {"text": "First caption line", "start": 2.0, "end": 5.0},
@@ -148,7 +189,7 @@ lines:
         ):
             with patch.object(timing, "load_audio", return_value=np.zeros(20 * SR)), \
                  patch.object(timing, "align_with_fallback", return_value={"segments": [{"words": words}]}):
-                self.assertIsNone(timing.try_timed_lyrics(payload, "vocals", "cpu"))
+                self.assertIsNone(timing.calibrate_line_windows(payload, "vocals", "cpu"))
 
 
 if __name__ == "__main__":

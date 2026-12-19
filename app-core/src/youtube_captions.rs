@@ -18,10 +18,17 @@ use crate::{
 const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_CAPTION_BYTES: u64 = 2 * 1024 * 1024;
 
+pub(crate) struct TimedCaptionWord {
+    pub word: String,
+    pub start: f64,
+    pub end: f64,
+}
+
 pub(crate) struct TimedCaptionLine {
     pub text: String,
     pub start: f64,
     pub end: f64,
+    pub words: Option<Vec<TimedCaptionWord>>,
 }
 
 pub(crate) struct YoutubeCaptions {
@@ -254,34 +261,110 @@ fn clean_line(line: &str) -> Option<String> {
 /// JSON3 events contain pieces of text, not necessarily complete lyric lines.
 /// Strip standalone sound cues, keep repeated lyrics at different times, and
 /// collapse repeated/extended rolling caption events when their times overlap.
+fn parse_event_words(
+    segments: &[Value],
+    start_ms: u64,
+    end_ms: u64,
+    line_text: &str,
+) -> Option<Vec<TimedCaptionWord>> {
+    let mut raw: Vec<(u64, String)> = Vec::new();
+    let mut prev_offset: Option<u64> = None;
+    for (idx, seg) in segments.iter().enumerate() {
+        let utf8 = seg.get("utf8").and_then(Value::as_str)?;
+        if utf8.is_empty() || utf8.contains('\n') {
+            return None;
+        }
+        let offset = match seg.get("tOffsetMs").and_then(Value::as_u64) {
+            Some(off) => off,
+            None if idx == 0 => 0,
+            None => return None,
+        };
+        if prev_offset.is_some_and(|prev| offset < prev) {
+            return None;
+        }
+        prev_offset = Some(offset);
+        raw.push((offset, utf8.to_owned()));
+    }
+    if raw.len() < 2 {
+        return None;
+    }
+    let first_offset = raw[0].0;
+    if !raw.iter().any(|(off, _)| *off != first_offset) {
+        return None;
+    }
+    let joined: String = raw.iter().map(|(_, text)| text.as_str()).collect();
+    let cleaned_joined = clean_line(&joined)?;
+    if !cleaned_joined.eq_ignore_ascii_case(line_text) {
+        return None;
+    }
+    let mut words = Vec::with_capacity(raw.len());
+    for (idx, (offset, text)) in raw.iter().enumerate() {
+        let w_start_ms = start_ms.saturating_add(*offset);
+        let w_end_ms = raw
+            .get(idx + 1)
+            .map(|(next_off, _)| start_ms.saturating_add(*next_off))
+            .unwrap_or(end_ms);
+        if w_end_ms <= w_start_ms {
+            return None;
+        }
+        let word = text.trim();
+        if word.is_empty() {
+            if let Some(last) = words.last_mut() {
+                let last_word: &mut TimedCaptionWord = last;
+                last_word.end = w_end_ms as f64 / 1000.0;
+            }
+            continue;
+        }
+        words.push(TimedCaptionWord {
+            word: if text.ends_with(' ') && idx + 1 < raw.len() {
+                format!("{word} ")
+            } else {
+                word.to_owned()
+            },
+            start: w_start_ms as f64 / 1000.0,
+            end: w_end_ms as f64 / 1000.0,
+        });
+    }
+    (words.len() >= 2).then_some(words)
+}
+
 fn parse_json3_timed(value: &Value) -> Option<Vec<TimedCaptionLine>> {
-    let mut lines: Vec<(String, u64, u64)> = Vec::new();
+    let mut lines: Vec<(String, u64, u64, Option<Vec<TimedCaptionWord>>)> = Vec::new();
     for event in value.get("events")?.as_array()? {
         let Some(segments) = event.get("segs").and_then(Value::as_array) else { continue; };
         let Some(start) = event.get("tStartMs").and_then(Value::as_u64) else { continue; };
         let end = start.saturating_add(event.get("dDurationMs").and_then(Value::as_u64).unwrap_or(0));
         let text: String = segments.iter().filter_map(|segment| segment.get("utf8").and_then(Value::as_str)).collect();
-        for line in text.lines().filter_map(clean_line) {
-            if let Some((previous, last_start, last_end)) = lines.last_mut()
+        let cleaned_lines: Vec<String> = text.lines().filter_map(clean_line).collect();
+        let mut event_words = if cleaned_lines.len() == 1 {
+            parse_event_words(segments, start, end, &cleaned_lines[0])
+        } else {
+            None
+        };
+        for (line_idx, line) in cleaned_lines.into_iter().enumerate() {
+            if let Some((previous, last_start, last_end, last_words)) = lines.last_mut()
                 && start < *last_end
                 && start >= *last_start
             {
                 if previous.as_str() == line.as_str() || previous.starts_with(line.as_str()) {
                     *last_end = (*last_end).max(end);
+                    *last_words = None;
                     continue;
                 }
                 if line.starts_with(previous.as_str()) {
                     *previous = line;
                     *last_end = (*last_end).max(end);
+                    *last_words = None;
                     continue;
                 }
             }
-            lines.push((line, start, end));
+            let words = if line_idx == 0 { event_words.take() } else { None };
+            lines.push((line, start, end, words));
         }
     }
     for i in 0..lines.len() {
         if lines[i].2 <= lines[i].1
-            && let Some((_, next_start, _)) = lines.get(i + 1)
+            && let Some((_, next_start, _, _)) = lines.get(i + 1)
             && *next_start > lines[i].1
         {
             lines[i].2 = *next_start;
@@ -289,10 +372,11 @@ fn parse_json3_timed(value: &Value) -> Option<Vec<TimedCaptionLine>> {
     }
     let result: Vec<TimedCaptionLine> = lines
         .into_iter()
-        .map(|(text, start, end)| TimedCaptionLine {
+        .map(|(text, start, end, words)| TimedCaptionLine {
             text,
             start: start as f64 / 1000.0,
             end: end as f64 / 1000.0,
+            words,
         })
         .collect();
     // Sparse/empty CC frequently consists of an intro or a music label. Let
@@ -354,5 +438,31 @@ mod online_search_tests {
         assert!((timed[1].end - 8.0).abs() < 1e-6);
         assert!((timed[2].start - 8.0).abs() < 1e-6);
         assert!((timed[2].end - 9.5).abs() < 1e-6);
+        assert!(timed[0].words.is_none());
+        assert!(timed[1].words.is_none());
+    }
+
+    #[test]
+    fn parse_captions_timed_extracts_word_offsets_when_present() {
+        let captions = json!({"events":[
+            {"tStartMs":1000,"dDurationMs":2000,"segs":[
+                {"utf8":"Hello ","tOffsetMs":0},
+                {"utf8":"world","tOffsetMs":800}
+            ]},
+            {"tStartMs":4000,"dDurationMs":1500,"segs":[
+                {"utf8":"Plain line event"}
+            ]}
+        ]});
+        let timed = parse_json3_timed(&captions).unwrap();
+        assert_eq!(timed.len(), 2);
+        let words = timed[0].words.as_ref().unwrap();
+        assert_eq!(words.len(), 2);
+        assert_eq!(words[0].word, "Hello ");
+        assert!((words[0].start - 1.0).abs() < 1e-6);
+        assert!((words[0].end - 1.8).abs() < 1e-6);
+        assert_eq!(words[1].word, "world");
+        assert!((words[1].start - 1.8).abs() < 1e-6);
+        assert!((words[1].end - 3.0).abs() < 1e-6);
+        assert!(timed[1].words.is_none());
     }
 }

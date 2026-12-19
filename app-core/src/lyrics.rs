@@ -1497,19 +1497,43 @@ pub(crate) fn fetch_automatic_lyrics(song: &Song, cache: &CacheDir) -> Option<Au
         let timed_lyrics = if timed.len() >= 2
             && timed.iter().all(|line| line.end > line.start && line.start.is_finite() && line.end.is_finite())
         {
-            let data: Vec<serde_json::Value> = timed
-                .iter()
-                .map(|line| serde_json::json!({
-                    "text": line.text,
-                    "start": line.start,
-                    "end": line.end,
+            if timed.iter().all(|line| line.words.is_some()) {
+                let data: Vec<serde_json::Value> = timed
+                    .iter()
+                    .filter_map(|line| {
+                        let words = line.words.as_ref()?;
+                        Some(serde_json::json!({
+                            "text": line.text,
+                            "start": line.start,
+                            "end": line.end,
+                            "words": words.iter().map(|w| serde_json::json!({
+                                "word": w.word,
+                                "start": w.start,
+                                "end": w.end,
+                            })).collect::<Vec<_>>(),
+                        }))
+                    })
+                    .collect();
+                Some(serde_json::json!({
+                    "format": "youtube_cc",
+                    "duration": song.duration_secs,
+                    "data": data,
                 }))
-                .collect();
-            Some(serde_json::json!({
-                "format": "youtube_cc",
-                "duration": song.duration_secs,
-                "data": data,
-            }))
+            } else {
+                let data: Vec<serde_json::Value> = timed
+                    .iter()
+                    .map(|line| serde_json::json!({
+                        "text": line.text,
+                        "start": line.start,
+                        "end": line.end,
+                    }))
+                    .collect();
+                Some(serde_json::json!({
+                    "format": "youtube_cc_lines",
+                    "duration": song.duration_secs,
+                    "data": data,
+                }))
+            }
         } else {
             None
         };
