@@ -401,6 +401,79 @@ def _has_mixed_japanese(text):
         for lang, run in runs)
 
 
+def _trim_vocal_window(audio, left, right, sr=ALIGNMENT_SAMPLE_RATE):
+    """Find active vocal spans inside [left, right] using 50ms RMS energy."""
+    import numpy as np
+
+    start_idx = max(0, int(left * sr))
+    end_idx = min(len(audio), int(right * sr))
+    segment = np.asarray(audio[start_idx:end_idx], dtype=np.float32)
+    if len(segment) < int(0.1 * sr) or float(np.max(np.abs(segment))) < 0.01:
+        return None
+    win = max(1, int(0.05 * sr))
+    hop = max(1, int(0.025 * sr))
+    rms_values = []
+    times = []
+    for pos in range(0, len(segment) - win + 1, hop):
+        frame = segment[pos:pos + win]
+        rms_values.append(float(np.sqrt(np.mean(frame * frame))))
+        times.append((start_idx + pos) / sr)
+    if not rms_values:
+        return None
+    peak_rms = max(rms_values)
+    threshold = max(0.01, peak_rms * 0.12)
+    frame_dur = win / sr
+    raw_spans = []
+    for t, rms in zip(times, rms_values):
+        if rms >= threshold:
+            s, e = t, min(right, t + frame_dur)
+            if raw_spans and s <= raw_spans[-1][1] + 0.001:
+                raw_spans[-1] = (raw_spans[-1][0], max(raw_spans[-1][1], e))
+            else:
+                raw_spans.append((s, e))
+    if not raw_spans:
+        return None
+    spans = [raw_spans[0]]
+    for s, e in raw_spans[1:]:
+        if s - spans[-1][1] < 0.35:
+            spans[-1] = (spans[-1][0], max(spans[-1][1], e))
+        else:
+            spans.append((s, e))
+    return (spans[0][0], spans[-1][1], spans)
+
+
+def _redistribute_words_across_spans(words, spans):
+    """Distribute words proportionally by alphanumeric length across active spans."""
+    total_dur = sum(e - s for s, e in spans)
+    if total_dur <= 0 or not words:
+        return words
+    weights = [max(1, len(re.sub(r"\W+", "", w.get("word", "")))) for w in words]
+    total_weight = sum(weights)
+
+    def map_time(offset):
+        rem = max(0.0, min(total_dur, offset))
+        for s, e in spans:
+            dur = e - s
+            if rem <= dur:
+                return s + rem
+            rem -= dur
+        return spans[-1][1]
+
+    cursor = 0.0
+    out = []
+    for w, weight in zip(words, weights):
+        dur = total_dur * (weight / total_weight)
+        entry = dict(w)
+        entry["start"] = round(map_time(cursor), 3)
+        entry["end"] = round(map_time(cursor + dur), 3)
+        entry["estimated"] = True
+        if entry["end"] <= entry["start"]:
+            entry["end"] = round(entry["start"] + 0.01, 3)
+        out.append(entry)
+        cursor += dur
+    return out
+
+
 def _align_mixed_japanese(raw_segments, audio, device, pre_align_cleanup):
     """First place kana runs acoustically. Use gaps between their anchors
     as English CTC search windows; never attach an English sentence to a
@@ -479,10 +552,19 @@ def _align_mixed_japanese(raw_segments, audio, device, pre_align_cleanup):
                 continue
             left = next((p["anchors"][1] for p in reversed(parts[:i]) if "anchors" in p), chunk["start"])
             right = next((p["anchors"][0] for p in parts[i+1:] if "anchors" in p), chunk["end"])
-            # A small acoustic margin accounts for kana CTC endpoints. If
-            # there's no viable window, do not fabricate English timing.
-            start = max(chunk["start"], left - 0.35)
-            end = min(chunk["end"], right + 0.35)
+            # Trim leading/trailing silence inside [left, right] when active
+            # vocals are present so English CTC doesn't bleed into adjacent
+            # Japanese vocals or cram words into an early burst.
+            trimmed = _trim_vocal_window(audio, left, right)
+            if trimmed is not None:
+                v_start, v_end, active_spans = trimmed
+                start = max(left, v_start - 0.12) if v_start > left + 0.20 else max(chunk["start"], left - 0.10)
+                end = min(right, v_end + 0.12) if v_end < right - 0.20 else min(chunk["end"], right + 0.10)
+                part["active_window"] = (v_start, v_end)
+                part["active_spans"] = active_spans
+            else:
+                start = max(chunk["start"], left - 0.35)
+                end = min(chunk["end"], right + 0.35)
             if end - start >= 0.25:
                 part["gap"] = (left, right)
                 en_inputs.append((part, {"text": part["text"], "start": start, "end": end}))
@@ -498,6 +580,20 @@ def _align_mixed_japanese(raw_segments, audio, device, pre_align_cleanup):
             word["start"] = max(left, word["start"])
             word["end"] = min(right, word["end"])
         words = [w for w in words if w["end"] > w["start"]]
+        active_spans = part.get("active_spans")
+        if active_spans and len(words) >= 3:
+            v_start, v_end = part["active_window"]
+            active_dur = sum(e - s for s, e in active_spans)
+            aligned_span = words[-1]["end"] - words[0]["start"]
+            collapsed = aligned_span < max(0.35, 0.25 * active_dur) and aligned_span / len(words) < 0.12
+            early_burst = words[0]["start"] < v_start - 0.25 and words[-1]["end"] < v_start + 0.35 * (v_end - v_start)
+            if active_dur >= 1.2 and (collapsed or early_burst):
+                print(
+                    f"[nightingale:LOG] Redistributed collapsed English CTC burst "
+                    f"({len(words)} words, {aligned_span:.2f}s -> {active_dur:.2f}s active)",
+                    flush=True,
+                )
+                words = _redistribute_words_across_spans(words, active_spans)
         if words:
             part["display"] = _build_segments(words, is_cjk=False)
     output = [seg for chunk in chunks for part in chunk["parts"] for seg in part.get("display", [])]

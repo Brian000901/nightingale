@@ -23,8 +23,10 @@ MIN_LINES = 3
 MIN_ASR_COVERAGE = 0.72
 MIN_REFERENCE_COVERAGE = 0.78
 MIN_LINE_COVERAGE = 0.50
+JUMP_PENALTY = 8
 REFERENCE_WAIT_SECONDS = 30.0
 _DIAG, _DELETE, _INSERT = 1, 2, 3
+_ORIGIN_FRESH, _ORIGIN_CONT, _ORIGIN_SKIP = 0, 1, 2
 
 
 def _key(text, language, phonetic=False):
@@ -46,16 +48,46 @@ def _key(text, language, phonetic=False):
 def _align_lines(keys, actual):
     """Align all ASR chars to an in-order subset of complete reference lines.
 
-    Each line's DP starts from the score of the preceding reference line.
-    At its end, skipping that line is also legal. ASR insertions and
-    within-line reference deletions are penalized; deleting a whole reference
-    line is free. Store byte traceback rows instead of a Python int matrix.
+    Uses a 2-state DP so leading skips (before the first selected line),
+    trailing skips (after the last selected line), and consecutive selected
+    lines are free, while resuming selection after skipping one or more lines
+    incurs ``-JUMP_PENALTY``. Store byte traceback rows instead of a Python
+    int matrix.
     """
     width = len(actual) + 1
-    previous = [-2 * i for i in range(width)]
+    neg_inf = -10**9
+    fresh = [-2 * i for i in range(width)]
+    prev_cont = [neg_inf] * width
+    prev_skipped = [neg_inf] * width
     trace = []
     for key in keys:
-        before = previous
+        entry = [0] * width
+        entry_origin = bytearray(width)
+        for j in range(width):
+            c = prev_cont[j]
+            f = fresh[j]
+            s = prev_skipped[j] - JUMP_PENALTY
+            if c >= f and c >= s:
+                entry[j] = c
+                entry_origin[j] = _ORIGIN_CONT
+            elif f >= s:
+                entry[j] = f
+                entry_origin[j] = _ORIGIN_FRESH
+            else:
+                entry[j] = s
+                entry_origin[j] = _ORIGIN_SKIP
+
+        skip_from = bytearray(width)
+        new_skipped = [neg_inf] * width
+        for j in range(width):
+            if prev_cont[j] >= prev_skipped[j]:
+                new_skipped[j] = prev_cont[j]
+                skip_from[j] = 0
+            else:
+                new_skipped[j] = prev_skipped[j]
+                skip_from[j] = 1
+
+        previous = entry
         rows = []
         for letter in key:
             current = [previous[0] - 2] + [0] * (width - 1)
@@ -74,16 +106,24 @@ def _align_lines(keys, actual):
                 directions[j] = direction
             previous = current
             rows.append(directions)
-        # Prefer skipping for ties, avoiding unsupported extra lines.
-        selected = bytearray(a > b for a, b in zip(previous, before))
-        previous = [a if take else b for a, b, take in zip(previous, before, selected)]
-        trace.append((rows, selected))
 
+        prev_cont = previous
+        prev_skipped = new_skipped
+        trace.append((rows, entry_origin, skip_from))
+
+    end_j = len(actual)
+    end_cont = prev_cont[end_j]
+    end_skipped = prev_skipped[end_j]
+    if end_cont <= fresh[end_j] and end_skipped <= fresh[end_j]:
+        return []
+
+    state = _ORIGIN_CONT if end_cont >= end_skipped else _ORIGIN_SKIP
     selected_lines = []
-    j = len(actual)
+    j = end_j
     for index in range(len(keys) - 1, -1, -1):
-        rows, selected = trace[index]
-        if not selected[j]:
+        rows, entry_origin, skip_from = trace[index]
+        if state == _ORIGIN_SKIP:
+            state = _ORIGIN_CONT if skip_from[j] == 0 else _ORIGIN_SKIP
             continue
         end = j
         i = len(rows)
@@ -100,6 +140,10 @@ def _align_lines(keys, actual):
             else:
                 j -= 1
         selected_lines.append((index, j, end, hits))
+        origin = entry_origin[j]
+        if origin == _ORIGIN_FRESH:
+            break
+        state = origin
     return list(reversed(selected_lines))
 
 
@@ -125,6 +169,13 @@ def _candidate(lines, raw_segments, language, phonetic):
         return None
     matched = sum(len(hits) for _, _, _, hits in matches)
     reference_len = sum(len(keys[i]) for i, _, _, _ in matches)
+    jumps = sum(1 for a, b in zip(matches, matches[1:]) if b[0] > a[0] + 1)
+    if jumps > 3 and jumps * 2 >= len(matches):
+        return None
+    edge_matches = [matches[0], matches[-1]]
+    for a, b in zip(matches, matches[1:]):
+        if b[0] > a[0] + 1:
+            edge_matches.extend((a, b))
     # Require substantial evidence from both sides. A chorus-only overlap
     # cannot replace a full ASR transcript; a partial edge line must not add
     # words which were never sung. Reject the whole correction if uncertain.
@@ -132,7 +183,7 @@ def _candidate(lines, raw_segments, language, phonetic):
             or matched / reference_len < MIN_REFERENCE_COVERAGE
             or any(len(hits) < max(min(3, len(keys[i])), MIN_LINE_COVERAGE * len(keys[i]))
                    for i, _, _, hits in matches)
-            or any(len(hits) / len(keys[i]) < 0.75 for i, _, _, hits in (matches[0], matches[-1]))):
+            or any(len(hits) / len(keys[i]) < 0.75 for i, _, _, hits in edge_matches)):
         return None
 
     # Map the DP's text spans back to the original real audio chunk windows.

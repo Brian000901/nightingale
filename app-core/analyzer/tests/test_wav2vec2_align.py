@@ -141,6 +141,31 @@ class CtcTests(unittest.TestCase):
         finally:
             sys.modules.pop("align", None)
 
+    def test_space_delimiters_alone_do_not_match_english_vocab(self):
+        en_vocab = {"|": 4, "a": 5, "b": 6}
+        self.assertEqual(token_positions("漢字 測試 歌詞", en_vocab, 0, "|", "en"), ([], []))
+        self.assertEqual(token_positions("a b", en_vocab, 0, "|", "en"), ([5, 4, 6], [0, 1, 2]))
+
+    def test_reconcile_script_language_overrides_incompatible_detection(self):
+        import importlib, types
+        shim = types.SimpleNamespace(progress=lambda *_: None, align_device_for=lambda d: d,
+                               align_with_fallback=lambda *_: None, get_align_backend=lambda: "wav2vec2")
+        with patch.dict(sys.modules, {"analyzer_compat": shim}):
+            align = importlib.import_module("align")
+        try:
+            # Kanji-heavy Japanese with minimal kana should override 'en' -> 'ja'.
+            self.assertEqual(align._reconcile_script_language(["無敵笑顔秘密完全究極最高峰銀河系のは"], "en"), "ja")
+            # Han-only Chinese should override 'en' -> 'zh'.
+            self.assertEqual(align._reconcile_script_language(["星空夢想光芒"], "en"), "zh")
+            # Hangul Korean should override 'en' -> 'ko'.
+            self.assertEqual(align._reconcile_script_language(["안녕하세요 사랑해요"], "en"), "ko")
+            # Matching scripts / already CJK detections stay unchanged.
+            self.assertEqual(align._reconcile_script_language(["星空夢想光芒"], "yue"), "yue")
+            self.assertEqual(align._reconcile_script_language(["星空夢想光芒"], "zh"), "zh")
+            self.assertEqual(align._reconcile_script_language(["hello world music"], "en"), "en")
+        finally:
+            sys.modules.pop("align", None)
+
 
 if __name__ == "__main__":
     unittest.main()

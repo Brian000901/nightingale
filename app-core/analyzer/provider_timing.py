@@ -118,11 +118,33 @@ def _yrc(data):
     return result
 
 
+def _youtube_cc(data):
+    if not isinstance(data, list) or len(data) > 1000:
+        raise ValueError("invalid youtube_cc data")
+    result = []
+    for item in data:
+        if not isinstance(item, dict):
+            raise ValueError("invalid youtube_cc entry")
+        text = item.get("text", "")
+        if not isinstance(text, str) or not _key(text):
+            continue
+        start, end = float(item["start"]), float(item["end"])
+        if not (math.isfinite(start) and math.isfinite(end) and 0 <= start < end):
+            raise ValueError("invalid youtube_cc timestamps")
+        result.append(_segment(text, [_word(text, start, end)]))
+    return result
+
+
 def parse_timing(payload):
     """Reject partial, overlapping, malformed or non-monotonic word timing."""
     if not isinstance(payload, dict):
         return None
-    parser = {"mugen": _mugen, "lyricsfile": _lyricsfile, "yrc": _yrc}.get(payload.get("format"))
+    parser = {
+        "mugen": _mugen,
+        "lyricsfile": _lyricsfile,
+        "yrc": _yrc,
+        "youtube_cc": _youtube_cc,
+    }.get(payload.get("format"))
     if parser is None:
         return None
     try:
@@ -165,7 +187,20 @@ def _language(text, hint, override=None):
     return "ja" if hint == "ja" else "en"
 
 
-def _first_line_offset(first, audio, language, device, cleanup):
+def _is_anchorable(segment, language):
+    text = segment["text"]
+    if language == "ja":
+        if any("ぁ" <= ch <= "ヶ" or cjk._is_kanji(ch) for ch in text):
+            from transcribe import _has_mixed_japanese
+            if _has_mixed_japanese(text):
+                return False
+            text = cjk.to_alignment_text(text, "ja")
+    elif cjk.is_cjk(language):
+        text = cjk.to_alignment_text(text, language)
+    return len(_key(text)) >= 4
+
+
+def _first_line_offset(first, audio, language, device, cleanup, line_level=False):
     text = first["text"]
     if language == "ja":
         if any("ぁ" <= ch <= "ヶ" or cjk._is_kanji(ch) for ch in text):
@@ -196,6 +231,13 @@ def _first_line_offset(first, audio, language, device, cleanup):
     if len(scores) < len(timed) * 0.8 or not all(math.isfinite(s) for s in scores) or statistics.median(scores) < 0.35:
         return None
     a, b = timed[0]["start"] - start, timed[-1]["end"] - end
+    if line_level:
+        if (abs(a) > 3.5
+                or timed[-1]["end"] - timed[0]["start"] < 0.25
+                or b > max(0.65, (end - start) * 0.20)
+                or abs(b) > 5.0):
+            return None
+        return a
     if abs(a - b) > max(0.65, (end - start) * 0.20) or max(abs(a), abs(b)) > 3.5:
         return None
     return (a + b) / 2
@@ -205,6 +247,7 @@ def try_timed_lyrics(payload, vocals_path, device, language_override=None, pre_a
     segments = parse_timing(payload)
     if not segments:
         return None
+    line_level = payload.get("format") == "youtube_cc"
     if payload.get("language_hint") == "ja" and not any(
             "ぁ" <= ch <= "ヶ" or cjk._is_kanji(ch)
             for seg in segments for ch in seg["text"]):
@@ -226,13 +269,28 @@ def try_timed_lyrics(payload, vocals_path, device, language_override=None, pre_a
             return None
         language = _language("".join(s["text"] for s in segments), payload.get("language_hint"), language_override)
         progress(75, "Checking first lyric line timing...")
-        offset = _first_line_offset(segments[0], audio, language, device, pre_align_cleanup)
-        if offset is None or segments[0]["start"] + offset < -0.05 or segments[-1]["end"] + offset > duration + 0.05:
+        anchor = (
+            next((seg for seg in segments[:3] if _is_anchorable(seg, language)), None)
+            if line_level else segments[0]
+        )
+        offset = (
+            _first_line_offset(anchor, audio, language, device, pre_align_cleanup, line_level=line_level)
+            if anchor is not None else None
+        )
+        if offset is None or segments[0]["start"] + offset < -0.05:
+            return None
+        if line_level:
+            if segments[-1]["start"] + offset >= duration:
+                return None
+        elif segments[-1]["end"] + offset > duration + 0.05:
             return None
         for segment in segments:
             for word in segment["words"]:
-                word["start"] = round(max(0., word["start"] + offset), 3)
-                word["end"] = round(min(duration, word["end"] + offset), 3)
+                start = round(max(0., word["start"] + offset), 3)
+                end = round(min(duration, word["end"] + offset), 3)
+                if line_level and end <= start:
+                    end = round(min(duration, start + 0.05), 3)
+                word["start"], word["end"] = start, end
             segment["start"], segment["end"] = segment["words"][0]["start"], segment["words"][-1]["end"]
             # No duplicate reading on already romanized Japanese text.
             if cjk.is_supported_lang(language) and (language != "ja" or any(

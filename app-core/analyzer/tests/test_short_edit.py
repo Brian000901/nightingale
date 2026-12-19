@@ -108,6 +108,43 @@ class ShortEditTests(unittest.TestCase):
             self.assertIsNone(result)
             self.assertFalse(output.exists())
 
+    def test_contiguous_repeated_chorus_preferred_over_jump(self):
+        chorus = [
+            "Bright beacon lights guide the northern vessel",
+            "Steady currents carry the silver signal",
+            "Clear echoes answer across the quiet harbor",
+        ]
+        intro = [
+            "Morning fog drifts over the outer breakwater",
+            "Soft lanterns shimmer beside the old dockyard",
+        ]
+        verse = [
+            "Tall cranes stand still beneath pale clouds",
+            "Distant bells ring past the wooden pier",
+        ]
+        lines = intro + chorus + verse + chorus + intro
+        # Contiguous tail block [chorus + intro] appears at the end without a jump.
+        raw = [{"text": " ".join(chorus + intro), "start": 40., "end": 75.}]
+        selected, _, _ = short_edit.match_reference(lines, raw, "en")
+        self.assertEqual(selected, chorus + intro)
+        # Verify internal indices are strictly contiguous (no jump).
+        keys = [short_edit._key(l, "en") for l in lines]
+        actual = short_edit._key(raw[0]["text"], "en")
+        indices = [m[0] for m in short_edit._align_lines(keys, actual)]
+        self.assertEqual(indices, list(range(len(lines) - len(chorus) - len(intro), len(lines))))
+
+    def test_fragmented_many_jump_match_rejected(self):
+        lines = []
+        target = []
+        for i in range(8):
+            line = f"Diagnostic beacon pattern number {i} confirms signal"
+            lines.append(line)
+            lines.append(f"Unused bridge filler text section {i} skipped")
+            target.append(line)
+        # Every single selected line requires skipping a filler line -> 7 jumps across 8 lines.
+        raw = [{"text": " ".join(target), "start": 0., "end": 50.}]
+        self.assertIsNone(short_edit.match_reference(lines, raw, "en"))
+
 
 if __name__ == "__main__":
     unittest.main()

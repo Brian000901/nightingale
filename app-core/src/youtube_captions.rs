@@ -18,6 +18,12 @@ use crate::{
 const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_CAPTION_BYTES: u64 = 2 * 1024 * 1024;
 
+pub(crate) struct TimedCaptionLine {
+    pub text: String,
+    pub start: f64,
+    pub end: f64,
+}
+
 pub(crate) struct YoutubeCaptions {
     video: ParsedOnlineUrl,
     manual: Option<String>,
@@ -186,6 +192,10 @@ impl YoutubeCaptions {
     }
 
     pub(crate) fn download(&self, cache: &CacheDir, automatic: bool) -> Option<Vec<String>> {
+        Some(self.download_timed(cache, automatic)?.into_iter().map(|line| line.text).collect())
+    }
+
+    pub(crate) fn download_timed(&self, cache: &CacheDir, automatic: bool) -> Option<Vec<TimedCaptionLine>> {
         let language = (if automatic { &self.automatic } else { &self.manual }).as_deref()?;
         if !safe_language(language) {
             return None;
@@ -208,13 +218,13 @@ impl YoutubeCaptions {
             return None;
         }
         let path = temp.path().join(format!("caption.{language}.json3"));
-        let lines = read_caption(&path)?;
+        let lines = read_caption_timed(&path)?;
         tracing::info!(automatic, language, lines = lines.len(), "Using YouTube lyric captions");
         Some(lines)
     }
 }
 
-fn read_caption(path: &Path) -> Option<Vec<String>> {
+fn read_caption_timed(path: &Path) -> Option<Vec<TimedCaptionLine>> {
     let metadata = fs::symlink_metadata(path).ok()?;
     if !metadata.is_file() || metadata.len() > MAX_CAPTION_BYTES {
         return None;
@@ -223,7 +233,7 @@ fn read_caption(path: &Path) -> Option<Vec<String>> {
     if bytes.len() as u64 > MAX_CAPTION_BYTES {
         return None;
     }
-    parse_json3(&serde_json::from_slice(&bytes).ok()?)
+    parse_json3_timed(&serde_json::from_slice(&bytes).ok()?)
 }
 
 fn clean_line(line: &str) -> Option<String> {
@@ -244,7 +254,7 @@ fn clean_line(line: &str) -> Option<String> {
 /// JSON3 events contain pieces of text, not necessarily complete lyric lines.
 /// Strip standalone sound cues, keep repeated lyrics at different times, and
 /// collapse repeated/extended rolling caption events when their times overlap.
-fn parse_json3(value: &Value) -> Option<Vec<String>> {
+fn parse_json3_timed(value: &Value) -> Option<Vec<TimedCaptionLine>> {
     let mut lines: Vec<(String, u64, u64)> = Vec::new();
     for event in value.get("events")?.as_array()? {
         let Some(segments) = event.get("segs").and_then(Value::as_array) else { continue; };
@@ -269,13 +279,33 @@ fn parse_json3(value: &Value) -> Option<Vec<String>> {
             lines.push((line, start, end));
         }
     }
-    let lines: Vec<String> = lines.into_iter().map(|(text, _, _)| text).collect();
+    for i in 0..lines.len() {
+        if lines[i].2 <= lines[i].1
+            && let Some((_, next_start, _)) = lines.get(i + 1)
+            && *next_start > lines[i].1
+        {
+            lines[i].2 = *next_start;
+        }
+    }
+    let result: Vec<TimedCaptionLine> = lines
+        .into_iter()
+        .map(|(text, start, end)| TimedCaptionLine {
+            text,
+            start: start as f64 / 1000.0,
+            end: end as f64 / 1000.0,
+        })
+        .collect();
     // Sparse/empty CC frequently consists of an intro or a music label. Let
     // the next lyric source handle those rather than suppressing transcription.
-    if lines.len() < 2 || lines.iter().map(|line| line.chars().count()).sum::<usize>() < 12 {
+    if result.len() < 2 || result.iter().map(|line| line.text.chars().count()).sum::<usize>() < 12 {
         return None;
     }
-    Some(lines)
+    Some(result)
+}
+
+#[cfg(test)]
+fn parse_json3(value: &Value) -> Option<Vec<String>> {
+    Some(parse_json3_timed(value)?.into_iter().map(|line| line.text).collect())
 }
 
 #[cfg(test)]
@@ -305,5 +335,24 @@ mod online_search_tests {
         ]});
         assert_eq!(parse_json3(&captions).unwrap(), vec!["A sample line extended", "A sample line extended"]);
         assert!(parse_json3(&json!({"events":[]})).is_none());
+    }
+
+    #[test]
+    fn parse_captions_timed_preserves_seconds_and_merges_rolling_events() {
+        let captions = json!({"events":[
+            {"tStartMs":1000,"dDurationMs":2000,"segs":[{"utf8":"A sample "},{"utf8":"line"}]},
+            {"tStartMs":1500,"dDurationMs":2000,"segs":[{"utf8":"A sample line extended"}]},
+            {"tStartMs":5000,"dDurationMs":0,"segs":[{"utf8":"Next timed lyric line"}]},
+            {"tStartMs":8000,"dDurationMs":1500,"segs":[{"utf8":"Final timed lyric line"}]}
+        ]});
+        let timed = parse_json3_timed(&captions).unwrap();
+        assert_eq!(timed.len(), 3);
+        assert_eq!(timed[0].text, "A sample line extended");
+        assert!((timed[0].start - 1.0).abs() < 1e-6);
+        assert!((timed[0].end - 3.5).abs() < 1e-6);
+        assert!((timed[1].start - 5.0).abs() < 1e-6);
+        assert!((timed[1].end - 8.0).abs() < 1e-6);
+        assert!((timed[2].start - 8.0).abs() < 1e-6);
+        assert!((timed[2].end - 9.5).abs() < 1e-6);
     }
 }

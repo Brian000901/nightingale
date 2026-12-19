@@ -86,7 +86,13 @@ def align_lyrics(
         print("[nightingale:LOG] Japanese kana detected in supplied lyrics", flush=True)
     else:
         progress(58, "Detecting language...")
-        language = qwen_asr.detect_language(audio, device)
+        detected = qwen_asr.detect_language(audio, device)
+        language = _reconcile_script_language(clean_lines, detected)
+        if language != detected:
+            print(
+                f"[nightingale:LOG] Overriding detected language '{detected}' -> '{language}' based on lyric script",
+                flush=True,
+            )
         print(f"[nightingale:LOG] Detected language: '{language}'", flush=True)
         progress(58, f"Detected language: {language}")
 
@@ -232,6 +238,29 @@ def align_lyrics(
 
     return {"language": language, "segments": segments, "source": "lyrics"}
 
+def _reconcile_script_language(lines: list[str], detected: str) -> str:
+    """Prevent non-Latin lyrics from being routed to an incompatible acoustic
+    model when audio language detection misclassifies screaming/noisy vocals."""
+    if detected in ("ja", "zh", "yue", "ko"):
+        return detected
+    import unicodedata
+    text = unicodedata.normalize("NFKC", "".join(lines))
+    kana = sum("ぁ" <= ch <= "ゖ" or "ァ" <= ch <= "ヶ" for ch in text)
+    han = sum(cjk._is_kanji(ch) for ch in text)
+    hangul = sum("가" <= ch <= "힣" for ch in text)
+    latin = sum("A" <= ch <= "Z" or "a" <= ch <= "z" for ch in text)
+    total = latin + kana + han + hangul
+    if total == 0 or latin >= 0.15 * total:
+        return detected
+    if hangul >= 2 and hangul >= han + kana:
+        return "ko"
+    if kana >= 2:
+        return "ja"
+    if han >= 2:
+        return "zh"
+    return detected
+
+
 def _looks_japanese(lines: list[str]) -> bool:
     # Han characters alone are ambiguous with Chinese; actual kana letters
     # (not the shared punctuation or long-vowel mark) distinguish Japanese.
@@ -239,7 +268,7 @@ def _looks_japanese(lines: list[str]) -> bool:
     text = unicodedata.normalize("NFKC", "".join(lines))
     kana = sum("ぁ" <= ch <= "ゖ" or "ァ" <= ch <= "ヶ" for ch in text)
     han = sum(cjk._is_kanji(ch) for ch in text)
-    return kana >= 2 and kana >= 0.15 * (kana + han)
+    return kana >= 2 and kana >= 0.10 * (kana + han)
 
 
 # LRC line timestamps are often a little early or late, so each line is aligned

@@ -369,6 +369,46 @@ class IntegrationTests(unittest.TestCase):
             finally:
                 sys.modules.pop("transcribe", None)
 
+    def test_mixed_english_trims_silence_and_redistributes_collapsed_burst(self):
+        raw = [{"text": "あい one two three four five six うえ", "start": 0., "end": 10.}]
+        # Audio is silent during [1.0, 2.5] and [6.5, 8.0], active during [2.5, 6.5].
+        audio = np.zeros(10 * SR, dtype=np.float32)
+        audio[int(2.5 * SR):int(6.5 * SR)] = 0.2
+        captured_en = []
+        gpu = types.SimpleNamespace(hard_free_gpu=Mock())
+        compat = types.SimpleNamespace(progress=Mock(), align_with_fallback=Mock(),
+                                       get_align_backend=lambda: "wav2vec2")
+
+        def fake_align(segments, _audio, lang, *_args, **_kwargs):
+            if lang == "ja":
+                return {"segments": [{"words": [
+                    {"word": letter, "start": start, "end": start + .5, "score": .9}
+                    for letter, start in zip("あいうえ", [0., .5, 8., 8.5])]}]}
+            captured_en.extend(segments)
+            # Simulate a collapsed early CTC burst: all 6 words crammed into 0.24s.
+            words = segments[0]["text"].split()
+            return {"segments": [{"words": [
+                {"word": word, "start": 2.4 + idx * 0.04, "end": 2.4 + (idx + 1) * 0.04, "score": .5}
+                for idx, word in enumerate(words)]}]}
+
+        compat.align_with_fallback.side_effect = fake_align
+        with patch.dict(sys.modules, {"gpu": gpu, "analyzer_compat": compat}):
+            import transcribe
+            try:
+                with patch.object(transcribe.cjk, "to_alignment_text", side_effect=lambda text, lang: text), \
+                     patch.object(transcribe, "_retokenize_cjk", side_effect=lambda raw, aligned, lang: [
+                         word for seg in aligned for word in seg["words"]]):
+                    result = transcribe._align_and_build(raw, audio, "ja", "cpu")
+                # Window should be trimmed near [2.5, 6.5] instead of bleeding back to 0.65s.
+                self.assertEqual(len(captured_en), 1)
+                self.assertGreater(captured_en[0]["start"], 2.2)
+                self.assertLess(captured_en[0]["end"], 6.8)
+                en_seg = [s for s in result["segments"] if "one" in s["text"]][0]
+                self.assertGreater(en_seg["end"] - en_seg["start"], 3.0)
+                self.assertTrue(all(w.get("estimated") for w in en_seg["words"]))
+            finally:
+                sys.modules.pop("transcribe", None)
+
     def test_recognized_japanese_cannot_succeed_with_no_timed_lyrics(self):
         gpu = types.SimpleNamespace(hard_free_gpu=Mock())
         compat = types.SimpleNamespace(progress=Mock(), align_with_fallback=Mock(),

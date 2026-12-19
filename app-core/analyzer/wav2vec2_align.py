@@ -72,8 +72,10 @@ def _simplifier():
 def token_positions(text, vocab, blank, delimiter, language):
     """Preserve original text indices; only normalize characters for lookup."""
     tokens, positions = [], []
+    any_non_space = False
     for i, ch in enumerate(text):
-        if ch.isspace():
+        is_space = ch.isspace()
+        if is_space:
             if language in ("zh", "ja") or not delimiter:
                 continue
             candidate = delimiter
@@ -87,6 +89,10 @@ def token_positions(text, vocab, blank, delimiter, language):
         if token is not None and token != blank:
             tokens.append(token)
             positions.append(i)
+            if not is_space:
+                any_non_space = True
+    if not any_non_space:
+        return [], []
     return tokens, positions
 
 

@@ -243,17 +243,21 @@ fn short_edit_credit_pair(raw_title: &str) -> Option<(&str, &str)> {
             }
         }
     }
-    let tail = [" | ", "｜", " - ", " – ", " — "].iter()
+    let mut tails: Vec<&str> = [" | ", "｜", " - ", " – ", " — ", "：", ":"].iter()
         .filter_map(|sep| raw_title.rsplit_once(*sep).map(|(_, tail)| tail))
-        .min_by_key(|tail| tail.len())?;
-    for (open, close) in [('「', '」'), ('『', '』'), ('《', '》'), ('“', '”'), ('"', '"')] {
-        if let Some((artist, rest)) = tail.split_once(open)
-            && let Some((title, suffix)) = rest.split_once(close) {
-            let artist = artist.trim();
-            let title = title.trim();
-            if !artist.is_empty() && !title.is_empty() && suffix.trim().is_empty()
-                && !short_edit_context(artist) && !version_label(artist) {
-                return Some((title, artist));
+        .collect();
+    tails.sort_by_key(|tail| tail.len());
+    for tail in tails {
+        for (open, close) in [('「', '」'), ('『', '』'), ('《', '》'), ('“', '”'), ('"', '"')] {
+            if let Some((artist, rest)) = tail.split_once(open)
+                && let Some((title, suffix)) = rest.split_once(close) {
+                let artist = artist.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '♪' | '♫')).trim_end();
+                let title = title.trim();
+                if !artist.is_empty() && !title.is_empty() && suffix.trim().is_empty()
+                    && !short_edit_context(artist) && !version_label(artist)
+                    && artist.chars().count() <= 80 {
+                    return Some((title, artist));
+                }
             }
         }
     }
@@ -1488,13 +1492,35 @@ pub(crate) fn fetch_automatic_lyrics(song: &Song, cache: &CacheDir) -> Option<Au
     }
     let captions = crate::youtube_captions::YoutubeCaptions::probe(song);
     let from_cc = |automatic| {
-        let lines = captions.as_ref()?.download(cache, automatic)?;
-        // Realign the supplied words against separated vocals, rather than
-        // assuming the video's line-level display timestamps are word timing.
+        let timed = captions.as_ref()?.download_timed(cache, automatic)?;
+        let lines: Vec<String> = timed.iter().map(|line| line.text.clone()).collect();
+        let timed_lyrics = if timed.len() >= 2
+            && timed.iter().all(|line| line.end > line.start && line.start.is_finite() && line.end.is_finite())
+        {
+            let data: Vec<serde_json::Value> = timed
+                .iter()
+                .map(|line| serde_json::json!({
+                    "text": line.text,
+                    "start": line.start,
+                    "end": line.end,
+                }))
+                .collect();
+            Some(serde_json::json!({
+                "format": "youtube_cc",
+                "duration": song.duration_secs,
+                "data": data,
+            }))
+        } else {
+            None
+        };
+        // Realign the supplied words against separated vocals when timing
+        // verification fails; otherwise calibrate the first line and trust
+        // the caption timeline.
         let path = cache.lyrics_path(&song.file_hash);
         write_automatic_lyrics_cache(cache, &path, &serde_json::json!({
             "lines": lines,
             "lyrics_provider": if automatic { "youtube_auto" } else { "youtube_manual" },
+            "timed_lyrics": timed_lyrics,
         })).ok().map(|()| path)
     };
     let track = captions.as_ref().and_then(|c| c.track_title.as_deref());
@@ -1894,8 +1920,16 @@ enum FoundLyrics {
 }
 
 fn lyrics_agent() -> ureq::Agent {
+    provider_agent(LyricsProvider::Lrclib)
+}
+
+fn provider_agent(provider: LyricsProvider) -> ureq::Agent {
+    let timeout = match provider {
+        LyricsProvider::Utaten => Duration::from_secs(8),
+        LyricsProvider::Netease | LyricsProvider::Lrclib => Duration::from_secs(4),
+    };
     ureq::Agent::new_with_config(ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(4))).build())
+        .timeout_global(Some(timeout)).build())
 }
 
 fn provider_request(provider: LyricsProvider, agent: &ureq::Agent, url: &str) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
@@ -1903,7 +1937,9 @@ fn provider_request(provider: LyricsProvider, agent: &ureq::Agent, url: &str) ->
         .header("User-Agent", "Nightingale/1.5 (https://github.com/Brian000901/nightingale)");
     let request = match provider {
         LyricsProvider::Netease => request.header("Referer", "https://music.163.com/"),
-        LyricsProvider::Utaten => request.header("Referer", "https://utaten.com/"),
+        LyricsProvider::Utaten => request
+            .header("Referer", "https://utaten.com/")
+            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"),
         LyricsProvider::Lrclib => request,
     };
     request.call()
@@ -1959,6 +1995,7 @@ fn search_provider(provider: LyricsProvider, agent: &ureq::Agent, hints: &Lyrics
     let orientation_queries = if hints.reverse_pair.is_some() { 4 } else { 1 };
     for (index, query) in queries.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) || started.elapsed() >= Duration::from_secs(18) { break; }
+        if provider == LyricsProvider::Utaten && seen.len() >= orientation_queries.max(3) { break; }
         let url = provider.search_url(query);
         if seen.contains(&url) { continue; }
         seen.push(url.clone());
@@ -2011,7 +2048,7 @@ fn fetch_provider(provider: LyricsProvider, hints: &LyricsSearchHints, queries: 
     cancel: &AtomicBool) -> Option<FoundLyrics>
 {
     let started = Instant::now();
-    let agent = lyrics_agent();
+    let agent = provider_agent(provider);
     let records = search_provider(provider, &agent, hints, queries, cancel, started);
     let candidates: Vec<_> = records.iter().map(|r| r.candidate.clone()).collect();
     let best = hints.best(&candidates)?;
@@ -2564,6 +2601,46 @@ mod lrclib_search_tests {
             utaten_original_lines(lyric_html).unwrap(),
             ["無敵の笑顔で & ♪", "知りたいその秘密ミステリアス", "Don't stop the music"]
         );
+    }
+
+    #[test]
+    fn short_edit_colon_credit_matches_utaten_full_reference() {
+        let raw = "TVアニメ『凶乱令嬢ニア・リストン 病弱令嬢に転生した神殺しの武人の華麗なる無双録』オープニング映像　♪オープニングテーマ：角巻わため「リスポーン!!」";
+        let channel = "MBS Animation 公式チャンネル";
+        assert_eq!(short_edit_credit_pair(raw), Some(("リスポーン!!", "角巻わため")));
+        assert_eq!(
+            short_edit_credit_pair("TVアニメ『Example』OP | Example Artist「Re:Zero」"),
+            Some(("Re:Zero", "Example Artist")),
+        );
+
+        let search_html = r#"
+<table class="searchResult artistLyricList">
+  <tr>
+    <td>
+      <p class="searchResult__title">
+        <a href="/lyric/sz26100741/">
+          リスポーン!!(TVアニメ「凶乱令嬢ニア・リストン」オープニングテーマ)        </a>
+      </p>
+    </td>
+    <td class="searchResult__artist">
+      <p><a href="/artist/43035/">角巻わため</a></p>
+    </td>
+  </tr>
+</table>"#;
+        let records = utaten_search_records(search_html);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].candidate.track_name, "リスポーン!!");
+        assert_eq!(records[0].candidate.artist_name, "角巻わため");
+
+        let normal = LyricsSearchHints::new(raw, channel, "", 90.0, true)
+            .with_short_edit_track(raw, None);
+        assert_eq!(normal.titles[0], "リスポーン!!");
+        assert!(normal.artist_matches("角巻わため"));
+        assert!(!normal.acceptable(&records[0].candidate));
+
+        let short_ref = normal.short_edit_hints(raw, channel, None).unwrap();
+        assert!(short_ref.acceptable(&records[0].candidate));
+        assert!(short_ref.confident(&records[0].candidate));
     }
 
     #[test]

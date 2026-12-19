@@ -103,6 +103,53 @@ lines:
             self.assertIsNone(timing.try_timed_lyrics(self.payload, "vocals", "cpu"))
             load.assert_not_called()
 
+    def test_youtube_cc_calibrates_first_line_and_trusts_remaining(self):
+        payload = {
+            "format": "youtube_cc",
+            "duration": 20.0,
+            "data": [
+                {"text": "First caption line", "start": 2.0, "end": 6.5},
+                {"text": "Second caption line", "start": 8.0, "end": 12.0},
+                {"text": "Final caption line", "start": 15.0, "end": 21.0},
+            ],
+        }
+        # Vocal starts +0.5s later than caption, ends earlier than lingering display box (6.5 vs 4.8).
+        mock_words = [
+            {"word": "First", "start": 2.5, "end": 3.2, "score": 0.9},
+            {"word": "caption", "start": 3.2, "end": 4.0, "score": 0.85},
+            {"word": "line", "start": 4.0, "end": 4.8, "score": 0.9},
+        ]
+        with patch.object(timing, "load_audio", return_value=np.zeros(20 * SR)), \
+             patch.object(timing.cjk, "attach_reading"), \
+             patch.object(timing, "align_with_fallback", return_value={"segments": [{"words": mock_words}]}) as align:
+            result = timing.try_timed_lyrics(payload, "vocals", "cpu")
+        self.assertIsNotNone(result)
+        align.assert_called_once()
+        # Start offset = +0.5s applied to all lines; final end clamped to duration (20.0).
+        self.assertEqual(result["segments"][0]["start"], 2.5)
+        self.assertEqual(result["segments"][1]["start"], 8.5)
+        self.assertEqual(result["segments"][1]["end"], 12.5)
+        self.assertEqual(result["segments"][2]["start"], 15.5)
+        self.assertEqual(result["segments"][2]["end"], 20.0)
+
+    def test_youtube_cc_rejects_mismatched_offset_or_low_confidence(self):
+        payload = {
+            "format": "youtube_cc",
+            "duration": 20.0,
+            "data": [
+                {"text": "First caption line", "start": 2.0, "end": 5.0},
+                {"text": "Second caption line", "start": 8.0, "end": 12.0},
+            ],
+        }
+        for words in (
+            [{"word": "First", "start": 2.2, "end": 4.5, "score": 0.1}],
+            [{"word": "First", "start": 7.0, "end": 9.0, "score": 0.95}],
+            [{"word": "First", "start": 2.0, "end": 9.0, "score": 0.95}],
+        ):
+            with patch.object(timing, "load_audio", return_value=np.zeros(20 * SR)), \
+                 patch.object(timing, "align_with_fallback", return_value={"segments": [{"words": words}]}):
+                self.assertIsNone(timing.try_timed_lyrics(payload, "vocals", "cpu"))
+
 
 if __name__ == "__main__":
     unittest.main()
