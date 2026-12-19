@@ -145,6 +145,34 @@ class ShortEditTests(unittest.TestCase):
         raw = [{"text": " ".join(target), "start": 0., "end": 50.}]
         self.assertIsNone(short_edit.match_reference(lines, raw, "en"))
 
+    def test_near_continuation_preferred_over_distant_repeated_chorus(self):
+        prefix = [
+            f"Telemetry calibration segment {i} reports nominal power"
+            for i in range(4)
+        ]
+        garbled_ref = "Katakana loanword sequence rendered differently by recognizer"
+        bridge = ["Short skipped refrain marker", "Second skipped transition line"]
+        repeated = [
+            "Steady currents carry the silver signal across harbor",
+            "Clear echoes answer beside the quiet outer breakwater",
+            "Final beacon holds the northern channel open tonight",
+        ]
+        filler = [f"Unused second verse line number {i} stays omitted" for i in range(18)]
+        lines = prefix + [garbled_ref] + bridge + repeated + filler + repeated
+        asr_lines = prefix + ["completely unrelated recognized words here"] + repeated[:-1] + [
+            "Final beacon holds the northern"
+        ]
+        raw = [{"text": " ".join(asr_lines), "start": 10., "end": 80.}]
+        result = short_edit.match_reference(lines, raw, "en")
+        self.assertIsNotNone(result)
+        keys = [short_edit._key(l, "en") for l in lines]
+        actual = short_edit._key(raw[0]["text"], "en")
+        indices = [m[0] for m in short_edit._align_lines(keys, actual)]
+        # Should pick the near `repeated` block right after `bridge`, NOT the distant tail copy.
+        near_start = len(prefix) + 1 + len(bridge)
+        self.assertIn(near_start, indices)
+        self.assertTrue(max(indices) < near_start + len(repeated))
+
 
 if __name__ == "__main__":
     unittest.main()

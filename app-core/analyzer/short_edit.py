@@ -24,6 +24,7 @@ MIN_ASR_COVERAGE = 0.72
 MIN_REFERENCE_COVERAGE = 0.78
 MIN_LINE_COVERAGE = 0.50
 JUMP_PENALTY = 8
+SKIP_LINE_PENALTY = 1
 REFERENCE_WAIT_SECONDS = 30.0
 _DIAG, _DELETE, _INSERT = 1, 2, 3
 _ORIGIN_FRESH, _ORIGIN_CONT, _ORIGIN_SKIP = 0, 1, 2
@@ -59,8 +60,10 @@ def _align_lines(keys, actual):
     fresh = [-2 * i for i in range(width)]
     prev_cont = [neg_inf] * width
     prev_skipped = [neg_inf] * width
+    best_end_score = neg_inf
+    best_end_index = -1
     trace = []
-    for key in keys:
+    for index, key in enumerate(keys):
         entry = [0] * width
         entry_origin = bytearray(width)
         for j in range(width):
@@ -80,11 +83,13 @@ def _align_lines(keys, actual):
         skip_from = bytearray(width)
         new_skipped = [neg_inf] * width
         for j in range(width):
-            if prev_cont[j] >= prev_skipped[j]:
-                new_skipped[j] = prev_cont[j]
+            c = prev_cont[j]
+            s = prev_skipped[j] - SKIP_LINE_PENALTY
+            if c >= s:
+                new_skipped[j] = c
                 skip_from[j] = 0
             else:
-                new_skipped[j] = prev_skipped[j]
+                new_skipped[j] = s
                 skip_from[j] = 1
 
         previous = entry
@@ -110,17 +115,19 @@ def _align_lines(keys, actual):
         prev_cont = previous
         prev_skipped = new_skipped
         trace.append((rows, entry_origin, skip_from))
+        # Trailing skips after the final selected line remain free (0).
+        if prev_cont[width - 1] > best_end_score:
+            best_end_score = prev_cont[width - 1]
+            best_end_index = index
 
-    end_j = len(actual)
-    end_cont = prev_cont[end_j]
-    end_skipped = prev_skipped[end_j]
-    if end_cont <= fresh[end_j] and end_skipped <= fresh[end_j]:
+    end_j = width - 1
+    if best_end_index < 0 or best_end_score <= fresh[end_j]:
         return []
 
-    state = _ORIGIN_CONT if end_cont >= end_skipped else _ORIGIN_SKIP
+    state = _ORIGIN_CONT
     selected_lines = []
     j = end_j
-    for index in range(len(keys) - 1, -1, -1):
+    for index in range(best_end_index, -1, -1):
         rows, entry_origin, skip_from = trace[index]
         if state == _ORIGIN_SKIP:
             state = _ORIGIN_CONT if skip_from[j] == 0 else _ORIGIN_SKIP
@@ -165,6 +172,19 @@ def _candidate(lines, raw_segments, language, phonetic):
         return None
 
     matches = _align_lines(keys, actual)
+    # Drop spurious low-coverage lines sitting directly on a jump boundary
+    # (e.g. a 1-2 char accidental hit on an unsung transition line).
+    while len(matches) >= MIN_LINES:
+        to_drop = set()
+        for idx, (a, b) in enumerate(zip(matches, matches[1:])):
+            if b[0] > a[0] + 1:
+                if len(a[3]) < max(min(3, len(keys[a[0]])), MIN_LINE_COVERAGE * len(keys[a[0]])):
+                    to_drop.add(idx)
+                if len(b[3]) < max(min(3, len(keys[b[0]])), MIN_LINE_COVERAGE * len(keys[b[0]])):
+                    to_drop.add(idx + 1)
+        if not to_drop:
+            break
+        matches = [m for idx, m in enumerate(matches) if idx not in to_drop]
     if len(matches) < MIN_LINES:
         return None
     matched = sum(len(hits) for _, _, _, hits in matches)
@@ -172,18 +192,23 @@ def _candidate(lines, raw_segments, language, phonetic):
     jumps = sum(1 for a, b in zip(matches, matches[1:]) if b[0] > a[0] + 1)
     if jumps > 3 and jumps * 2 >= len(matches):
         return None
-    edge_matches = [matches[0], matches[-1]]
+    jump_edges = []
     for a, b in zip(matches, matches[1:]):
         if b[0] > a[0] + 1:
-            edge_matches.extend((a, b))
+            jump_edges.extend((a, b))
+    good_lines = sum(
+        1 for i, _, _, hits in matches
+        if len(hits) >= max(min(3, len(keys[i])), MIN_LINE_COVERAGE * len(keys[i]))
+    )
+    min_good_lines = len(matches) if len(matches) < 5 else 0.80 * len(matches)
     # Require substantial evidence from both sides. A chorus-only overlap
     # cannot replace a full ASR transcript; a partial edge line must not add
     # words which were never sung. Reject the whole correction if uncertain.
     if (matched < MIN_MATCHED or matched / len(actual) < MIN_ASR_COVERAGE
             or matched / reference_len < MIN_REFERENCE_COVERAGE
-            or any(len(hits) < max(min(3, len(keys[i])), MIN_LINE_COVERAGE * len(keys[i]))
-                   for i, _, _, hits in matches)
-            or any(len(hits) / len(keys[i]) < 0.75 for i, _, _, hits in edge_matches)):
+            or good_lines < min_good_lines
+            or any(len(hits) / len(keys[i]) < MIN_LINE_COVERAGE for i, _, _, hits in (matches[0], matches[-1]))
+            or any(len(hits) / len(keys[i]) < 0.65 for i, _, _, hits in jump_edges)):
         return None
 
     # Map the DP's text spans back to the original real audio chunk windows.

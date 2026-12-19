@@ -105,9 +105,21 @@ fn pick_language(tracks: &[String], original: Option<&str>) -> Option<String> {
         .or_else(|| (tracks.len() == 1).then(|| tracks[0].clone()))
 }
 
+fn title_contradicts_auto_lang(title: &str, tag: &str) -> bool {
+    let has_kana = title.chars().any(|c| ('\u{3040}'..='\u{30ff}').contains(&c));
+    let has_hangul = title.chars().any(|c| ('\u{ac00}'..='\u{d7af}').contains(&c));
+    let base = base_language(tag);
+    (base.eq_ignore_ascii_case("ko") && has_kana && !has_hangul)
+        || (base.eq_ignore_ascii_case("ja") && has_hangul && !has_kana)
+}
+
 fn select_tracks(metadata: &Value) -> (Option<String>, Option<String>) {
+    let title = metadata.get("title").and_then(Value::as_str).unwrap_or_default();
     let manual = tracks(metadata, "subtitles");
-    let automatic = tracks(metadata, "automatic_captions");
+    let automatic: Vec<String> = tracks(metadata, "automatic_captions")
+        .into_iter()
+        .filter(|tag| !title_contradicts_auto_lang(title, tag))
+        .collect();
     let original = automatic.iter().find(|tag| tag.ends_with("-orig")).map(String::as_str)
         .or_else(|| metadata.get("language").and_then(Value::as_str).filter(|tag| safe_language(tag)))
         // With no explicit language, a single untranslated ASR track is a
@@ -243,15 +255,132 @@ fn read_caption_timed(path: &Path) -> Option<Vec<TimedCaptionLine>> {
     parse_json3_timed(&serde_json::from_slice(&bytes).ok()?)
 }
 
+fn is_parenthetical_cue(inner: &str) -> bool {
+    let trimmed = inner
+        .trim_matches(|c: char| c.is_whitespace() || matches!(c, '♪' | '♫' | '\u{200b}' | '\u{feff}'));
+    if trimmed.is_empty() || !trimmed.chars().any(char::is_alphanumeric) {
+        return true;
+    }
+    let normalized = trimmed
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    const EXACT_CUES: &[&str] = &[
+        // English
+        "music",
+        "music playing",
+        "instrumental",
+        "applause",
+        "laughter",
+        "laughing",
+        "cheering",
+        "cheers",
+        "singing",
+        "humming",
+        "sighs",
+        "sighing",
+        "groans",
+        "screaming",
+        "silence",
+        "inaudible",
+        "speaking",
+        "chattering",
+        "bell rings",
+        "intro",
+        "outro",
+        "interlude",
+        "solo",
+        "guitar solo",
+        "piano solo",
+        "drum solo",
+        // Japanese
+        "音楽",
+        "拍手",
+        "歓声",
+        "笑い",
+        "笑い声",
+        "間奏",
+        "前奏",
+        "後奏",
+        "イントロ",
+        "アウトロ",
+        "ギター",
+        "ギターソロ",
+        "ピアノ",
+        "ピアノソロ",
+        "ドラム",
+        "演奏",
+        "歌唱",
+        "歌",
+        "ハミング",
+        "ため息",
+        "叫び",
+        "効果音",
+        "無音",
+        "せき",
+        "咳",
+        "くしゃみ",
+        "音楽が流れる",
+        "拍手が起きる",
+        // Chinese
+        "音乐",
+        "音樂",
+        "掌声",
+        "掌聲",
+        "笑声",
+        "笑聲",
+        "欢呼",
+        "歡呼",
+        "间奏",
+        "間奏",
+        "前奏",
+        "尾奏",
+        "伴奏",
+        // Korean
+        "음악",
+        "박수",
+        "웃음",
+        "환호",
+        "간주",
+        "전주",
+        "반주",
+    ];
+    if EXACT_CUES.contains(&normalized.as_str()) {
+        return true;
+    }
+    if normalized.is_ascii()
+        && normalized.split_whitespace().count() <= 4
+        && (normalized.ends_with(" music")
+            || normalized.ends_with(" playing")
+            || normalized.ends_with(" solo")
+            || normalized.ends_with(" applause")
+            || normalized.ends_with(" laughter"))
+    {
+        return true;
+    }
+    false
+}
+
 fn clean_line(line: &str) -> Option<String> {
     let text = line.trim_matches(|c: char| c.is_whitespace() || matches!(c, '♪' | '♫' | '\u{200b}' | '\u{feff}'));
     // Standalone closed captions such as [Music] are not lyrics.
+    // Parenthetical text often contains backing vocals or duet lines, so only
+    // drop it when it looks like a stage or sound cue.
     if text.is_empty()
         || (text.starts_with('[') && text.ends_with(']'))
-        || (text.starts_with('(') && text.ends_with(')'))
         || (text.starts_with('【') && text.ends_with('】'))
-        || (text.starts_with('（') && text.ends_with('）'))
         || !text.chars().any(char::is_alphanumeric)
+    {
+        return None;
+    }
+    if let Some(inner) = text.strip_prefix('(').and_then(|s| s.strip_suffix(')'))
+        && is_parenthetical_cue(inner)
+    {
+        return None;
+    }
+    if let Some(inner) = text.strip_prefix('（').and_then(|s| s.strip_suffix('）'))
+        && is_parenthetical_cue(inner)
     {
         return None;
     }
@@ -464,5 +593,60 @@ mod online_search_tests {
         assert!((words[1].start - 1.8).abs() < 1e-6);
         assert!((words[1].end - 3.0).abs() < 1e-6);
         assert!(timed[1].words.is_none());
+    }
+
+    #[test]
+    fn reject_auto_caption_contradicting_title_script() {
+        let original = json!([{"ext":"json3", "url":"https://www.youtube.com/api/timedtext?lang=ko"}]);
+        let ja_title_bad_ko = json!({
+            "title": "TVアニメ「FX戦士くるみちゃん」スペシャルED「$・¥・€ 〜Death Hardcore Remix〜」",
+            "automatic_captions": {"ko-orig": original.clone()}
+        });
+        assert_eq!(select_tracks(&ja_title_bad_ko), (None, None));
+
+        let ja_title_good_ja = json!({
+            "title": "TVアニメ「FX戦士くるみちゃん」スペシャルED",
+            "automatic_captions": {"ja-orig": original.clone(), "ko-orig": original.clone()}
+        });
+        assert_eq!(select_tracks(&ja_title_good_ja), (None, Some("ja-orig".into())));
+
+        let ko_title_bad_ja = json!({
+            "title": "한국어 노래 공식 뮤직비디오",
+            "automatic_captions": {"ja-orig": original}
+        });
+        assert_eq!(select_tracks(&ko_title_bad_ja), (None, None));
+    }
+
+    #[test]
+    fn keep_parenthetical_backing_lyrics_but_drop_sound_cues() {
+        let captions = json!({"events":[
+            {"tStartMs":0,"dDurationMs":1000,"segs":[{"utf8":"[Music]"}]},
+            {"tStartMs":1000,"dDurationMs":1000,"segs":[{"utf8":"【拍手】"}]},
+            {"tStartMs":2000,"dDurationMs":1000,"segs":[{"utf8":"(Music)"}]},
+            {"tStartMs":3000,"dDurationMs":1000,"segs":[{"utf8":"(upbeat music)"}]},
+            {"tStartMs":4000,"dDurationMs":1000,"segs":[{"utf8":"(音楽)"}]},
+            {"tStartMs":5000,"dDurationMs":1000,"segs":[{"utf8":"(間奏)"}]},
+            {"tStartMs":129940,"dDurationMs":2440,"segs":[{"utf8":"(何度だって感動が)"}]},
+            {"tStartMs":132540,"dDurationMs":3070,"segs":[{"utf8":"(僕らの日々を灯したんだ)"}]},
+            {"tStartMs":136000,"dDurationMs":2000,"segs":[{"utf8":"（君を待ってる）"}]},
+            {"tStartMs":138500,"dDurationMs":1500,"segs":[{"utf8":"(Yeah, yeah)"}]}
+        ]});
+        let timed = parse_json3_timed(&captions).unwrap();
+        let texts: Vec<&str> = timed.iter().map(|line| line.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            vec![
+                "(何度だって感動が)",
+                "(僕らの日々を灯したんだ)",
+                "（君を待ってる）",
+                "(Yeah, yeah)",
+            ]
+        );
+        assert!((timed[0].start - 129.94).abs() < 1e-6);
+        assert!((timed[0].end - 132.38).abs() < 1e-6);
+        assert!((timed[1].start - 132.54).abs() < 1e-6);
+        assert!((timed[1].end - 135.61).abs() < 1e-6);
+        assert!((timed[2].start - 136.0).abs() < 1e-6);
+        assert!((timed[3].start - 138.5).abs() < 1e-6);
     }
 }

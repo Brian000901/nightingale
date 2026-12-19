@@ -91,12 +91,15 @@ def align_lyrics(
     else:
         progress(58, "Detecting language...")
         detected = qwen_asr.detect_language(audio, device)
-        language = _reconcile_script_language(clean_lines, detected)
-        if language != detected:
-            print(
-                f"[nightingale:LOG] Overriding detected language '{detected}' -> '{language}' based on lyric script",
-                flush=True,
-            )
+        if lyrics_data.get("lyrics_provider") == "youtube_auto":
+            language = detected
+        else:
+            language = _reconcile_script_language(clean_lines, detected)
+            if language != detected:
+                print(
+                    f"[nightingale:LOG] Overriding detected language '{detected}' -> '{language}' based on lyric script",
+                    flush=True,
+                )
         print(f"[nightingale:LOG] Detected language: '{language}'", flush=True)
         progress(58, f"Detected language: {language}")
 
@@ -174,9 +177,12 @@ def align_lyrics(
         from transcribe import _has_mixed_japanese, _align_mixed_japanese
         combined = "\n".join(clean_lines)
         if _has_mixed_japanese(combined):
-            raw = (_window_segments(clean_lines, line_windows, duration_secs)
-                   if line_windows is not None else
-                   [{"text": combined, "start": vocal_start, "end": vocal_end}])
+            if line_windows is not None:
+                return _align_mixed_japanese_lines(
+                    clean_lines, line_spans, line_windows, duration_secs,
+                    audio, a_device, pre_align_cleanup,
+                )
+            raw = [{"text": combined, "start": vocal_start, "end": vocal_end}]
             result = _align_mixed_japanese(raw, audio, a_device, pre_align_cleanup)
             result["source"] = "lyrics"
             return result
@@ -276,8 +282,10 @@ def _looks_japanese(lines: list[str]) -> bool:
 
 
 # LRC line timestamps are often a little early or late, so each line is aligned
-# against its window widened by this much on both sides.
+# against its window widened by this much on both sides, while capping overlap
+# into tightly adjacent neighbor windows.
 WINDOW_PAD_SECONDS = 0.5
+WINDOW_NEIGHBOR_OVERLAP_SECONDS = 0.15
 
 
 def _line_windows(raw, line_count: int) -> list[tuple[float, float]] | None:
@@ -308,14 +316,315 @@ def _window_segments(
     texts: list[str], windows: list[tuple[float, float]], duration: float,
 ) -> list[dict]:
     """One alignment segment per non-empty line, spanning its padded window."""
-    return [
-        {
+    segments: list[dict] = []
+    for i, (text, (start, end)) in enumerate(zip(texts, windows)):
+        pad_start = max(0.0, start - WINDOW_PAD_SECONDS)
+        if i > 0:
+            if windows[i - 1][1] <= start:
+                pad_start = max(pad_start, windows[i - 1][1] - WINDOW_NEIGHBOR_OVERLAP_SECONDS)
+            else:
+                pad_start = max(pad_start, start - WINDOW_NEIGHBOR_OVERLAP_SECONDS)
+        pad_end = min(duration, end + WINDOW_PAD_SECONDS)
+        if i + 1 < len(windows):
+            if windows[i + 1][0] >= end:
+                pad_end = min(pad_end, windows[i + 1][0] + WINDOW_NEIGHBOR_OVERLAP_SECONDS)
+            else:
+                pad_end = min(pad_end, end + WINDOW_NEIGHBOR_OVERLAP_SECONDS)
+        segments.append({
             "text": text,
-            "start": max(0.0, start - WINDOW_PAD_SECONDS),
-            "end": min(duration, end + WINDOW_PAD_SECONDS),
+            "start": pad_start,
+            "end": max(pad_start, pad_end),
+        })
+    return segments
+
+
+def _align_mixed_japanese_lines(
+    clean_lines: list[str],
+    line_spans: list[list[tuple[int, int, str]]],
+    line_windows: list[tuple[float, float]],
+    duration_secs: float,
+    audio,
+    a_device: str,
+    pre_align_cleanup=None,
+) -> dict:
+    """Align line-windowed mixed Japanese/English lyrics while keeping exact line order.
+
+    Unlike unsegmented ASR alignment (``transcribe._align_mixed_japanese``), each
+    supplied lyric line stays a single segment in its original order, never splits
+    across lines or interleaves via global sorting, holds words to the line window,
+    and falls back to the supplied window when acoustic alignment produces no anchors.
+    """
+    from transcribe import (
+        _interpolate_words,
+        _recover_dropped_words,
+        _redistribute_words_across_spans,
+        _script_runs,
+        _trim_vocal_window,
+        remove_hallucinated_words,
+    )
+
+    padded = _window_segments(clean_lines, line_windows, duration_secs)
+
+    def _anchored(words: list[dict]) -> list[dict]:
+        return [
+            w for w in words
+            if w.get("start") is not None and w.get("end") is not None
+            and w["end"] > w["start"]
+        ]
+
+    def _align_batch(inputs: list[dict], lang: str) -> list[dict | None]:
+        if not inputs:
+            return []
+        try:
+            result = align_with_fallback(
+                inputs, audio, lang, a_device, pre_align_cleanup,
+                model_name=cjk.align_model_for(lang),
+            )
+        except NoAlignmentError:
+            return [None] * len(inputs)
+        outputs = result.get("segments", [])
+        if len(outputs) != len(inputs):
+            raise RuntimeError(f"{lang} code-switch alignment segment count differs")
+        return outputs
+
+    line_entries: list[dict] = []
+    ja_inputs: list[tuple[dict, dict]] = []
+    for original, spans, (win_start, win_end), pad_seg in zip(
+        clean_lines, line_spans, line_windows, padded,
+    ):
+        runs = _script_runs(original)
+        if not any(lang == "en" for lang, _ in runs):
+            runs = [("ja", original)]
+        ja_run_count = sum(1 for lang, _ in runs if lang == "ja")
+        single_ja_part = ja_run_count == 1 and not any(lang == "en" for lang, _ in runs)
+        parts: list[dict] = []
+        for lang, surface in runs:
+            if lang == "ja":
+                token_pairs = cjk.tokenize_for_alignment(
+                    surface, "ja", spans if single_ja_part else None,
+                )
+                clean = "".join(r for _, r in token_pairs)
+                if clean.strip():
+                    parts.append({
+                        "lang": "ja",
+                        "surface": surface,
+                        "text": clean,
+                        "token_pairs": token_pairs,
+                        "use_line_spans": single_ja_part,
+                    })
+            else:
+                if parts and parts[-1]["lang"] == "en":
+                    parts[-1]["text"] += " " + surface
+                    parts[-1]["surface"] += " " + surface
+                elif surface.strip():
+                    parts.append({
+                        "lang": "en",
+                        "surface": surface,
+                        "text": surface,
+                    })
+        entry = {
+            "original": original,
+            "spans": spans,
+            "win_start": win_start,
+            "win_end": win_end,
+            "pad_start": pad_seg["start"],
+            "pad_end": pad_seg["end"],
+            "parts": parts,
         }
-        for text, (start, end) in zip(texts, windows)
-    ]
+        line_entries.append(entry)
+        kana = "".join(part["text"] for part in parts if part["lang"] == "ja")
+        if kana:
+            ja_inputs.append((entry, {"text": kana, "start": pad_seg["start"], "end": pad_seg["end"]}))
+
+    for (entry, _), aligned in zip(ja_inputs, _align_batch([item for _, item in ja_inputs], "ja")):
+        if not aligned:
+            continue
+        stream = aligned.get("words", [])
+        cursor = 0
+        for part in entry["parts"]:
+            if part["lang"] != "ja":
+                continue
+            count = len(part["text"])
+            chars = stream[cursor:cursor + count]
+            cursor += count
+            hits = _anchored(chars)
+            if not hits or len(chars) != count:
+                continue
+            part["anchors"] = (hits[0]["start"], hits[-1]["end"])
+            token_pairs = part["token_pairs"]
+            surfaces = [s for s, _ in token_pairs]
+            lengths = [len(r) for _, r in token_pairs]
+            entries = cjk.attribute_chars_to_tokens(
+                surfaces, chars,
+                fallback_start=hits[0]["start"],
+                fallback_end=hits[-1]["end"],
+                cleaned_lengths=lengths,
+            )
+            entries = cjk.merge_punct(entries)
+            valid = [e for e in entries if e.get("start") is not None and e.get("end") is not None]
+            if not valid:
+                continue
+            for e in valid:
+                e["start"] = round(e["start"], 3)
+                e["end"] = round(e["end"], 3)
+                if e["end"] < e["start"]:
+                    e["end"] = e["start"]
+                if "score" in e and e["score"] is not None:
+                    e["score"] = round(e["score"], 3)
+            if part["use_line_spans"]:
+                cjk.attach_reading(valid, "ja", line=entry["original"], spans=entry["spans"])
+            else:
+                cjk.attach_reading(valid, "ja", line=part["surface"])
+            part["words"] = valid
+
+    en_inputs: list[tuple[dict, dict]] = []
+    for entry in line_entries:
+        parts = entry["parts"]
+        win_start = entry["win_start"]
+        win_end = entry["win_end"]
+        pad_start = entry["pad_start"]
+        pad_end = entry["pad_end"]
+        for i, part in enumerate(parts):
+            if part["lang"] != "en":
+                continue
+            left = next(
+                (p["anchors"][1] for p in reversed(parts[:i]) if "anchors" in p),
+                win_start,
+            )
+            right = next(
+                (p["anchors"][0] for p in parts[i + 1:] if "anchors" in p),
+                win_end,
+            )
+            if right < left:
+                left, right = win_start, win_end
+            trimmed = _trim_vocal_window(audio, left, right)
+            if trimmed is not None:
+                v_start, v_end, active_spans = trimmed
+                start = max(left, v_start - 0.12) if v_start > left + 0.20 else max(pad_start, left - 0.10)
+                end = min(right, v_end + 0.12) if v_end < right - 0.20 else min(pad_end, right + 0.10)
+                part["active_window"] = (v_start, v_end)
+                part["active_spans"] = active_spans
+            else:
+                start = max(pad_start, left - 0.35)
+                end = min(pad_end, right + 0.35)
+            start = max(pad_start, start)
+            end = min(pad_end, end)
+            part["gap"] = (left, right)
+            if end - start >= 0.25:
+                en_inputs.append((part, {"text": part["text"], "start": start, "end": end}))
+
+    for (part, raw), aligned in zip(en_inputs, _align_batch([item for _, item in en_inputs], "en")):
+        if not aligned or not _anchored(aligned.get("words", [])):
+            continue
+        _recover_dropped_words([raw], [aligned])
+        words = remove_hallucinated_words(_interpolate_words([aligned]))
+        left, right = part["gap"]
+        for word in words:
+            word["start"] = max(left, word["start"])
+            word["end"] = min(right, word["end"])
+        words = [w for w in words if w["end"] > w["start"]]
+        active_spans = part.get("active_spans")
+        if active_spans and len(words) >= 3:
+            v_start, v_end = part["active_window"]
+            active_dur = sum(e - s for s, e in active_spans)
+            aligned_span = words[-1]["end"] - words[0]["start"]
+            collapsed = aligned_span < max(0.35, 0.25 * active_dur) and aligned_span / len(words) < 0.12
+            early_burst = words[0]["start"] < v_start - 0.25 and words[-1]["end"] < v_start + 0.35 * (v_end - v_start)
+            if active_dur >= 1.2 and (collapsed or early_burst):
+                print(
+                    f"[nightingale:LOG] Redistributed collapsed English CTC burst "
+                    f"({len(words)} words, {aligned_span:.2f}s -> {active_dur:.2f}s active)",
+                    flush=True,
+                )
+                words = _redistribute_words_across_spans(words, active_spans)
+        if words:
+            part["words"] = words
+
+    segments: list[dict] = []
+    for entry in line_entries:
+        original = entry["original"]
+        win_start = entry["win_start"]
+        win_end = entry["win_end"]
+        line_words: list[dict] = []
+        for part in entry["parts"]:
+            if part["lang"] == "ja":
+                part_words = part.get("words") or []
+                for w in part_words:
+                    line_words.append(dict(w))
+            else:
+                part_words = part.get("words")
+                if not part_words:
+                    left, right = part.get("gap", (win_start, win_end))
+                    if right > left:
+                        part_words = [{
+                            "word": part["surface"],
+                            "start": round(left, 3),
+                            "end": round(max(left + 0.01, right), 3),
+                            "estimated": True,
+                        }]
+                    else:
+                        part_words = []
+                for idx, w in enumerate(part_words):
+                    item = dict(w)
+                    text = item.get("word", "")
+                    if idx + 1 < len(part_words) and text and not text.endswith(" "):
+                        item["word"] = f"{text} "
+                    line_words.append(item)
+
+        if not line_words:
+            line_words = [{
+                "word": original,
+                "start": round(win_start, 3),
+                "end": round(win_end, 3),
+                "estimated": True,
+            }]
+        else:
+            if win_end > win_start:
+                clamp_lo = max(0.0, win_start - 0.25)
+                clamp_hi = min(duration_secs, win_end + 0.25)
+                prev_end = clamp_lo
+                for w in line_words:
+                    s = max(clamp_lo, min(clamp_hi, float(w["start"])))
+                    e = max(clamp_lo, min(clamp_hi, float(w["end"])))
+                    if s < prev_end:
+                        s = prev_end
+                    if e < s:
+                        e = s
+                    w["start"] = round(s, 3)
+                    w["end"] = round(e, 3)
+                    if "score" in w and w["score"] is not None:
+                        w["score"] = round(w["score"], 3)
+                    prev_end = w["end"]
+            _hold_words_in_window(line_words, win_end)
+
+        seg_start = line_words[0]["start"]
+        seg_end = max(seg_start, line_words[-1]["end"])
+        segments.append({
+            "text": original,
+            "start": seg_start,
+            "end": seg_end,
+            "words": line_words,
+        })
+
+    for i in range(1, len(segments)):
+        prev = segments[i - 1]
+        cur = segments[i]
+        if cur["start"] < prev["end"]:
+            cur["start"] = prev["end"]
+            if cur["end"] < cur["start"]:
+                cur["end"] = cur["start"]
+
+    _trim_words_to_vocals(segments, audio)
+    print(
+        f"[nightingale:LOG] Mixed-script line alignment: {len(segments)} lines, "
+        f"{len(en_inputs)} English acoustic windows",
+        flush=True,
+    )
+    progress(90, f"Alignment complete: {len(segments)} segments, lang=ja")
+    if segments:
+        print(f"[nightingale:LOG] First segment: '{segments[0]['text'][:100]}'", flush=True)
+        print(f"[nightingale:LOG] Last segment: '{segments[-1]['text'][:100]}'", flush=True)
+    return {"language": "ja", "segments": segments, "source": "lyrics"}
 
 
 def _hold_words_in_window(words: list[dict], window_end: float) -> None:

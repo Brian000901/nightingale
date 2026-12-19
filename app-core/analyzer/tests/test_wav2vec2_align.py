@@ -166,6 +166,107 @@ class CtcTests(unittest.TestCase):
         finally:
             sys.modules.pop("align", None)
 
+    def test_window_segments_caps_neighbor_overlap(self):
+        import importlib, types
+        shim = types.SimpleNamespace(progress=lambda *_: None, align_device_for=lambda d: d,
+                               align_with_fallback=lambda *_: None, get_align_backend=lambda: "wav2vec2")
+        with patch.dict(sys.modules, {"analyzer_compat": shim}):
+            align = importlib.import_module("align")
+        try:
+            segs = align._window_segments(
+                ["a", "b", "c"],
+                [(10.0, 13.4), (13.45, 16.97), (25.0, 27.0)],
+                30.0,
+            )
+            # Isolated left edge of line 0 keeps full 0.5s pad.
+            self.assertAlmostEqual(segs[0]["start"], 9.5)
+            # Tightly adjacent boundary (13.4 -> 13.45) is capped at 0.15s overlap.
+            self.assertAlmostEqual(segs[0]["end"], 13.60)
+            self.assertAlmostEqual(segs[1]["start"], 13.25)
+            # Isolated right edge of line 1 and left edge of line 2 keep full 0.5s pad.
+            self.assertAlmostEqual(segs[1]["end"], 17.47)
+            self.assertAlmostEqual(segs[2]["start"], 24.5)
+            self.assertAlmostEqual(segs[2]["end"], 27.5)
+        finally:
+            sys.modules.pop("align", None)
+
+    def test_mixed_japanese_lines_preserve_order_and_fallback(self):
+        import importlib, types
+        import transcribe
+
+        def fake_tokenize(surface, language, spans=None):
+            return [(ch, ch) for ch in surface if ch.strip()]
+
+        def fake_attribute(surfaces, chars, fallback_start=None, fallback_end=None, cleaned_lengths=None):
+            out = []
+            cursor = 0
+            for surf, length in zip(surfaces, cleaned_lengths or [1] * len(surfaces)):
+                chunk = chars[cursor:cursor + length]
+                cursor += length
+                s = next((c["start"] for c in chunk if c.get("start") is not None), fallback_start)
+                e = next((c["end"] for c in reversed(chunk) if c.get("end") is not None), fallback_end)
+                out.append({"word": surf, "start": s, "end": e})
+            return out
+
+        def fake_align(inputs, audio, lang, device, cleanup, model_name=None):
+            if lang == "ja":
+                # Simulate line 2 drifting slightly earlier than line 1's end
+                # and line 3 failing to align completely (empty words).
+                segs = []
+                for idx, seg in enumerate(inputs):
+                    text = seg["text"]
+                    if idx == 0:
+                        segs.append({"words": [{"word": ch, "start": 0.2 + i * 0.1, "end": 0.3 + i * 0.1} for i, ch in enumerate(text)]})
+                    elif idx == 1:
+                        segs.append({"words": [{"word": ch, "start": 10.0 + i * 0.15, "end": 10.12 + i * 0.15} for i, ch in enumerate(text)]})
+                    elif idx == 2:
+                        segs.append({"words": [{"word": ch, "start": 11.4 + i * 0.2, "end": 11.55 + i * 0.2} for i, ch in enumerate(text)]})
+                    else:
+                        segs.append({"words": []})
+                return {"segments": segs}
+            # English run inside line 0
+            return {"segments": [{"words": [{"word": "Ignition", "start": 1.0, "end": 1.8}]}]}
+
+        shim = types.SimpleNamespace(
+            progress=lambda *_: None,
+            align_device_for=lambda d: d,
+            align_with_fallback=fake_align,
+            get_align_backend=lambda: "wav2vec2",
+        )
+        with patch.dict(sys.modules, {"analyzer_compat": shim}):
+            align = importlib.import_module("align")
+        try:
+            lines = [
+                "あいう Ignition えお",
+                "かきくけこさしすせそたちつてと",
+                "なにぬねのはひふへほ",
+                "まみむめも",
+            ]
+            windows = [(0.2, 4.9), (9.63, 13.40), (11.50, 14.90), (20.0, 22.0)]
+            audio = np.zeros(16000 * 25, dtype=np.float32)
+            with patch.object(cjk, "tokenize_for_alignment", side_effect=fake_tokenize), \
+                 patch.object(cjk, "attribute_chars_to_tokens", side_effect=fake_attribute), \
+                 patch.object(cjk, "merge_punct", side_effect=lambda e: e), \
+                 patch.object(cjk, "attach_reading"), \
+                 patch.object(transcribe, "align_with_fallback", fake_align):
+                result = align._align_mixed_japanese_lines(
+                    lines, [[] for _ in lines], windows, 25.0, audio, "cpu",
+                )
+            segs = result["segments"]
+            self.assertEqual(result["language"], "ja")
+            self.assertEqual(result["source"], "lyrics")
+            # Exact 1-to-1 line preservation in original order (no splitting/interleaving).
+            self.assertEqual([s["text"] for s in segs], lines)
+            # Non-overlapping segment starts/ends.
+            for prev, cur in zip(segs, segs[1:]):
+                self.assertGreaterEqual(cur["start"], prev["end"])
+            # Failed line keeps its supplied window instead of being dropped.
+            self.assertEqual(segs[3]["start"], 20.0)
+            self.assertEqual(segs[3]["end"], 22.0)
+            self.assertTrue(segs[3]["words"][0].get("estimated"))
+        finally:
+            sys.modules.pop("align", None)
+
 
 if __name__ == "__main__":
     unittest.main()
