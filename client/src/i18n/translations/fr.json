@@ -929,6 +929,8 @@
   "onlineImport.errors.bilibiliHttp567Hint": "Le serveur média a rejeté la requête. Un problème de CDN ou de réseau est possible. Vérifiez la disponibilité de la vidéo et réessayez plus tard.",
   "onlineImport.errors.bilibiliHttp403Title": "Requête média Bilibili interdite (HTTP 403)",
   "onlineImport.errors.bilibiliHttp403Hint": "Bilibili a refusé la requête média. Vérifiez que la vidéo est accessible pour vous.",
+  "onlineImport.errors.bilibiliSearchBlockedTitle": "Recherche Bilibili refusée (HTTP 412)",
+  "onlineImport.errors.bilibiliSearchBlockedHint": "Vérifiez votre session Bilibili, réessayez plus tard ou collez directement le lien vidéo.",
   "onlineImport.errors.browserDecryptionFailedHint": "Sous Windows, Chrome et Edge peuvent protéger les cookies avec App-Bound Encryption. Fermer le navigateur ne résout pas cette erreur. Connectez-vous sur l’hôte avec un profil pris en charge, par exemple Firefox, puis sélectionnez ce profil et relancez le test.",
   "onlineImport.errors.browserDecryptionFailedTitle": "Échec du déchiffrement des cookies du navigateur",
   "onlineImport.errors.browserLockedHint": "Fermez complètement votre navigateur afin que Nightingale puisse lire sa base de cookies, ou importez un fichier cookies.txt à la place.",

@@ -929,6 +929,8 @@
   "onlineImport.errors.bilibiliHttp567Hint": "B 站媒体服务器拒绝下载请求，可能是 CDN 兼容性或网络问题，不代表 IP 一定被封锁。请确认视频可用，稍后重试。",
   "onlineImport.errors.bilibiliHttp403Title": "B 站媒体下载被拒绝（HTTP 403）",
   "onlineImport.errors.bilibiliHttp403Hint": "B 站拒绝此媒体请求。请确认你有权访问该视频。",
+  "onlineImport.errors.bilibiliSearchBlockedTitle": "B 站拒绝搜索请求（HTTP 412）",
+  "onlineImport.errors.bilibiliSearchBlockedHint": "请确认 B 站登录状态，稍后重试，或直接粘贴视频链接。",
   "onlineImport.errors.browserDecryptionFailedHint": "Windows 上的 Chrome／Edge 可能使用 App-Bound Encryption 保护 Cookie。关闭浏览器无法解决此错误。请在主机使用受支持的浏览器（例如 Firefox）登录，再于此处选择其配置文件并测试登录。",
   "onlineImport.errors.browserDecryptionFailedTitle": "浏览器 Cookie 解密失败",
   "onlineImport.errors.browserLockedHint": "请先完全关闭浏览器以便 Nightingale 读取其 Cookie 数据库，或改用上传 cookies.txt 文件。",

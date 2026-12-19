@@ -249,6 +249,7 @@ export type OnlineImportErrorCode =
   | 'network_or_timeout'
   | 'bilibili_http_567'
   | 'bilibili_http_403'
+  | 'bilibili_search_blocked'
   | 'tool_missing'
   | 'already_importing'
   | 'invalid_url'
@@ -448,6 +449,16 @@ const ERROR_METADATA = new Map<OnlineImportErrorCode, ErrorMetadata>([
       isExpired: false,
       titleKey: 'onlineImport.errors.bilibiliHttp403Title',
       actionableHintKey: 'onlineImport.errors.bilibiliHttp403Hint',
+    },
+  ],
+  [
+    'bilibili_search_blocked',
+    {
+      category: 'system',
+      requiresAuth: false,
+      isExpired: false,
+      titleKey: 'onlineImport.errors.bilibiliSearchBlockedTitle',
+      actionableHintKey: 'onlineImport.errors.bilibiliSearchBlockedHint',
     },
   ],
   [

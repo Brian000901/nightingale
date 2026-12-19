@@ -187,22 +187,48 @@ pub fn search_online_videos(platform: OnlineVideoPlatform, query: &str) -> Resul
         OnlineVideoPlatform::YouTube => "ytsearch10",
         OnlineVideoPlatform::Bilibili => "bilisearch8",
     };
-    // Search public catalogues without account credentials. The normal import
-    // pipeline always revalidates the selected video before downloading.
+    // Bilibili can reject anonymous searches even when individual videos are
+    // accessible. Reuse the configured Bilibili session just as imports do.
+    // YouTube search remains public, and every result is revalidated on import.
     let mut cmd = silent_command(&yt_dlp);
     cmd.args(["--no-config", "--no-exec", "--age-limit", "0", "--skip-download",
         "--dump-single-json", "--ignore-errors", "--socket-timeout", "15"]);
     // Bilibili's flat extractor returns bare URLs, without titles.
     if platform == OnlineVideoPlatform::YouTube {
         cmd.arg("--flat-playlist");
+    } else {
+        let auth = crate::online_auth::resolve_yt_dlp_auth_args(platform)?;
+        crate::online_auth::apply_yt_dlp_auth_args(&mut cmd, &auth);
     }
     cmd.arg("--").arg(format!("{prefix}:{query}"));
     let output = run_command_with_timeout(&mut cmd, Duration::from_secs(90))?;
-    let results = parse_search_results(platform, &String::from_utf8_lossy(&output.stdout));
-    match results {
-        Ok(results) if !results.is_empty() || output.status.success() => Ok(results),
-        _ => Err(OnlineImportError::DownloadFailed("Online search failed; please retry or paste a video link".into())),
+    let result = search_results_from_output(platform, &String::from_utf8_lossy(&output.stdout),
+                                           &String::from_utf8_lossy(&output.stderr), output.status.success());
+    if let Err(error) = &result {
+        tracing::warn!(%platform, "[online_import] Search failed: {error}");
     }
+    result
+}
+
+fn search_results_from_output(platform: OnlineVideoPlatform, stdout: &str, stderr: &str, successful: bool)
+    -> Result<Vec<OnlineSearchResult>, OnlineImportError>
+{
+    let results = parse_search_results(platform, stdout);
+    if results.as_ref().is_ok_and(|entries| !entries.is_empty()) {
+        return results;
+    }
+    // Some yt-dlp versions emit an empty JSON playlist even when the catalogue
+    // has rejected a request. Preserve the actual search failure in that case.
+    if platform == OnlineVideoPlatform::Bilibili && stderr.lines().any(|line| {
+        let lower = line.to_ascii_lowercase();
+        lower.contains("http error 412") || lower.contains("request is blocked by server (412)")
+    }) {
+        return Err(OnlineImportError::BilibiliSearchBlocked);
+    }
+    if !successful || stderr.lines().any(|line| line.trim_start().starts_with("ERROR:")) {
+        return Err(classify_yt_dlp_stderr(stderr));
+    }
+    results
 }
 
 #[cfg(test)]
@@ -279,6 +305,18 @@ ERROR: unable to download video data: HTTP Error 567: Unknown Status";
         assert_eq!(results[0].url, "https://www.youtube.com/watch?v=abcdefghijk");
         assert_eq!(results[0].title, "Song");
         Ok(())
+    }
+
+    #[test]
+    fn bilibili_search_reports_412_even_if_extractor_returns_empty_playlist() {
+        let stderr = "ERROR: Test search: Unable to download JSON metadata: HTTP Error 412: Precondition Failed";
+        for success in [false, true] {
+            assert_eq!(search_results_from_output(OnlineVideoPlatform::Bilibili, r#"{"entries":[]}"#, stderr, success)
+                .unwrap_err().code(), "bilibili_search_blocked");
+        }
+        assert!(search_results_from_output(OnlineVideoPlatform::Bilibili, r#"{"entries":[]}"#, "", true).unwrap().is_empty());
+        let partial = r#"{"entries":[{"id":"BV1AXyNzEEnw","title":"Example","duration":120}]}"#;
+        assert_eq!(search_results_from_output(OnlineVideoPlatform::Bilibili, partial, stderr, false).unwrap().len(), 1);
     }
 }
 
@@ -455,6 +493,7 @@ pub enum OnlineImportError {
     FileSizeExceeded { max_mb: u64 },
     FormatUnavailable(String),
     NetworkOrTimeout(String),
+    BilibiliSearchBlocked,
     BilibiliMediaHttpRejected { status: u16 },
     DownloadFailed(String),
     AlreadyImporting(String),
@@ -490,6 +529,7 @@ impl OnlineImportError {
             Self::FileSizeExceeded { .. } => "file_size_exceeded",
             Self::FormatUnavailable(_) => "format_unavailable",
             Self::NetworkOrTimeout(_) => "network_or_timeout",
+            Self::BilibiliSearchBlocked => "bilibili_search_blocked",
             Self::BilibiliMediaHttpRejected { status: 567 } => "bilibili_http_567",
             Self::BilibiliMediaHttpRejected { status: 403 } => "bilibili_http_403",
             Self::BilibiliMediaHttpRejected { .. } => "download_failed",
@@ -539,6 +579,7 @@ impl fmt::Display for OnlineImportError {
                 write!(f, "Requested media format is unavailable: {msg}")
             }
             Self::NetworkOrTimeout(msg) => write!(f, "Network or timeout error: {msg}"),
+            Self::BilibiliSearchBlocked => write!(f, "Bilibili rejected the search (HTTP 412). Check the Bilibili login session and try again later."),
             Self::BilibiliMediaHttpRejected { status } => write!(
                 f, "Bilibili media request rejected (HTTP {status})"
             ),

@@ -929,6 +929,8 @@
   "onlineImport.errors.bilibiliHttp567Hint": "The media server rejected the download request. This may be a CDN compatibility or network issue; it does not necessarily mean your IP is blocked. Check that the video is available and try again later.",
   "onlineImport.errors.bilibiliHttp403Title": "Bilibili media request forbidden (HTTP 403)",
   "onlineImport.errors.bilibiliHttp403Hint": "Bilibili refused the media request. Check whether the video is available to you.",
+  "onlineImport.errors.bilibiliSearchBlockedTitle": "Bilibili rejected the search (HTTP 412)",
+  "onlineImport.errors.bilibiliSearchBlockedHint": "Check your Bilibili login session, retry later, or paste the video link directly.",
   "onlineImport.errors.browserDecryptionFailedHint": "Windows Chromium browsers such as Chrome and Edge may protect cookies with App-Bound Encryption. Closing the browser will not fix this error. Sign in on the host using a supported profile, such as Firefox, then select that profile here and test again.",
   "onlineImport.errors.browserDecryptionFailedTitle": "Browser Cookie Decryption Failed",
   "onlineImport.errors.browserLockedHint": "Close your browser completely so Nightingale can read its cookie database, or upload a cookies.txt file instead.",

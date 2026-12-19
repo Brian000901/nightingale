@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { toast } from 'sonner';
 
 import { importOnlineSong } from '@/bridge/online-import';
+import { parseOnlineImportError } from '@/bridge/online-auth';
 import { invoke } from '@/bridge/runtime';
 import { useQueueRequestCooldown, type QueueRequestCooldown } from '@/features/playback-queue/use-queue-request-cooldown';
 import { t } from '@/i18n';
@@ -127,10 +128,14 @@ export function OnlineSearchResults({ platform, query, url, queue, requestCooldo
   }
   if (!query) return <p className="text-sm text-muted-foreground">{t('onlineSearch.enterQuery')}</p>;
   if (results.isFetching && !results.data) return <p role="status" className="py-2 text-sm">{t('onlineSearch.searching')}</p>;
-  if (results.isError) return <div role="alert" className="grid gap-2">
-    <p className="text-sm text-destructive">{t('onlineSearch.failed')}</p>
-    <Button variant="outline" onClick={() => void results.refetch()}>{t('remote.background.retry')}</Button>
-  </div>;
+  if (results.isError) {
+    const error = parseOnlineImportError(results.error instanceof Error ? results.error.message : String(results.error ?? ''), platform);
+    return <div role="alert" className="grid gap-2">
+      <p className="text-sm text-destructive">{error.code === 'unknown' ? t('onlineSearch.failed') : t(error.titleKey)}</p>
+      <p className="text-xs text-muted-foreground">{error.code === 'unknown' ? error.detail : t(error.actionableHintKey)}</p>
+      <Button variant="outline" onClick={() => void results.refetch()}>{t('remote.background.retry')}</Button>
+    </div>;
+  }
   const items = results.data ?? [];
   if (!items.length) return <p className="text-sm text-muted-foreground">{t('remote.queue.noResults')}</p>;
   return (

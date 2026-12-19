@@ -1457,6 +1457,7 @@ fn map_online_import_error(error: app_core::OnlineImportError) -> ApiError {
         | OnlineImportError::AlreadyImporting(_) => ApiError::bad_request(message),
         OnlineImportError::ToolMissing { .. }
         | OnlineImportError::NetworkOrTimeout(_)
+        | OnlineImportError::BilibiliSearchBlocked
         | OnlineImportError::BilibiliMediaHttpRejected { .. }
         | OnlineImportError::DownloadFailed(_)
         | OnlineImportError::Io(_) => ApiError::internal(message),

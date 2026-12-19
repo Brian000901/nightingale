@@ -929,6 +929,8 @@
   "onlineImport.errors.bilibiliHttp567Hint": "Der Medienserver hat die Anfrage abgelehnt. Möglicherweise liegt ein CDN- oder Netzwerkproblem vor. Prüfe die Verfügbarkeit des Videos und versuche es später erneut.",
   "onlineImport.errors.bilibiliHttp403Title": "Bilibili-Medienanfrage verweigert (HTTP 403)",
   "onlineImport.errors.bilibiliHttp403Hint": "Bilibili hat die Medienanfrage verweigert. Prüfe, ob das Video für dich verfügbar ist.",
+  "onlineImport.errors.bilibiliSearchBlockedTitle": "Bilibili-Suche abgelehnt (HTTP 412)",
+  "onlineImport.errors.bilibiliSearchBlockedHint": "Prüfe deine Bilibili-Anmeldung, versuche es später erneut oder füge den Videolink direkt ein.",
   "onlineImport.errors.browserDecryptionFailedHint": "Chrome und Edge können unter Windows Cookies mit App-Bound Encryption schützen. Das Schließen des Browsers behebt diesen Fehler nicht. Melde dich auf dem Host mit einem unterstützten Profil an, etwa Firefox, wähle es hier aus und teste erneut.",
   "onlineImport.errors.browserDecryptionFailedTitle": "Entschlüsselung der Browser-Cookies fehlgeschlagen",
   "onlineImport.errors.browserLockedHint": "Schließe deinen Browser vollständig, damit Nightingale die Cookie-Datenbank lesen kann, oder lade stattdessen eine cookies.txt-Datei hoch.",
