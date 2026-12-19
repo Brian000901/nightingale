@@ -4,6 +4,7 @@ import itertools
 import json
 import math
 import re
+import statistics
 
 import cjk
 from audio import ALIGNMENT_SAMPLE_RATE, detect_vocal_region, silent_gaps, load_audio
@@ -497,6 +498,19 @@ def _align_mixed_japanese_lines(
             )
             if right < left:
                 left, right = win_start, win_end
+            word_count = len(re.findall(r"[A-Za-z]+", part["text"]))
+            min_span = min(0.18 * word_count, 0.5 * (win_end - win_start))
+            if (word_count >= 3 and right - left < min_span
+                    and sum(p["lang"] == "en" for p in parts) == 1
+                    and any(p["lang"] == "ja" for p in parts)):
+                # In a mixed line, kana CTC can falsely claim the start of
+                # the English phrase. Let English CTC search the verified
+                # source line independently before allocating the kana.
+                entry["widened_english"] = part
+                part["minimum_span"] = min_span
+                part["gap"] = (win_start, win_end)
+                en_inputs.append((part, {"text": part["text"], "start": pad_start, "end": pad_end}))
+                continue
             trimmed = _trim_vocal_window(audio, left, right)
             if trimmed is not None:
                 v_start, v_end, active_spans = trimmed
@@ -523,6 +537,18 @@ def _align_mixed_japanese_lines(
             word["start"] = max(left, word["start"])
             word["end"] = min(right, word["end"])
         words = [w for w in words if w["end"] > w["start"]]
+        if "minimum_span" in part:
+            scores = [w["score"] for w in words if isinstance(w.get("score"), (int, float))]
+            expected = re.sub(r"[^a-z0-9]", "", part["surface"].casefold())
+            actual = re.sub(r"[^a-z0-9]", "", "".join(w["word"] for w in words).casefold())
+            if (not words or words[-1]["end"] - words[0]["start"] < part["minimum_span"]
+                    or not scores or statistics.median(scores) < 0.10 or actual != expected):
+                continue
+            # Low confidence in sung English: retain the acoustic placement
+            # but explicitly mark its word timings as estimates.
+            if statistics.median(scores) < 0.35:
+                for word in words:
+                    word["estimated"] = True
         active_spans = part.get("active_spans")
         if active_spans and len(words) >= 3:
             v_start, v_end = part["active_window"]
@@ -546,6 +572,29 @@ def _align_mixed_japanese_lines(
         win_start = entry["win_start"]
         win_end = entry["win_end"]
         line_words: list[dict] = []
+        widened = entry.get("widened_english")
+        if widened:
+            english = widened.get("words", [])
+            if english:
+                english_index = entry["parts"].index(widened)
+                for index, part in enumerate(entry["parts"]):
+                    if part["lang"] != "ja" or not part.get("words"):
+                        continue
+                    left, right = ((win_start, english[0]["start"]) if index < english_index
+                                   else (english[-1]["end"], win_end))
+                    words = part["words"]
+                    if right <= left:
+                        english = []
+                        break
+                    if words[0]["start"] < left or words[-1]["end"] > right:
+                        part["words"] = _redistribute_words_across_spans(words, [(left, right)])
+            if not english:
+                # Neither model could place the mixed words reliably. Keep
+                # the entire verified line window instead of a flashing phrase.
+                words = [{"word": original, "start": win_start, "end": win_end, "estimated": True}]
+                cjk.attach_reading(words, "ja", line=original, spans=entry["spans"])
+                segments.append({"text": original, "start": win_start, "end": win_end, "words": words})
+                continue
         for part in entry["parts"]:
             if part["lang"] == "ja":
                 part_words = part.get("words") or []

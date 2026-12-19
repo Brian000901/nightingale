@@ -68,18 +68,95 @@ pub fn load_transcript(file_hash: &str) -> Result<Value, NightingaleError> {
         let cached = resolve_transcript_path(&cache, file_hash);
         if cached.is_file() {
             let data = std::fs::read_to_string(&cached)?;
-            return Ok(serde_json::from_str(&data)?);
+            return Ok(restore_recording_readings(serde_json::from_str(&data)?, &cache));
         }
         let nge = crate::nge_format::NgeFile::open(&song.path)?;
         let bytes = nge.read_entry("transcript.json")?;
-        return Ok(serde_json::from_slice(&bytes)?);
+        return Ok(restore_recording_readings(serde_json::from_slice(&bytes)?, &cache));
     }
 
     let cache = CacheDir::new();
     let path = resolve_transcript_path(&cache, file_hash);
     let data = std::fs::read_to_string(&path)?;
     let value = serde_json::from_str(&data)?;
-    Ok(value)
+    Ok(restore_recording_readings(value, &cache))
+}
+
+fn recording_readings_missing(value: &Value) -> bool {
+    if value["lyrics_variant"] != "matched_recording_excerpt" {
+        return false;
+    }
+    let language = value["language"].as_str().unwrap_or_default();
+    if !matches!(language, "ja" | "zh" | "yue" | "ko") {
+        return false;
+    }
+    value["segments"].as_array().into_iter().flatten()
+        .flat_map(|segment| segment["words"].as_array().into_iter().flatten())
+        .any(|word| {
+            if word["reading"].as_str().is_some_and(|reading| !reading.is_empty()) {
+                return false;
+            }
+            word["word"].as_str().is_some_and(|text| text.chars().any(|c| {
+                let han = matches!(c, '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}');
+                match language {
+                    "ja" => han || matches!(c, 'ぁ'..='ゖ' | 'ァ'..='ヶ' | '\u{ff66}'..='\u{ff9d}'),
+                    "ko" => matches!(c, '\u{1100}'..='\u{11ff}' | '\u{3130}'..='\u{318f}' | '\u{ac00}'..='\u{d7af}'),
+                    _ => han,
+                }
+            }))
+        })
+}
+
+fn restore_recording_readings(value: Value, cache: &CacheDir) -> Value {
+    if !recording_readings_missing(&value) {
+        return value;
+    }
+    // Older source-matched transcripts have real line timings but no reading
+    // fields. Repair on playback without requiring stem separation or ASR.
+    let repaired = (|| -> Result<Value, String> {
+        let temp = crate::online_import::TempDirGuard::new_in(&cache.path, "recording_readings")
+            .map_err(|error| error.to_string())?;
+        let input = temp.path().join("transcript.json");
+        std::fs::write(&input, serde_json::to_vec(&value).map_err(|error| error.to_string())?)
+            .map_err(|error| error.to_string())?;
+        let mut command = silent_command(&crate::vendor::python_path());
+        command.arg(crate::vendor::analyzer_dir().join("cjk.py"))
+            .arg(input).env("PYTHONIOENCODING", "utf-8");
+        let output = crate::online_import::run_command_with_timeout(&mut command, std::time::Duration::from_secs(10))
+            .map_err(|error| error.to_string())?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+        }
+        serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())
+    })();
+    match repaired {
+        Ok(transcript) => transcript,
+        Err(error) => {
+            warn!("[playback] Could not restore cached lyric readings: {error}");
+            value
+        }
+    }
+}
+
+#[cfg(test)]
+mod recording_reading_tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_only_missing_readings_on_old_source_matched_lyrics() {
+        let mut transcript = serde_json::json!({
+            "language": "ja", "lyrics_variant": "matched_recording_excerpt",
+            "segments":[{"words":[{"word":"カタカナ ひらがな 漢字"}]}]
+        });
+        assert!(recording_readings_missing(&transcript));
+        transcript["segments"][0]["words"][0]["reading"] = serde_json::json!("katakana hiragana kanji");
+        assert!(!recording_readings_missing(&transcript));
+        transcript["segments"][0]["words"][0] = serde_json::json!({"word":"English only"});
+        assert!(!recording_readings_missing(&transcript));
+        transcript["segments"][0]["words"][0] = serde_json::json!({"word":"ひらがな"});
+        transcript["lyrics_variant"] = serde_json::json!("short_edit");
+        assert!(!recording_readings_missing(&transcript));
+    }
 }
 
 fn resolve_effective_key_tempo(song: &Song) -> Option<(String, f64)> {

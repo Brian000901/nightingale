@@ -191,6 +191,23 @@ lines:
                  patch.object(timing, "align_with_fallback", return_value={"segments": [{"words": words}]}):
                 self.assertIsNone(timing.calibrate_line_windows(payload, "vocals", "cpu"))
 
+    def test_provider_line_timing_uses_distributed_anchors_when_intro_is_noisy(self):
+        data = [{"text": f"Test lyric line {index}", "start": start, "end": start + 2.5}
+                for index, start in enumerate((1.0, 5.0, 9.0, 13.0, 17.0))]
+        payload = {"format": "provider_line_windows", "duration": 20.0, "data": data}
+        outputs = []
+        for index, line in enumerate(data):
+            offset = 1.5 if index == 3 else -0.2
+            score = 0.10 if index == 0 else 0.85
+            outputs.append({"words": [{"word": "Test", "start": line["start"] + offset,
+                                       "end": line["end"] - 0.2, "score": score}]})
+        with patch.object(timing, "load_audio", return_value=np.zeros(20 * SR)), \
+             patch.object(timing, "align_with_fallback", return_value={"segments": outputs}) as align:
+            windows = timing.calibrate_line_windows(payload, "vocals", "cpu")
+        align.assert_called_once()
+        self.assertEqual(windows, [{"start": round(line["start"] - 0.2, 3),
+                                   "end": round(line["end"] - 0.2, 3)} for line in data])
+
 
 if __name__ == "__main__":
     unittest.main()

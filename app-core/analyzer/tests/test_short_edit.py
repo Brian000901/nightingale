@@ -72,6 +72,34 @@ class ShortEditTests(unittest.TestCase):
         self.assertFalse(transcribe._nonlexical_vocalization("Oh, the rain is falling."))
         self.assertFalse(transcribe._nonlexical_vocalization("これは日本語の歌です"))
 
+    def test_recording_excerpt_restores_readings_without_changing_timing(self):
+        def line(text, start, end, reading=None):
+            word = {"word": text, "start": start, "end": end, "estimated": True}
+            if reading:
+                word["reading"] = reading
+            return {"text": text, "start": start, "end": end, "words": [word]}
+
+        result = {"language": "ja", "lyrics_variant": "matched_recording_excerpt", "segments": [
+            line("カタカナ ひらがな 日本語", 1.0, 4.0),
+            line("Hello world", 4.0, 6.0),
+            line("テスト", 6.0, 8.0, "existing"),
+        ]}
+        def attach(words, language, line=None):
+            self.assertEqual(language, "ja")
+            self.assertEqual(line, words[0]["word"])
+            words[0]["reading"] = "katakana hiragana nihongo"
+
+        with patch.object(short_edit.cjk, "attach_reading", side_effect=attach) as annotate:
+            self.assertTrue(short_edit.cjk.fill_recording_excerpt_readings(result))
+            self.assertFalse(short_edit.cjk.fill_recording_excerpt_readings(result))
+        annotate.assert_called_once()
+        self.assertEqual(result["segments"][0]["words"][0], {
+            "word": "カタカナ ひらがな 日本語", "start": 1.0, "end": 4.0,
+            "estimated": True, "reading": "katakana hiragana nihongo",
+        })
+        self.assertNotIn("reading", result["segments"][1]["words"][0])
+        self.assertEqual(result["segments"][2]["words"][0]["reading"], "existing")
+
     def test_provenance_and_no_overwrite(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "lyrics.json"

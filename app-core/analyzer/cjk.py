@@ -754,3 +754,51 @@ def _apply_notes(words: list[dict], line: str, spans, lang: str) -> None:
 
 def _default_reading(text: str, lang: str) -> str:
     return (reading(text, lang) or "") if is_supported_lang(lang) else ""
+
+
+def fill_recording_excerpt_readings(transcript: dict) -> bool:
+    """Restore readings on verified source-timed lines without changing timing."""
+    language = transcript.get("language")
+    if transcript.get("lyrics_variant") != "matched_recording_excerpt" or not is_supported_lang(language):
+        return False
+    changed = False
+    for segment in transcript.get("segments", []):
+        if not isinstance(segment, dict):
+            continue
+        words = segment.get("words", [])
+        if not isinstance(words, list) or not all(isinstance(word, dict) and isinstance(word.get("word"), str) for word in words):
+            continue
+        candidates = []
+        for index, word in enumerate(words):
+            text = unicodedata.normalize("NFKC", word.get("word", ""))
+            if language == "ja":
+                has_script = any(_is_kanji(ch) or "ぁ" <= ch <= "ゖ" or "ァ" <= ch <= "ヶ" for ch in text)
+            elif language == "ko":
+                has_script = _has_hangul(text)
+            else:
+                has_script = any(_is_kanji(ch) for ch in text)
+            if has_script and not word.get("reading"):
+                candidates.append(index)
+        if not candidates:
+            continue
+        # Preserve existing readings, including authored notes, and maintain the
+        # provider's real line-level times rather than inventing syllable times.
+        annotated = [dict(word) for word in words]
+        attach_reading(annotated, language, line=segment.get("text"))
+        for index in candidates:
+            if annotated[index].get("reading"):
+                words[index]["reading"] = annotated[index]["reading"]
+                changed = True
+    return changed
+
+
+if __name__ == "__main__":
+    import json
+    import sys
+
+    if len(sys.argv) != 2:
+        raise SystemExit("Usage: cjk.py transcript.json")
+    with open(sys.argv[1], encoding="utf-8") as stream:
+        transcript = json.load(stream)
+    fill_recording_excerpt_readings(transcript)
+    print(json.dumps(transcript, ensure_ascii=False))

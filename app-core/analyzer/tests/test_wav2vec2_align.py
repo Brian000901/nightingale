@@ -266,6 +266,30 @@ class CtcTests(unittest.TestCase):
                 self.assertEqual(segs[3]["start"], 20.0)
                 self.assertEqual(segs[3]["end"], 22.0)
                 self.assertTrue(segs[3]["words"][0].get("estimated"))
+
+                # A bad kana anchor at the start of a mixed line previously
+                # left a multiword English phrase with a 0.1-second window.
+                def squeezed_align(inputs, audio, lang, device, cleanup, model_name=None):
+                    if lang == "ja":
+                        return {"segments": [{"words": [
+                            {"word": ch, "start": 0.1 + i * .1, "end": 0.2 + i * .1}
+                            for i, ch in enumerate(inputs[0]["text"])]}]}
+                    self.assertGreaterEqual(inputs[0]["end"] - inputs[0]["start"], 3.0)
+                    return {"segments": [{"words": [
+                        {"word": word, "start": 0.1 + i * .5, "end": 0.5 + i * .5, "score": .8}
+                        for i, word in enumerate(inputs[0]["text"].split())]}]}
+
+                with patch.object(align, "align_with_fallback", squeezed_align), \
+                     patch.object(cjk, "tokenize_for_alignment", side_effect=fake_tokenize), \
+                     patch.object(cjk, "attribute_chars_to_tokens", side_effect=fake_attribute), \
+                     patch.object(cjk, "merge_punct", side_effect=lambda e: e), \
+                     patch.object(cjk, "attach_reading"):
+                    repaired = align._align_mixed_japanese_lines(
+                        ["This is a test あいう"], [[]], [(0., 4.)], 25., audio, "cpu",
+                    )["segments"][0]
+                english = repaired["words"][:4]
+                self.assertGreater(english[-1]["end"] - english[0]["start"], 1.5)
+                self.assertGreaterEqual(repaired["words"][4]["start"], english[-1]["end"])
             finally:
                 sys.modules.pop("align", None)
                 sys.modules.pop("transcribe", None)

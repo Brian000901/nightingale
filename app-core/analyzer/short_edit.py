@@ -361,8 +361,10 @@ def verify_recording_excerpt(references, original_audio_path, duration, language
             language = _language("".join(s["text"] for s in segments), None, language_override)
             print(f"[nightingale:LOG] Verified identical recording excerpt (offset={offset:+.3f}s), "
                   f"{len(segments)} timed lines, language={language}", flush=True)
-            return {"language": language, "segments": segments, "source": "lyrics",
-                    "lyrics_provider": reference.get("provider"), "lyrics_variant": "matched_recording_excerpt"}
+            result = {"language": language, "segments": segments, "source": "lyrics",
+                      "lyrics_provider": reference.get("provider"), "lyrics_variant": "matched_recording_excerpt"}
+            cjk.fill_recording_excerpt_readings(result)
+            return result
         except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
             print(f"[nightingale:LOG] Reference recording verification failed: {error}", flush=True)
     return None
@@ -412,6 +414,7 @@ def cached_recording_result(lyrics_data, vocals_path, language_override=None):
         return None
     if language_override and language_override not in ("auto", "unknown", "und"):
         result = dict(result, language=language_override)
+    cjk.fill_recording_excerpt_readings(result)
     return result
 
 

@@ -223,7 +223,7 @@ def _is_anchorable(segment, language):
     return len(_key(text)) >= 4
 
 
-def _first_line_offset(first, audio, language, device, cleanup, line_level=False):
+def _anchor_window(first, language, duration):
     text = first["text"]
     if language == "ja":
         if any("ぁ" <= ch <= "ヶ" or cjk._is_kanji(ch) for ch in text):
@@ -240,12 +240,12 @@ def _first_line_offset(first, audio, language, device, cleanup, line_level=False
     if len(_key(text)) < 4:
         return None
     start, end = first["start"], first["end"]
-    duration = len(audio) / ALIGNMENT_SAMPLE_RATE
     window = {"text": text, "start": max(0., start - 3.5), "end": min(duration, end + 3.5)}
-    aligned = align_with_fallback([window], audio, cjk.align_lang_code(language),
-                                  align_device_for(device), cleanup, model_name=cjk.align_model_for(language))
-    segments = aligned.get("segments", [])
-    words = segments[0].get("words", []) if len(segments) == 1 else []
+    return language, window
+
+
+def _offset_from_words(first, words, line_level):
+    start, end = first["start"], first["end"]
     timed = [w for w in words if w.get("start") is not None and w.get("end") is not None
              and w["end"] > w["start"]]
     if not words or len(timed) / len(words) < 0.85:
@@ -264,6 +264,60 @@ def _first_line_offset(first, audio, language, device, cleanup, line_level=False
     if abs(a - b) > max(0.65, (end - start) * 0.20) or max(abs(a), abs(b)) > 3.5:
         return None
     return (a + b) / 2
+
+
+def _first_line_offset(first, audio, language, device, cleanup, line_level=False):
+    duration = len(audio) / ALIGNMENT_SAMPLE_RATE
+    candidate = _anchor_window(first, language, duration)
+    if candidate is None:
+        return None
+    align_language, window = candidate
+    aligned = align_with_fallback([window], audio, cjk.align_lang_code(align_language),
+                                  align_device_for(device), cleanup, model_name=cjk.align_model_for(align_language))
+    segments = aligned.get("segments", [])
+    words = segments[0].get("words", []) if len(segments) == 1 else []
+    return _offset_from_words(first, words, line_level)
+
+
+def _provider_line_offset(segments, audio, language, device, cleanup):
+    """Use a consensus of independent acoustic anchors for database LRC.
+
+    The first line can have low acoustic confidence in sung vocals. Do not
+    discard the entire supplied timeline when several other well-separated
+    lines corroborate a common offset. Batch one language to load CTC once.
+    """
+    duration = len(audio) / ALIGNMENT_SAMPLE_RATE
+    candidates = []
+    for segment in segments:
+        anchor = _anchor_window(segment, language, duration)
+        if anchor is not None and anchor[0] == language:
+            candidates.append((segment, anchor[1]))
+    if len(candidates) > 24:
+        candidates = [candidates[round(i * (len(candidates) - 1) / 23)] for i in range(24)]
+    if len(candidates) < 2:
+        return None
+    aligned = align_with_fallback([window for _, window in candidates], audio, cjk.align_lang_code(language),
+                                  align_device_for(device), cleanup, model_name=cjk.align_model_for(language))
+    outputs = aligned.get("segments", [])
+    if len(outputs) != len(candidates):
+        return None
+    observations = []
+    for (segment, _), output in zip(candidates, outputs):
+        offset = _offset_from_words(segment, output.get("words", []), True)
+        if offset is not None:
+            observations.append((segment["start"], offset))
+    if len(observations) < 2:
+        return None
+    consensus = max(([item for item in observations if abs(item[1] - offset) <= 0.75]
+                     for _, offset in observations),
+                    key=lambda group: (len(group), group[-1][0] - group[0][0]))
+    required = min(3, len(candidates))
+    if len(consensus) < required or consensus[-1][0] - consensus[0][0] < duration * 0.35:
+        return None
+    offset = statistics.median(item[1] for item in consensus)
+    print(f"[nightingale:LOG] Provider lyric timing corroborated by {len(consensus)}/{len(candidates)} "
+          f"acoustic anchors (offset={offset:+.2f}s)", flush=True)
+    return offset
 
 
 def calibrate_line_windows(payload, vocals_path, device, language_override=None, pre_align_cleanup=None, expected_lines=None):
@@ -295,23 +349,15 @@ def calibrate_line_windows(payload, vocals_path, device, language_override=None,
             return None
         language = _language("".join(s["text"] for s in segments), payload.get("language_hint"), language_override)
         progress(75, "Checking lyric line timing..." if provider_lines else "Checking first caption line timing...")
-        anchor = next((seg for seg in segments[:3] if _is_anchorable(seg, language)), None)
-        if anchor is None:
-            return None
-        offset = _first_line_offset(anchor, audio, language, device, pre_align_cleanup, line_level=True)
+        if provider_lines:
+            offset = _provider_line_offset(segments, audio, language, device, pre_align_cleanup)
+        else:
+            anchor = next((seg for seg in segments[:3] if _is_anchorable(seg, language)), None)
+            if anchor is None:
+                return None
+            offset = _first_line_offset(anchor, audio, language, device, pre_align_cleanup, line_level=True)
         if offset is None or segments[0]["start"] + offset < -0.05 or segments[-1]["start"] + offset >= duration:
             return None
-        if provider_lines:
-            # Database timings can belong to an edit with a different intro or
-            # chorus. Verify another line from the latter half before trusting
-            # an offset from the first line alone.
-            late_anchor = next((seg for seg in segments[len(segments)//2:]
-                                if _is_anchorable(seg, language)), None)
-            if late_anchor is None:
-                return None
-            late_offset = _first_line_offset(late_anchor, audio, language, device, pre_align_cleanup, line_level=True)
-            if late_offset is None or abs(late_offset - offset) > 1.0:
-                return None
         windows = []
         for segment in segments:
             start = round(max(0.0, segment["start"] + offset), 3)
