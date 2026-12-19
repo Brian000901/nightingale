@@ -796,6 +796,7 @@ def _map_chars_to_lines_cjk(
     line_spans: list[list[tuple[int, int, str]]],
     language: str,
     line_windows: list[tuple[float, float]] | None = None,
+    *, split_long: bool = True,
 ) -> list[dict]:
     """Map per-character wav2vec2 timestamps onto fugashi/jieba tokens.
 
@@ -906,7 +907,7 @@ def _map_chars_to_lines_cjk(
         flush=True,
     )
 
-    return _split_long_segments(segments, joiner="")
+    return _split_long_segments(segments, joiner="") if split_long else segments
 
 
 def _split_long_segments(segments: list[dict], joiner: str = " ") -> list[dict]:

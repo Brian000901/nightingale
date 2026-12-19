@@ -56,6 +56,7 @@ def transcribe_vocals(
             references = short_edit.wait_for_references(short_edit_references, timeout=0)
             verified = short_edit.verify_recording_excerpt(references, original_audio_path, duration_secs, language_override)
             if verified is not None:
+                verified = short_edit.refine_recording_excerpt(verified, full_audio, device, pre_align_cleanup)
                 short_edit.cache_recording_excerpt(short_edit_lyrics_output, verified)
                 return verified
     vocal_start, vocal_end = detect_vocal_region(full_audio)
@@ -82,6 +83,7 @@ def transcribe_vocals(
             references = short_edit.wait_for_references(short_edit_references)
             verified = short_edit.verify_recording_excerpt(references, original_audio_path, duration_secs, language_override)
             if verified is not None:
+                verified = short_edit.refine_recording_excerpt(verified, full_audio, device, pre_align_cleanup)
                 short_edit.cache_recording_excerpt(short_edit_lyrics_output, verified)
                 return verified
         if raw_segments:

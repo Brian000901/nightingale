@@ -100,6 +100,52 @@ class ShortEditTests(unittest.TestCase):
         self.assertNotIn("reading", result["segments"][1]["words"][0])
         self.assertEqual(result["segments"][2]["words"][0]["reading"], "existing")
 
+    def test_excerpt_refines_only_reliable_lines_in_one_batch(self):
+        lines = ["テスト　確認", "低い　信頼", "範囲　違い"]
+        windows = [(1., 3.), (5., 7.), (9., 11.)]
+        source = [{"text": line, "start": start, "end": end,
+                   "words": [{"word": line, "start": start, "end": end, "estimated": True}]}
+                  for line, (start, end) in zip(lines, windows)]
+        result = {"language": "ja", "segments": source, "lyrics_variant": "matched_recording_excerpt"}
+        candidates = []
+        for line, (start, end), score, shift in zip(lines, windows, (.7, .02, .8), (0., 0., -1.)):
+            candidates.append({"text": line, "words": [
+                {"word": token, "start": start + shift + index, "end": start + shift + index + .75,
+                 "score": score} for index, token in enumerate(line.split())]})
+        model = Mock(return_value={"segments": []})
+        with patch.dict(sys.modules, {
+            "analyzer_compat": types.SimpleNamespace(align_device_for=lambda device: device,
+                                                       align_with_fallback=model, progress=Mock()),
+            "align": types.SimpleNamespace(_map_chars_to_lines_cjk=Mock(return_value=candidates),
+                                            _trim_words_to_vocals=Mock(), _window_segments=Mock()),
+        }), patch.object(short_edit.cjk, "tokenize_for_alignment", side_effect=lambda text, lang: [(text, text)]), \
+             patch.object(short_edit.cjk, "attach_reading"):
+            self.assertIs(short_edit.refine_recording_excerpt(result, np.zeros(16000 * 12), "cpu"), result)
+            short_edit.refine_recording_excerpt(result, np.zeros(16000 * 12), "cpu")
+        model.assert_called_once()
+        self.assertEqual([s["text"] for s in result["segments"]], lines)
+        self.assertEqual([(s["start"], s["end"]) for s in result["segments"]], windows)
+        self.assertEqual([len(s["words"]) for s in result["segments"]], [2, 1, 1])
+        self.assertTrue(result["segments"][1]["words"][0]["estimated"])
+        self.assertTrue(result["segments"][2]["words"][0]["estimated"])
+
+    def test_verified_yrc_excerpt_transfers_original_word_times(self):
+        lines = ["Sample text", "Second line"]
+        timed = [{"text": line, "start": start, "end": start + 2,
+                  "words": [{"word": word, "start": start + index, "end": start + index + 1}
+                            for index, word in enumerate(line.split())]}
+                 for line, start in zip(lines, (4., 8.))]
+        reference = {"same_recording": True, "reference_audio": "reference", "provider": "netease",
+                     "lines": lines, "timing": {"format": "yrc", "duration": 60., "data": "example"}}
+        with patch.dict(sys.modules, {"provider_timing": types.SimpleNamespace(
+            _language=Mock(return_value="en"), _youtube_cc=Mock(), parse_timing=Mock(return_value=timed))}), \
+             patch("audio.load_audio", side_effect=[np.zeros(60 * 16000), np.zeros(30 * 16000)]), \
+             patch.object(short_edit, "_excerpt_offset", return_value=2.):
+            result = short_edit.verify_recording_excerpt([reference], "clip", 30.)
+        self.assertEqual([s["text"] for s in result["segments"]], lines)
+        self.assertEqual([(w["start"], w["end"]) for w in result["segments"][0]["words"]], [(2., 3.), (3., 4.)])
+        self.assertTrue(all(not w.get("estimated") for s in result["segments"] for w in s["words"]))
+
     def test_provenance_and_no_overwrite(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "lyrics.json"

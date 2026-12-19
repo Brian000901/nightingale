@@ -8,6 +8,7 @@ at line one. No original recording timestamps or extra ASR are used.
 import json
 import math
 import os
+import statistics
 import tempfile
 import time
 import unicodedata
@@ -352,17 +353,24 @@ def verify_recording_excerpt(references, original_audio_path, duration, language
                 if start < -0.25 or start >= duration or end <= max(start, 0.0):
                     continue
                 start, end = round(max(0.0, start), 3), round(min(duration, end), 3)
-                # Plain LRC provides real line times; word-level highlighting
-                # would be invented. Preserve the complete line as one unit.
-                segments.append({"text": line["text"], "start": start, "end": end,
-                                 "words": [{"word": line["text"], "start": start, "end": end, "estimated": True}]})
+                words = [{"word": line["text"], "start": start, "end": end, "estimated": True}]
+                if timing["format"] == "yrc":
+                    # The verified recording offset applies to the provider's
+                    # original word timestamps as well. No alignment is needed
+                    # if every word survived trimming to the clip.
+                    shifted = [dict(word, start=round(max(start, word["start"] - offset), 3),
+                                    end=round(min(end, word["end"] - offset), 3)) for word in line["words"]]
+                    if all(word["end"] > word["start"] for word in shifted):
+                        words = shifted
+                segments.append({"text": line["text"], "start": start, "end": end, "words": words})
             if len(segments) < 2:
                 continue
             from multilingual import needs_multilingual, _reading
             if needs_multilingual([s["text"] for s in segments]):
                 language = "mul"
                 for segment in segments:
-                    _reading(segment["words"][0])
+                    for word in segment["words"]:
+                        _reading(word)
             else:
                 language = _language("".join(s["text"] for s in segments), None, language_override)
             print(f"[nightingale:LOG] Verified identical recording excerpt (offset={offset:+.3f}s), "
@@ -405,7 +413,99 @@ def cache_recording_excerpt(path, result):
         print(f"[nightingale:LOG] Could not cache verified recording lyrics: {error}", flush=True)
 
 
-def cached_recording_result(lyrics_data, vocals_path, language_override=None):
+def _excerpt_word_times(source, aligned, require_scores):
+    """Keep only complete, plausible word timings inside the verified cue."""
+    from multilingual import _key as display_key
+
+    words = aligned.get("words", [])
+    if len(words) < 2 or display_key("".join(w["word"] for w in words)) != display_key(source["text"]):
+        return None
+    start, end = source["start"], source["end"]
+    previous = start
+    accepted = []
+    for word in words:
+        a, b = word.get("start"), word.get("end")
+        if (word.get("estimated") or not isinstance(a, (int, float)) or not isinstance(b, (int, float))
+                or not math.isfinite(a + b) or a < start - 0.35 or b > end + 0.35 or a < previous - 0.35):
+            return None
+        a, b = max(start, previous, a), min(end, b)
+        if b - a < 0.015:
+            return None
+        accepted.append(dict(word, start=round(a, 3), end=round(b, 3)))
+        previous = b
+    if accepted[-1]["end"] - accepted[0]["start"] < min(0.10 * len(accepted), 0.5):
+        return None
+    if require_scores:
+        scores = [w.get("score") for w in accepted]
+        if (not all(isinstance(score, (int, float)) and math.isfinite(score) for score in scores)
+                or statistics.median(scores) < 0.10):
+            return None
+    return accepted
+
+
+def refine_recording_excerpt(result, audio, device, cleanup=None):
+    """Refine verified line cues in one batch, retaining uncertain source cues."""
+    if result.get("excerpt_word_alignment"):
+        return result
+    segments = result["segments"]
+    indices = [index for index, segment in enumerate(segments)
+               if len(segment.get("words", [])) == 1 and segment["words"][0].get("estimated")]
+    if not indices:
+        return result
+    lines = [segments[index]["text"] for index in indices]
+    windows = [(segments[index]["start"], segments[index]["end"]) for index in indices]
+    language = result["language"]
+    try:
+        from analyzer_compat import align_device_for, align_with_fallback, progress
+        from audio import ALIGNMENT_SAMPLE_RATE
+        from multilingual import _align_windows, needs_multilingual
+        from align import _map_chars_to_lines_cjk, _trim_words_to_vocals, _window_segments
+
+        # Japanese hiragana CTC gives real acoustic scores and context-aware
+        # readings without Qwen's optional Japanese tokenizer dependency.
+        use_japanese_ctc = language == "ja" and not needs_multilingual(lines) and not any(
+            ch.isascii() and ch.isalpha() for line in lines for ch in line)
+        progress(75, "Aligning words in verified recording excerpt...")
+        if use_japanese_ctc:
+            pairs = [cjk.tokenize_for_alignment(line, "ja") for line in lines]
+            texts = ["".join(reading for _, reading in tokens) for tokens in pairs]
+            raw = _window_segments(texts, windows, len(audio) / ALIGNMENT_SAMPLE_RATE)
+            aligned = align_with_fallback(raw, audio, "ja", align_device_for(device), cleanup,
+                                          model_name=cjk.align_model_for("ja"))
+            candidates = _map_chars_to_lines_cjk(aligned, lines, pairs, [[] for _ in lines],
+                                                 "ja", windows, split_long=False)
+        else:
+            from qwen_align import qwen_align_with_cpu_fallback
+            candidates = _align_windows(lines, audio, windows, qwen_align_with_cpu_fallback, cleanup)
+        _trim_words_to_vocals(candidates, audio)
+    except Exception as error:
+        print(f"[nightingale:LOG] Excerpt word alignment unavailable ({error}); keeping verified lines", flush=True)
+        return result
+
+    refined = 0
+    if len(candidates) == len(indices):
+        for index, candidate in zip(indices, candidates):
+            source = segments[index]
+            if candidate.get("text") != source["text"]:
+                continue
+            words = _excerpt_word_times(source, candidate, use_japanese_ctc)
+            if words is None:
+                continue
+            if language != "mul" and cjk.is_supported_lang(language):
+                for word in words:
+                    word.pop("language", None)
+                    word.pop("reading", None)
+                cjk.attach_reading(words, language, line=source["text"])
+            source["words"] = words
+            refined += 1
+    if refined:
+        result["excerpt_word_alignment"] = True
+    print(f"[nightingale:LOG] Verified excerpt word alignment: {refined}/{len(indices)} lines refined; "
+          f"{len(indices) - refined} kept at source line timing", flush=True)
+    return result
+
+
+def cached_recording_result(lyrics_data, vocals_path, language_override=None, device=None, cleanup=None):
     from audio import load_audio, ALIGNMENT_SAMPLE_RATE
     result = lyrics_data.get("recording_excerpt")
     if not isinstance(result, dict) or not isinstance(result.get("segments"), list):
@@ -413,7 +513,8 @@ def cached_recording_result(lyrics_data, vocals_path, language_override=None):
     segments = result["segments"]
     if not all(isinstance(s, dict) for s in segments) or [s.get("text") for s in segments] != lyrics_data.get("lines"):
         return None
-    duration = len(load_audio(vocals_path)) / ALIGNMENT_SAMPLE_RATE
+    audio = load_audio(vocals_path)
+    duration = len(audio) / ALIGNMENT_SAMPLE_RATE
     if not segments or not all(isinstance(s.get("start"), (float, int))
                                and isinstance(s.get("end"), (float, int))
                                and 0 <= s["start"] < s["end"] <= duration + 0.1 for s in segments):
@@ -421,6 +522,8 @@ def cached_recording_result(lyrics_data, vocals_path, language_override=None):
     if language_override and language_override not in ("auto", "unknown", "und"):
         result = dict(result, language=language_override)
     cjk.fill_recording_excerpt_readings(result)
+    if device is not None:
+        result = refine_recording_excerpt(result, audio, device, cleanup)
     return result
 
 

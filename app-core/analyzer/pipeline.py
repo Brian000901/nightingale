@@ -115,7 +115,7 @@ def transcribe_or_align(
             lyrics_data = json.load(f)
         if lyrics_data.get("recording_excerpt"):
             from short_edit import cached_recording_result
-            result = cached_recording_result(lyrics_data, vocals_path, language_override)
+            result = cached_recording_result(lyrics_data, vocals_path, language_override, device, pre_align_cleanup)
             if result is not None:
                 return result
         verify_remix = lyrics_data.get("verify_remix") is True
