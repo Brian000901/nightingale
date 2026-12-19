@@ -1,5 +1,6 @@
 """Fast regression checks that never download or execute model weights."""
 import contextlib
+from collections import Counter
 from pathlib import Path
 import sys
 import tempfile
@@ -107,6 +108,50 @@ class QwenChunkTests(unittest.TestCase):
             ("ー・！？", "en"),
         ]:
             self.assertEqual(qwen_asr._language_from_text(text, code), code)
+
+    def test_japanese_code_switch_prior_requires_distributed_kana_and_substantial_duration(self):
+        # Two Japanese verses surround a longer English chorus (40% JA).
+        chunks = [(0, 10*SR), (12*SR, 42*SR), (44*SR, 54*SR)]
+        votes = Counter(en=30*SR, ja=20*SR)
+        self.assertEqual(qwen_asr._choose_song_language(votes, [chunks[0], chunks[2]], chunks), "ja")
+        # A model-only JA marker without kana evidence cannot invoke the prior.
+        self.assertEqual(qwen_asr._choose_song_language(votes, [], chunks), "en")
+        # Just one Japanese verse is insufficient, regardless of its length.
+        self.assertEqual(qwen_asr._choose_song_language(votes, [chunks[0]], chunks), "en")
+        # Two brief, separated asides in an English song are insufficient.
+        brief = [(0, 2*SR), (3*SR, 63*SR), (65*SR, 67*SR)]
+        self.assertEqual(qwen_asr._choose_song_language(
+            Counter(en=60*SR, ja=4*SR), [brief[0], brief[2]], brief), "en")
+        # Adjacent fragments within one region do not count as distributed evidence.
+        clustered = [(0, 5*SR), (6*SR, 11*SR), (20*SR, 40*SR), (70*SR, 80*SR)]
+        self.assertEqual(qwen_asr._choose_song_language(
+            Counter(en=30*SR, ja=10*SR), clustered[:2], clustered), "en")
+        # Keep normal ranking for English-only, Chinese, or other multilingual songs.
+        for mixed, expected in [(Counter(en=30*SR), "en"), (Counter(zh=30*SR, ja=20*SR), "zh"),
+                                (Counter(en=30*SR, ja=20*SR, zh=5*SR), "en"),
+                                (Counter(ja=30*SR, en=20*SR), "ja")]:
+            self.assertEqual(qwen_asr._choose_song_language(mixed, [chunks[0], chunks[2]], chunks), expected)
+
+    def test_code_switch_prior_is_used_in_both_asr_and_language_probe(self):
+        chunks = [(0, 10*SR), (12*SR, 36*SR), (38*SR, 48*SR)]
+        audio = np.zeros(48*SR, dtype=np.float32)
+        stubs = {
+            "torch": types.SimpleNamespace(float32="float32"),
+            "transformers": types.SimpleNamespace(AutoProcessor=Mock(), AutoModelForMultimodalLM=Mock()),
+            "gpu": types.SimpleNamespace(gpu_model=lambda _: contextlib.nullcontext([])),
+            "analyzer_compat": types.SimpleNamespace(progress=Mock()),
+            "model_download": types.SimpleNamespace(report_hf_downloads=lambda _: contextlib.nullcontext()),
+        }
+        recognized = [("日本語の確認用文章です", "en"), ("English chorus example", "en"),
+                      ("こちらもテストの文章です", "ja")]
+        with patch.dict(sys.modules, stubs):
+            for language_only in (False, True):
+                with patch.object(qwen_asr, "_recognize", side_effect=recognized):
+                    segments, code = qwen_asr._run(audio, chunks, "cpu", None, language_only=language_only)
+                    self.assertEqual(code, "ja")
+                    self.assertEqual(len(segments), 0 if language_only else 3)
+                with patch.object(qwen_asr, "_recognize", side_effect=recognized):
+                    self.assertEqual(qwen_asr._run(audio, chunks, "cpu", "en", language_only=language_only)[1], "en")
 
     def test_language_only_votes_all_chunks_and_respects_manual_override(self):
         chunks = [(0, 6*SR), (8*SR, 18*SR), (20*SR, 32*SR)]

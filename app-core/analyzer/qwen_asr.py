@@ -8,6 +8,7 @@ from audio import ALIGNMENT_SAMPLE_RATE, detect_pause_chunks
 
 MODEL_ID = "Qwen/Qwen3-ASR-1.7B-hf"
 MAX_CHUNK_SECONDS = 24
+JAPANESE_CODE_SWITCH_MIN_SHARE = 0.25
 LANGUAGES = dict(zip(
     "Chinese English Cantonese Arabic German French Spanish Portuguese Indonesian Italian Korean Russian Thai Vietnamese Japanese Turkish Hindi Malay Dutch Swedish Danish Finnish Polish Czech Filipino Persian Greek Hungarian Macedonian Romanian".lower().split(),
     "zh en yue ar de fr es pt id it ko ru th vi ja tr hi ms nl sv da fi pl cs fil fa el hu mk ro".split(),
@@ -38,6 +39,33 @@ def _language_from_text(text, code):
     if kana >= 3 and kana >= 0.15 * (kana + han) and kana + han >= 0.5 * letters:
         return "ja"
     return code
+
+
+def _choose_song_language(votes, kana_chunks, chunks):
+    """Resolve the English/Japanese ambiguity in mixed-language songs.
+
+    Keep duration-weighted votes as the default. In Japanese songs English
+    refrains are common, so two separate regions with predominantly Japanese
+    text can outweigh a longer English refrain. Require substantial,
+    script-corroborated vocal duration, not just a Japanese word or name.
+    Never apply the prior to Chinese or another language.
+    """
+    dominant = votes.most_common(1)[0][0]
+    if dominant != "en" or set(votes) != {"en", "ja"} or len(kana_chunks) < 2:
+        return dominant
+
+    first = min(start for start, _ in chunks)
+    last = max(end for _, end in chunks)
+    span = max(1, last - first)
+    regions = {min(2, int(3 * ((start + end) / 2 - first) / span))
+               for start, end in kana_chunks}
+    kana_duration = sum(end - start for start, end in kana_chunks)
+    share = kana_duration / sum(votes.values())
+    if len(regions) >= 2 and share >= JAPANESE_CODE_SWITCH_MIN_SHARE:
+        print(f"[nightingale:LOG] Japanese code-switch prior: {len(kana_chunks)} kana-confirmed chunks "
+              f"in {len(regions)} regions, {share:.0%} of recognized duration; en -> ja", flush=True)
+        return "ja"
+    return dominant
 
 
 def _rms(samples):
@@ -119,11 +147,15 @@ def _run(audio, chunks, device, language_override, *, language_only=False):
         progress(58 if language_only else 60,
                  "Detecting language..." if language_only else "Transcribing vocals...")
         votes = Counter()
+        kana_chunks = []
         segments = []
         for index, (start, end) in enumerate(chunks):
             text, code = _recognize(processor, model, audio[start:end], hint)
             if text and not hint:
-                corrected = _language_from_text(text, code)
+                script = _language_from_text(text, None)
+                if script == "ja":
+                    kana_chunks.append((start, end))
+                corrected = script or code
                 if corrected != code:
                     print(f"[nightingale:LOG] Qwen language marker {code!r} corrected to {corrected!r} by kana evidence", flush=True)
                 code = corrected
@@ -146,7 +178,7 @@ def _run(audio, chunks, device, language_override, *, language_only=False):
             totals = ", ".join(f"{code}={count / ALIGNMENT_SAMPLE_RATE:.1f}s"
                                for code, count in votes.most_common())
             print(f"[nightingale:LOG] Qwen3-ASR language votes: {totals}", flush=True)
-            return segments, votes.most_common(1)[0][0]
+            return segments, _choose_song_language(votes, kana_chunks, chunks)
         if segments or language_only:
             raise RuntimeError("Qwen3-ASR could not identify the language; set the song language manually.")
         return [], "unknown"
