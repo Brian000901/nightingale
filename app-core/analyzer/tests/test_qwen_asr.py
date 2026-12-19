@@ -146,7 +146,8 @@ class QwenChunkTests(unittest.TestCase):
                       ("こちらもテストの文章です", "ja")]
         with patch.dict(sys.modules, stubs):
             for language_only in (False, True):
-                with patch.object(qwen_asr, "_recognize", side_effect=recognized):
+                responses = recognized if language_only else recognized + [("English chorus example", "ja")]
+                with patch.object(qwen_asr, "_recognize", side_effect=responses):
                     segments, code = qwen_asr._run(audio, chunks, "cpu", None, language_only=language_only)
                     self.assertEqual(code, "ja")
                     self.assertEqual(len(segments), 0 if language_only else 3)
@@ -168,7 +169,7 @@ class QwenChunkTests(unittest.TestCase):
             with patch.object(qwen_asr, "_recognize", side_effect=recognized) as recognize:
                 self.assertEqual(qwen_asr._run(audio, chunks, "cpu", None, language_only=True), ([], "ja"))
                 self.assertEqual(recognize.call_count, 3)
-            with patch.object(qwen_asr, "_recognize", side_effect=recognized):
+            with patch.object(qwen_asr, "_recognize", side_effect=recognized + [("English test words", "ja")]):
                 segments, code = qwen_asr._run(audio, chunks, "cpu", None)
                 self.assertEqual(code, "ja")
                 self.assertEqual(len(segments), 3)
@@ -200,12 +201,51 @@ class QwenChunkTests(unittest.TestCase):
             with self.subTest(language=code), patch.dict(sys.modules, stubs):
                 recognized = [(first, code), ("A much longer English transcription", "en"),
                               (last, code), ("", "en")]
-                with patch.object(qwen_asr, "_recognize", side_effect=recognized) as recognize:
+                responses = recognized + [("A much longer English transcription", "ja")] if code == "ja" else recognized
+                with patch.object(qwen_asr, "_recognize", side_effect=responses) as recognize:
                     segments, language = qwen_asr._run(audio, chunks, "cpu", None)
                 self.assertEqual(language, code)
-                self.assertEqual(recognize.call_count, len(chunks))
+                self.assertEqual(recognize.call_count, len(chunks) + (code == "ja"))
                 self.assertEqual([(s["start"], s["end"]) for s in segments],
                                  [(0, 8), (10, 22), (24, 32)])
+
+    def test_japanese_retry_reuses_model_and_original_audio_windows(self):
+        chunks = [(0, 20*SR), (20*SR, 40*SR), (40*SR, 60*SR), (60*SR, 80*SR)]
+        audio = np.arange(80*SR, dtype=np.float32)
+        fake_transformers = types.SimpleNamespace(AutoProcessor=Mock(), AutoModelForMultimodalLM=Mock())
+        stubs = {
+            "torch": types.SimpleNamespace(float32="float32"),
+            "transformers": fake_transformers,
+            "gpu": types.SimpleNamespace(gpu_model=lambda _: contextlib.nullcontext([])),
+            "analyzer_compat": types.SimpleNamespace(progress=Mock()),
+            "model_download": types.SimpleNamespace(report_hf_downloads=lambda _: contextlib.nullcontext()),
+        }
+        first = [("An incorrect English recognition", "en"), ("ここでは日本語を話します", "ja"),
+                 ("A genuine English chorus", "en"), ("もう一度テストをします", "ja")]
+        with patch.dict(sys.modules, stubs):
+            with patch.object(qwen_asr, "_recognize", side_effect=first + [
+                ("これは正しい日本語の文章です", "ja"), ("アジェニュインイングリッシュコーラス", "ja")
+            ]) as recognize:
+                segments, code = qwen_asr._run(audio, chunks, "cpu", None)
+            self.assertEqual(code, "ja")
+            self.assertEqual([seg["text"] for seg in segments], [
+                "これは正しい日本語の文章です", first[1][0], first[2][0], first[3][0],
+            ])
+            self.assertEqual([(seg["start"], seg["end"]) for seg in segments], [(0,20),(20,40),(40,60),(60,80)])
+            self.assertEqual([call.args[-1] for call in recognize.call_args_list], [None]*4 + ["ja","ja"])
+            np.testing.assert_array_equal(recognize.call_args_list[4].args[2], audio[:20*SR])
+            np.testing.assert_array_equal(recognize.call_args_list[5].args[2], audio[40*SR:60*SR])
+            fake_transformers.AutoModelForMultimodalLM.from_pretrained.assert_called_once()
+
+        # A real mixed refrain can be mostly Latin by character count, while
+        # still containing meaningful Japanese lyrics.
+        mixed = "An English chorus with a very long test phrase ここにもことばがあります"
+        with patch.dict(sys.modules, stubs), patch.object(qwen_asr, "_recognize", side_effect=first + [
+            ("", "ja"), (mixed, "ja")
+        ]):
+            segments, code = qwen_asr._run(audio, chunks, "cpu", None)
+            self.assertEqual(segments[0]["text"], first[0][0])
+            self.assertEqual(segments[2]["text"], mixed)
 
     def test_hf_inference_uses_generated_tokens_and_language(self):
         class Batch(dict):
@@ -256,6 +296,64 @@ class IntegrationTests(unittest.TestCase):
                         return {"segments": [], "language": "en"}
                     align.side_effect = check
                     self.assertEqual(transcribe.transcribe_vocals("fake", "original", "cuda")["language"], "en")
+            finally:
+                sys.modules.pop("transcribe", None)
+
+    def test_japanese_alignment_keeps_english_chunks_in_order_with_spaces(self):
+        gpu = types.SimpleNamespace(hard_free_gpu=Mock())
+        compat = types.SimpleNamespace(progress=Mock(), align_with_fallback=Mock(),
+                                       get_align_backend=lambda: "wav2vec2")
+        raw = [
+            {"text": "テスト", "start": 0, "end": 2},
+            {"text": "real English words", "start": 2, "end": 4},
+            {"text": "おわり", "start": 4, "end": 6},
+        ]
+        def fake_align(segments, audio, lang, device, cleanup, model_name=None):
+            return {"segments": [
+                dict(seg, words=[{"word": word, "start": seg["start"] + index * 0.4,
+                                  "end": seg["start"] + (index + 1) * 0.4}
+                                 for index, word in enumerate(seg["text"].split())])
+                for seg in segments
+            ]}
+        compat.align_with_fallback.side_effect = fake_align
+        with patch.dict(sys.modules, {"gpu": gpu, "analyzer_compat": compat}):
+            import transcribe
+            try:
+                with patch.object(transcribe.cjk, "to_alignment_text", side_effect=lambda text, lang: text), \
+                     patch.object(transcribe, "_retokenize_cjk", side_effect=lambda raw, aligned, lang: [
+                         word for seg in aligned for word in seg["words"]
+                     ]):
+                    result = transcribe._align_and_build(raw, np.zeros(6*SR), "ja", "cpu")
+                self.assertEqual(result["language"], "ja")
+                self.assertEqual([seg["text"] for seg in result["segments"]],
+                                 ["テスト", "real English words", "おわり"])
+                self.assertEqual([seg["start"] for seg in result["segments"]], [0,2,4])
+                self.assertEqual([call.args[2] for call in compat.align_with_fallback.call_args_list], ["ja", "en"])
+                self.assertEqual(len(compat.align_with_fallback.call_args_list[0].args[0]), 2)
+                self.assertFalse(transcribe._english_only("？！42"))
+                self.assertFalse(transcribe._english_only("English と日本語"))
+                self.assertTrue(transcribe._english_only("Ｅｎｇｌｉｓｈ！"))
+            finally:
+                sys.modules.pop("transcribe", None)
+
+    def test_recognized_japanese_cannot_succeed_with_no_timed_lyrics(self):
+        gpu = types.SimpleNamespace(hard_free_gpu=Mock())
+        compat = types.SimpleNamespace(progress=Mock(), align_with_fallback=Mock(),
+                                       get_align_backend=lambda: "wav2vec2")
+        with patch.dict(sys.modules, {"gpu": gpu, "analyzer_compat": compat}):
+            import transcribe
+            try:
+                with patch.object(transcribe.cjk, "to_alignment_text", return_value=""):
+                    with self.assertRaisesRegex(RuntimeError, "No recognized lyrics"):
+                        transcribe._align_and_build([{"text": "！？", "start": 0, "end": 2}],
+                                                   np.zeros(2*SR), "ja", "cpu")
+                compat.align_with_fallback.assert_not_called()
+                compat.align_with_fallback.return_value = {"segments": [
+                    {"text": "English example", "start": 0, "end": 2, "words": [{"word": "English"}]}
+                ]}
+                with self.assertRaisesRegex(RuntimeError, "Could not align any"):
+                    transcribe._align_and_build([{"text": "English example", "start": 0, "end": 2}],
+                                               np.zeros(2*SR), "ja", "cpu")
             finally:
                 sys.modules.pop("transcribe", None)
 

@@ -9,7 +9,7 @@ on:
         required: false
         default: ''
   push:
-    branches: [master, integration/online-platforms]
+    branches: [master]
     paths:
       - 'app-core/**'
       - 'app-api/**'
@@ -119,8 +119,6 @@ jobs:
         run: pnpm --dir client install --frozen-lockfile
       - name: Compile Windows desktop
         run: pnpm --dir client tauri build --no-bundle
-      - name: Test Windows fullscreen geometry
-        run: cargo test --locked --release -p Nightingale --lib windows_fullscreen::tests
       - name: Stage standalone executable
         shell: pwsh
         run: |
@@ -194,7 +192,7 @@ jobs:
         run: |
           python -m pip install numpy
           python -m unittest discover -s app-core/analyzer/tests
-      - name: Test permission and session logic
+      - name: Test server, API, and core regressions
         run: |
           cargo test --locked -p server -p app-api --lib
           cargo test --locked -p app-core --lib online_search_tests

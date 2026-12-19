@@ -149,6 +149,7 @@ def _run(audio, chunks, device, language_override, *, language_only=False):
         votes = Counter()
         kana_chunks = []
         segments = []
+        english_chunks = []
         for index, (start, end) in enumerate(chunks):
             text, code = _recognize(processor, model, audio[start:end], hint)
             if text and not hint:
@@ -164,11 +165,14 @@ def _run(audio, chunks, device, language_override, *, language_only=False):
                 # unlike text lengths, which vary by writing system.
                 votes[code] += end - start
             if text and not language_only:
-                segments.append({
+                segment = {
                     "text": text,
                     "start": start / ALIGNMENT_SAMPLE_RATE,
                     "end": end / ALIGNMENT_SAMPLE_RATE,
-                })
+                }
+                segments.append(segment)
+                if code == "en":
+                    english_chunks.append((segment, start, end))
             if not language_only:
                 progress(60 + int(14 * (index+1) / len(chunks)),
                          f"Qwen3-ASR: {index+1}/{len(chunks)} audio chunks")
@@ -178,7 +182,28 @@ def _run(audio, chunks, device, language_override, *, language_only=False):
             totals = ", ".join(f"{code}={count / ALIGNMENT_SAMPLE_RATE:.1f}s"
                                for code, count in votes.most_common())
             print(f"[nightingale:LOG] Qwen3-ASR language votes: {totals}", flush=True)
-            return segments, _choose_song_language(votes, kana_chunks, chunks)
+            language = _choose_song_language(votes, kana_chunks, chunks)
+            if language == "ja" and english_chunks and not language_only:
+                # An English marker may mean misrecognized Japanese singing,
+                # or a genuine English/mixed refrain. Retry in the same model
+                # residency, without changing the original time windows.
+                from hallucination import is_hallucination
+                accepted = 0
+                for segment, start, end in english_chunks:
+                    progress(74, "Checking possible Japanese/English code-switching...")
+                    retry_text, _ = _recognize(processor, model, audio[start:end], "ja")
+                    normalized = unicodedata.normalize("NFKC", retry_text)
+                    # Also accept substantial hiragana in a mixed refrain,
+                    # even if English letters outnumber Japanese characters.
+                    # A bare katakana rendering of English is not sufficient.
+                    hiragana = sum("ぁ" <= ch <= "ゖ" for ch in normalized)
+                    if (hiragana >= 6 or (_language_from_text(normalized, None) == "ja" and hiragana >= 3)) \
+                            and not is_hallucination({"text": retry_text}):
+                        segment["text"] = retry_text
+                        accepted += 1
+                print(f"[nightingale:LOG] Japanese ASR retry: replaced {accepted}/{len(english_chunks)} "
+                      "English-marked chunks; other text retained", flush=True)
+            return segments, language
         if segments or language_only:
             raise RuntimeError("Qwen3-ASR could not identify the language; set the song language manually.")
         return [], "unknown"

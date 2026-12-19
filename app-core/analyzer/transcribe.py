@@ -210,6 +210,96 @@ def _filter_hallucinations(raw_segments: list[dict], duration_secs: float) -> li
     return good_segments
 
 
+def _english_only(text: str) -> bool:
+    # Do not confuse punctuation-only, numeric, or mixed-script chunks with
+    # English. Normalize full-width Latin letters for classification only.
+    letters = [ch for ch in unicodedata.normalize("NFKC", text) if ch.isalpha()]
+    return bool(letters) and all(ch.isascii() for ch in letters)
+
+
+def _align_japanese_with_english(raw_segments, audio, device, pre_align_cleanup):
+    """Align separate English chunks with English CTC, not the kana model.
+
+    Batch each language to load its model only once. Rebuild chronological
+    contiguous groups independently so short lines never merge across a
+    language change, and English words retain spaces.
+    """
+    from wav2vec2_align import NoAlignmentError
+
+    groups = []
+    for seg in raw_segments:
+        lang = "en" if _english_only(seg.get("text", "")) else "ja"
+        if not groups or groups[-1][0] != lang:
+            groups.append((lang, []))
+        groups[-1][1].append(seg)
+
+    output = []
+    skipped_windows = 0
+    for lang in ("ja", "en"):
+        selected = [group for group_lang, group in groups if group_lang == lang]
+        if not selected:
+            continue
+        prepared = []
+        lengths = []
+        for group in selected:
+            count = 0
+            for seg in group:
+                if lang == "ja":
+                    text = cjk.to_alignment_text(seg.get("text", ""), lang)
+                    if not text:
+                        continue
+                    seg = dict(seg, _orig_text=seg["text"], text=text)
+                else:
+                    seg = dict(seg, text=unicodedata.normalize("NFKC", seg["text"]))
+                prepared.append(seg)
+                count += 1
+            lengths.append(count)
+        if not prepared:
+            continue
+        progress(75, f"Preparing word alignment (lang={lang})...")
+        try:
+            result = align_with_fallback(
+                prepared, audio, lang, device, pre_align_cleanup,
+                model_name=cjk.align_model_for(lang),
+            )
+        except NoAlignmentError as error:
+            print(f"[nightingale:LOG] {lang} code-switch alignment failed: {error}", flush=True)
+            skipped_windows += len(prepared)
+            continue
+        aligned = result.get("segments", [])
+        if len(aligned) != len(prepared):
+            # The CTC contract is one output entry per input window.
+            # Do not pair text with a different chunk's timestamps.
+            raise RuntimeError(f"{lang} alignment returned an unexpected number of segments")
+        cursor = 0
+        for count in lengths:
+            source = prepared[cursor:cursor + count]
+            timings = aligned[cursor:cursor + count]
+            cursor += count
+            # No acoustic anchors means no karaoke timing for this window.
+            # Avoid inventing timestamps across an entirely failed chunk.
+            pairs = [(raw, timed) for raw, timed in zip(source, timings)
+                     if any(w.get("start") is not None and w.get("end") is not None
+                            for w in timed.get("words", []))]
+            skipped_windows += count - len(pairs)
+            if not pairs:
+                continue
+            source, timings = map(list, zip(*pairs))
+            if lang == "ja":
+                words = _retokenize_cjk(source, timings, lang)
+            else:
+                _recover_dropped_words(source, timings)
+                words = remove_hallucinated_words(_interpolate_words(timings))
+            output.extend(_build_segments(words, is_cjk=(lang == "ja")))
+    output.sort(key=lambda seg: seg["start"])
+    if not output:
+        raise RuntimeError("Could not align any recognized Japanese or English lyrics")
+    print(f"[nightingale:LOG] Japanese/English alignment: {len(output)} display segments, "
+          f"{skipped_windows} windows without acoustic timing", flush=True)
+    progress(90, f"Transcription complete: {len(output)} segments, lang=ja")
+    return {"language": "ja", "segments": output}
+
+
 def _align_and_build(raw_segments: list[dict], audio, language: str, device: str, pre_align_cleanup=None) -> dict:
     """Run forced alignment, interpolate unaligned words, and build final segments."""
     align_device = "cpu" if device == "mps" else device
@@ -225,6 +315,9 @@ def _align_and_build(raw_segments: list[dict], audio, language: str, device: str
             "[nightingale:LOG] Qwen alignment unavailable; falling back to wav2vec2 path",
             flush=True,
         )
+
+    if language == "ja" and any(_english_only(seg.get("text", "")) for seg in raw_segments):
+        return _align_japanese_with_english(raw_segments, audio, align_device, pre_align_cleanup)
 
     if is_cjk:
         cleaned: list[dict] = []
@@ -244,6 +337,8 @@ def _align_and_build(raw_segments: list[dict], audio, language: str, device: str
             flush=True,
         )
 
+    if not raw_segments:
+        raise RuntimeError(f"No recognized lyrics can be aligned with language {language}")
     total_input_words = sum(len(s.get("text", "").split()) for s in raw_segments)
     print(f"[nightingale:LOG] Pre-alignment: {len(raw_segments)} segments, {total_input_words} words total", flush=True)
 
@@ -281,6 +376,8 @@ def _align_and_build(raw_segments: list[dict], audio, language: str, device: str
         except Exception as e:
             print(f"[nightingale:LOG] BERT refinement failed ({e}); retaining wav2vec2 timing", flush=True)
 
+    if not segments:
+        raise RuntimeError(f"No timed lyrics recovered for language {language}")
     progress(90, f"Transcription complete: {len(segments)} segments, lang={language}")
     if segments:
         print(f"[nightingale:LOG] First segment: '{segments[0]['text'][:100]}'", flush=True)
@@ -334,6 +431,8 @@ def _align_and_build_qwen(raw_segments: list[dict], audio, language: str, pre_al
 
     all_words = remove_hallucinated_words(all_words)
     segments = _build_segments(all_words, is_cjk=cjk.is_cjk(language))
+    if not segments:
+        return None
     progress(90, f"Transcription complete: {len(segments)} segments, lang={language}")
     if segments:
         print(f"[nightingale:LOG] First segment: '{segments[0]['text'][:100]}'", flush=True)
