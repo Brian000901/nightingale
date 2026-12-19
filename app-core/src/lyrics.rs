@@ -119,7 +119,6 @@ struct LyricsSearchHints {
     online: bool,
     remix_fallback: bool,
     short_edit_fallback: bool,
-    mugen_reference: bool,
     short_recording: bool,
 }
 
@@ -654,7 +653,7 @@ impl LyricsSearchHints {
         }
         push_title(&mut titles, title);
         Self { titles, translated_titles, artists, primary_pair, reverse_pair, uploader: artist.to_owned(),
-            vocal_credits: Vec::new(), album: album.to_owned(), duration, online, remix_fallback: false, short_edit_fallback: false, mugen_reference: false, short_recording: false }
+            vocal_credits: Vec::new(), album: album.to_owned(), duration, online, remix_fallback: false, short_edit_fallback: false, short_recording: false }
     }
 
     fn from_song(song: &Song) -> Self {
@@ -771,8 +770,7 @@ impl LyricsSearchHints {
     }
 
     fn primary_title_matches(&self, title: &str) -> bool {
-        let title = if self.mugen_reference { strip_edit_tag(strip_edit_tag(title, full_edit_tag), short_edit_tag) }
-            else if self.short_edit_fallback { strip_edit_tag(title, full_edit_tag) }
+        let title = if self.short_edit_fallback { strip_edit_tag(title, full_edit_tag) }
             else if self.short_recording { strip_edit_tag(title, short_edit_tag) } else { title };
         let key = track_key(title);
         self.titles.iter().any(|hint| track_key(hint) == key)
@@ -780,7 +778,7 @@ impl LyricsSearchHints {
 
     fn pair_matches(&self, result: &LrclibCandidate, pair: &(String, String)) -> bool {
         let (title, artist) = pair;
-        if self.remix_fallback || self.short_edit_fallback || self.mugen_reference || result.instrumental
+        if self.remix_fallback || self.short_edit_fallback || result.instrumental
             || track_key(title) != track_key(&result.track_name)
             || !self.duration.is_finite() || self.duration <= 0.0
             || !result.duration_secs.is_finite() || result.duration_secs <= 0.0
@@ -808,8 +806,7 @@ impl LyricsSearchHints {
     }
 
     fn title_similarity(&self, title: &str) -> u32 {
-        let title = if self.mugen_reference { strip_edit_tag(strip_edit_tag(title, full_edit_tag), short_edit_tag) }
-            else if self.short_edit_fallback { strip_edit_tag(title, full_edit_tag) }
+        let title = if self.short_edit_fallback { strip_edit_tag(title, full_edit_tag) }
             else if self.short_recording { strip_edit_tag(title, short_edit_tag) } else { title };
         let key = track_key(title);
         self.titles.iter().chain(self.reverse_pair.iter().map(|pair| &pair.0))
@@ -837,13 +834,6 @@ impl LyricsSearchHints {
         if !self.primary_title_matches(&result.track_name) { return false; }
         let delta = (self.duration - result.duration_secs).abs();
         let artist = self.artist_matches(&result.artist_name);
-        if self.mugen_reference {
-            let base = strip_edit_tag(strip_edit_tag(&result.track_name, full_edit_tag), short_edit_tag);
-            let key = track_key(base);
-            return !result.instrumental && !version_label(base)
-                && (artist || (self.vocal_credits.is_empty() && key.chars().count() >= 5
-                    && self.titles.first().is_some_and(|t| track_key(strip_edit_tag(t, short_edit_tag)) == key)));
-        }
         if self.short_edit_fallback {
             // A longer recording is only a reference for independent ASR
             // verification. Never mark the shorter recording instrumental.
@@ -972,7 +962,7 @@ impl LyricsSearchHints {
 
     fn confident(&self, candidate: &LrclibCandidate) -> bool {
         !candidate.instrumental && self.candidate_artist_matches(candidate)
-            && (self.remix_fallback || self.short_edit_fallback || self.mugen_reference || (self.duration - candidate.duration_secs).abs() <= 8.0)
+            && (self.remix_fallback || self.short_edit_fallback || (self.duration - candidate.duration_secs).abs() <= 8.0)
     }
 
 }
@@ -1412,7 +1402,6 @@ pub(crate) enum AutomaticLyrics {
 pub(crate) struct ShortEditSearch {
     hints: LyricsSearchHints,
     queries: Vec<SearchQuery>,
-    mugen_only: bool,
 }
 
 pub(crate) struct PendingShortEdit {
@@ -1428,27 +1417,23 @@ impl ShortEditSearch {
         let path = dir.path().join("references.json");
         let worker_dir = dir.clone();
         let worker_path = path.clone();
-        // Search all three providers concurrently. Preserve provider priority
+        // Search both providers concurrently. Preserve provider priority
         // at verification time, rather than cancelling the lower candidates.
         let _worker = std::thread::Builder::new().name("short-edit-lyrics".into()).spawn(move || {
             let cancel = AtomicBool::new(false);
-            let ShortEditSearch { hints, queries, mugen_only } = self;
-            let mut mugen_hints = hints.clone();
-            mugen_hints.mugen_reference = true;
+            let ShortEditSearch { hints, queries } = self;
             let candidates = std::thread::scope(|scope| {
                 let hints = &hints;
                 let queries = &queries;
                 let cancel = &cancel;
-                let mugen_hints = &mugen_hints;
-                [LyricsProvider::Netease, LyricsProvider::Lrclib, LyricsProvider::Mugen]
-                    .into_iter().filter(|provider| !mugen_only || *provider == LyricsProvider::Mugen)
-                    .map(|provider| (provider, scope.spawn(move || fetch_provider(provider,
-                        if provider == LyricsProvider::Mugen { mugen_hints } else { hints }, queries, cancel))))
+                [LyricsProvider::Netease, LyricsProvider::Lrclib]
+                    .into_iter()
+                    .map(|provider| (provider, scope.spawn(move || fetch_provider(provider, hints, queries, cancel))))
                     .collect::<Vec<_>>().into_iter().filter_map(|(provider, worker)| {
                         match worker.join() {
                             Ok(Some(FoundLyrics::Lines(FetchedLyrics { lines, .. }))) =>
                                 Some(serde_json::json!({"provider": provider.provenance(), "lines": lines,
-                                    "variant": if mugen_only { "reference" } else { "short_edit" }})),
+                                    "variant": "short_edit"})),
                             _ => None,
                         }
                     }).collect::<Vec<_>>()
@@ -1522,11 +1507,9 @@ pub(crate) fn fetch_automatic_lyrics(song: &Song, cache: &CacheDir) -> Option<Au
         }
     }
     if let Some(path) = from_cc(true) { return Some(AutomaticLyrics::Lyrics(path)); }
-    let short = hints.short_edit_hints(&song.title, &song.artist, track);
-    let mugen_only = short.is_none();
-    let hints = short.unwrap_or(hints);
+    let hints = hints.short_edit_hints(&song.title, &song.artist, track)?;
     let queries = hints.search_queries(hints.titles.first()?, &song.artist);
-    Some(AutomaticLyrics::ShortEdit(ShortEditSearch { hints, queries, mugen_only }))
+    Some(AutomaticLyrics::ShortEdit(ShortEditSearch { hints, queries }))
 }
 
 // NetEase's public web endpoints are informal, so a timeout, denial, bad
@@ -1568,14 +1551,13 @@ fn netease_original_lines(value: &serde_json::Value) -> Option<Vec<String>> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LyricsProvider { Netease, Lrclib, Mugen }
+enum LyricsProvider { Netease, Lrclib }
 
 impl LyricsProvider {
     fn provenance(self) -> &'static str {
         match self {
             Self::Netease => "netease",
             Self::Lrclib => "lrclib",
-            Self::Mugen => "mugen",
         }
     }
 
@@ -1584,8 +1566,6 @@ impl LyricsProvider {
             Self::Netease => format!("https://music.163.com/api/search/get/web?s={}&type=1&limit=20&offset=0",
                 urlencoding::encode(&query.keyword())),
             Self::Lrclib => format!("https://lrclib.net/api/search?{}", query.lrclib()),
-            Self::Mugen => format!("https://kara.moe/api/karas/search?filter={}&size=20&safeOnly=true",
-                urlencoding::encode(&query.keyword())),
         }
     }
 }
@@ -1593,7 +1573,6 @@ impl LyricsProvider {
 struct SearchRecord {
     id: String,
     candidate: LrclibCandidate,
-    japanese: bool,
     timing: Option<serde_json::Value>,
 }
 
@@ -1621,73 +1600,6 @@ fn provider_json(provider: LyricsProvider, agent: &ureq::Agent, url: &str) -> Re
     request.call()?.into_body().read_json()
 }
 
-fn mugen_tags<'a>(value: &'a serde_json::Value, field: &str) -> impl Iterator<Item = &'a str> {
-    value.get(field).and_then(|v| v.as_array()).into_iter().flatten()
-        .flat_map(|tag| {
-            tag.as_str().into_iter().chain(tag.get("name").and_then(|name| name.as_str()).into_iter()
-                .chain(tag.get("i18n").and_then(|v| v.as_object())
-                    .into_iter().flat_map(|names| names.values()).filter_map(|v| v.as_str()))
-                .chain(tag.get("aliases").and_then(|v| v.as_array())
-                    .into_iter().flatten().filter_map(|v| v.as_str())))
-        })
-}
-
-fn mugen_records(value: &serde_json::Value, hints: &LyricsSearchHints) -> Vec<SearchRecord> {
-    value.get("content").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|kara| {
-        let id = kara.get("kid")?.as_str()?;
-        if id.len() != 36 || !id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') { return None; }
-        if kara.get("flag_sensitive_content").and_then(|v| v.as_bool()) == Some(true) { return None; }
-        let titles = kara.get("titles")?.as_object()?;
-        let default_title = kara.get("titles_default_language").and_then(|v| v.as_str())
-            .and_then(|lang| titles.get(lang)).and_then(|v| v.as_str());
-        // Do not turn a separately tagged remix or cover into an original
-        // merely because the title in another language omits its qualifier.
-        if mugen_tags(kara, "versions").any(|tag| matches!(match_key(tag).as_str(), "offvocal" | "instrumental")) {
-            return None;
-        }
-        let tagged_version = mugen_tags(kara, "versions").any(|tag|
-            version_label(tag) && !matches!(match_key(tag).as_str(), "fullversion" | "fullver"));
-        let has_version = tagged_version || default_title.is_some_and(version_label);
-        let title = titles.values().filter_map(|v| v.as_str())
-            .chain(kara.get("titles_aliases").and_then(|v| v.as_array())
-                .into_iter().flatten().filter_map(|v| v.as_str()))
-            .filter(|title| !has_version || version_label(title))
-            .max_by_key(|title| hints.title_similarity(title))?;
-        let artists = mugen_tags(kara, "singers").chain(mugen_tags(kara, "singergroups"))
-            .collect::<Vec<_>>().join(" + ");
-        let japanese = mugen_tags(kara, "langs").any(|lang| matches!(lang.to_ascii_lowercase().as_str(), "japanese" | "jpn" | "ja"))
-            || (kara.get("langs").and_then(|v| v.as_array()).is_none_or(|v| v.is_empty())
-                && kara.get("titles_default_language").and_then(|v| v.as_str()) == Some("jpn"));
-        Some(SearchRecord {
-            id: id.into(), japanese, timing: None,
-            candidate: LrclibCandidate { track_name: title.into(), artist_name: artists,
-                album_name: String::new(), duration_secs: kara.get("duration")?.as_f64()?,
-                instrumental: false, lines: Vec::new(), synced_lyrics: None, plain_lyrics: None },
-        })
-    }).collect()
-}
-
-// The language tag is not a script guarantee. Inspect the actual lyrics:
-// reject romanized-only Japanese, but keep original-script mixed lines.
-fn mugen_original_lines(value: &serde_json::Value, japanese: bool) -> Option<Vec<String>> {
-    let lines: Vec<String> = value.get("lyrics")?.as_array()?.iter().filter_map(|line| {
-        let full: String = line.get("fullText").and_then(|v| v.as_array()).into_iter().flatten()
-            .filter(|syllable| !syllable.get("drawing").and_then(|v| v.as_array()).is_some_and(|v| !v.is_empty()))
-            .filter_map(|syllable| syllable.get("text")?.as_str())
-            .filter(|text| !text.starts_with("#|") && !text.starts_with("#｜"))
-            .map(|text| text.split(['|', '｜']).next().unwrap_or_default()).collect();
-        let text = if full.trim().is_empty() { line.get("text")?.as_str() } else { &full };
-        let text = text.trim();
-        (!text.is_empty()).then(|| text.to_owned())
-    }).collect();
-    if japanese && !lines.iter().any(|line| contains_cjk(line)) {
-        info!("[lyrics] Ignoring romanized-only Japanese Mugen lyrics");
-        return None;
-    }
-    if lines.len() < 2 || lines.iter().map(|line| line.chars().count()).sum::<usize>() < 12 { return None; }
-    Some(lines)
-}
-
 fn lrclib_timing(value: &serde_json::Value) -> Option<serde_json::Value> {
     let data = value.get("lyricsfile")?.as_str()?;
     if value.get("hasWordSync").and_then(|v| v.as_bool()) != Some(true)
@@ -1703,16 +1615,15 @@ fn lyric_timing_fits(candidate: &LrclibCandidate, duration: f64) -> bool {
         .is_none_or(|last| last <= duration + 4.0)
 }
 
-fn search_records(provider: LyricsProvider, value: serde_json::Value, hints: &LyricsSearchHints) -> Vec<SearchRecord> {
+fn search_records(provider: LyricsProvider, value: serde_json::Value) -> Vec<SearchRecord> {
     match provider {
         LyricsProvider::Netease => netease_search_records(&value).into_iter().map(|(id, candidate)|
-            SearchRecord { id: id.to_string(), candidate, japanese: false, timing: None }).collect(),
+            SearchRecord { id: id.to_string(), candidate, timing: None }).collect(),
         LyricsProvider::Lrclib => value.as_array().into_iter().flatten().filter_map(|value| {
             let candidate = parse_lyric_candidate(serde_json::from_value(value.clone()).ok()?)?;
             Some(SearchRecord { id: value.get("id").and_then(|v| v.as_u64()).map(|id| id.to_string())
-                .unwrap_or_default(), candidate, japanese: false, timing: lrclib_timing(value) })
+                .unwrap_or_default(), candidate, timing: lrclib_timing(value) })
         }).collect(),
-        LyricsProvider::Mugen => mugen_records(&value, hints),
     }
 }
 
@@ -1738,14 +1649,12 @@ fn search_provider(provider: LyricsProvider, agent: &ureq::Agent, hints: &Lyrics
                 break;
             }
         };
-        for record in search_records(provider, value, hints) {
-            let reference = hints.short_edit_fallback || hints.mugen_reference || hints.remix_fallback;
+        for record in search_records(provider, value) {
+            let reference = hints.short_edit_fallback || hints.remix_fallback;
             if !reference && provider == LyricsProvider::Lrclib && !lyric_timing_fits(&record.candidate, hints.duration) {
                 info!(track=%record.candidate.track_name, "[lyrics] Reject mismatched timed recording; may verify as reference");
                 continue;
             }
-            if !reference && provider == LyricsProvider::Mugen
-                && (record.candidate.duration_secs - hints.duration).abs() > 3.0 { continue; }
             if !results.iter().any(|old| {
                 if !record.id.is_empty() { old.id == record.id }
                 else {
@@ -1778,7 +1687,7 @@ fn fetch_provider(provider: LyricsProvider, hints: &LyricsSearchHints, queries: 
     let eligible = records.iter().filter(|r| {
         let c = &r.candidate;
         hints.acceptable(c) && !c.instrumental && track_key(&c.track_name) == track_key(&best.track_name)
-            && (hints.remix_fallback || hints.mugen_reference || (c.duration_secs - best.duration_secs).abs() <= 8.0)
+            && (hints.remix_fallback || (c.duration_secs - best.duration_secs).abs() <= 8.0)
             && (artist_parts(&c.artist_name).iter().any(|a| artist_parts(&best.artist_name).iter().any(|b| match_key(a) == match_key(b)))
                 || (c.artist_name == best.artist_name && c.duration_secs == best.duration_secs))
     });
@@ -1794,13 +1703,9 @@ fn fetch_provider(provider: LyricsProvider, hints: &LyricsSearchHints, queries: 
                             .filter(|line| !line.trim().is_empty()).collect())
                 } else { Some(candidate.lines.clone()) }
             }
-            LyricsProvider::Netease | LyricsProvider::Mugen => {
+            LyricsProvider::Netease => {
                 if started.elapsed() >= Duration::from_secs(22) { break; }
-                let url = match provider {
-                    LyricsProvider::Netease => format!("https://music.163.com/api/song/lyric?id={}&lv=1&yv=1", record.id),
-                    LyricsProvider::Mugen => format!("https://kara.moe/api/karas/{}", record.id),
-                    LyricsProvider::Lrclib => unreachable!(),
-                };
+                let url = format!("https://music.163.com/api/song/lyric?id={}&lv=1&yv=1", record.id);
                 let value = match provider_json(provider, &agent, &url) {
                     Ok(value) => value,
                     Err(e) => {
@@ -1809,27 +1714,16 @@ fn fetch_provider(provider: LyricsProvider, hints: &LyricsSearchHints, queries: 
                         break;
                     }
                 };
-                match provider {
-                    LyricsProvider::Netease => {
-                        timing = value.pointer("/yrc/lyric").and_then(|v| v.as_str())
-                            .filter(|v| !v.trim().is_empty() && v.len() <= 1024 * 1024)
-                            .map(|v| serde_json::json!({"format": "yrc", "data": v}));
-                        if !hints.short_edit_fallback && !hints.remix_fallback
-                            && value.pointer("/lrc/lyric").and_then(|v| v.as_str())
-                                .and_then(|v| lrc::parse_lrc(v).ok())
-                                .and_then(|v| v.segments.last().map(|seg| seg.start))
-                                .is_some_and(|last| last > hints.duration + 4.0) {
-                            None
-                        } else { netease_original_lines(&value) }
-                    }
-                    LyricsProvider::Mugen => {
-                        timing = value.get("lyrics").filter(|v| v.is_array())
-                            .map(|v| serde_json::json!({"format": "mugen", "data": v,
-                                "language_hint": if record.japanese { "ja" } else { "" }}));
-                        mugen_original_lines(&value, record.japanese)
-                    },
-                    LyricsProvider::Lrclib => None,
-                }
+                timing = value.pointer("/yrc/lyric").and_then(|v| v.as_str())
+                    .filter(|v| !v.trim().is_empty() && v.len() <= 1024 * 1024)
+                    .map(|v| serde_json::json!({"format": "yrc", "data": v}));
+                if !hints.short_edit_fallback && !hints.remix_fallback
+                    && value.pointer("/lrc/lyric").and_then(|v| v.as_str())
+                        .and_then(|v| lrc::parse_lrc(v).ok())
+                        .and_then(|v| v.segments.last().map(|seg| seg.start))
+                        .is_some_and(|last| last > hints.duration + 4.0) {
+                    None
+                } else { netease_original_lines(&value) }
             }
         };
         if let Some(lines) = lines.filter(|lines| !lines.is_empty()) {
@@ -1853,7 +1747,7 @@ fn parallel_providers<T: Send, F: Fn(LyricsProvider, &AtomicBool) -> Option<T> +
     std::thread::scope(|scope| {
         let fetch = &fetch;
         let cancel = &cancel;
-        let workers = [LyricsProvider::Netease, LyricsProvider::Lrclib, LyricsProvider::Mugen]
+        let workers = [LyricsProvider::Netease, LyricsProvider::Lrclib]
             .map(|provider| (provider, scope.spawn(move || fetch(provider, cancel))));
         let mut selected = None;
         for (provider, worker) in workers {
@@ -1935,10 +1829,6 @@ mod lrclib_search_tests {
         assert!(!lyric_timing_fits(&wrong, 90.0));
         let full = normal.short_edit_hints(raw, "Example Channel", None).unwrap();
         assert!(full.acceptable(&candidate("Synthetic Test Song", "Example Singer", 254.0)));
-        let mut reference = normal.clone();
-        reference.mugen_reference = true;
-        assert!(reference.acceptable(&candidate("Synthetic Test Song", "Example Singer", 70.0)));
-        assert!(!reference.acceptable(&candidate("Synthetic Test Song", "Another Singer", 70.0)));
     }
 
     #[test]
@@ -2232,7 +2122,7 @@ mod lrclib_search_tests {
         let queries = original.search_queries("$・¥・€", "Test Singer");
         let query = &queries[0];
         assert_eq!(query.keyword(), "$・¥・€");
-        for provider in [LyricsProvider::Netease, LyricsProvider::Lrclib, LyricsProvider::Mugen] {
+        for provider in [LyricsProvider::Netease, LyricsProvider::Lrclib] {
             assert!(provider.search_url(query).contains(&*urlencoding::encode("$・¥・€")));
         }
         let japanese = LyricsSearchHints::new("リスポーン！！", "角巻わため", "", 207.0, true);
@@ -2240,40 +2130,8 @@ mod lrclib_search_tests {
     }
 
     #[test]
-    fn mugen_uses_title_and_singer_metadata_and_extracts_only_base_text() {
-        let hints = LyricsSearchHints::new("リスポーン！！", "角巻わため", "", 207.0, true);
-        let value = json!({"content": [{
-            "kid": "12345678-1234-1234-1234-123456789abc",
-            "titles": {"jpn": "リスポーン!!", "qro": "Respawn!!"},
-            "titles_default_language": "jpn", "singers": [{"name": "Watame Tsunomaki",
-                "i18n": {"jpn": "角巻わため", "eng": "Watame Tsunomaki"}}],
-            "duration": 210, "langs": [{"name": "Japanese"}]
-        }, {
-            "kid": "12345678-1234-1234-1234-123456789abd",
-            "titles": {"jpn": "リスポーン!!"}, "duration": 210,
-            "versions": [{"name": "Remix"}], "singers": [{"name": "角巻わため"}]
-        }]});
-        let records = mugen_records(&value, &hints);
-        assert_eq!(records.len(), 1);
-        assert!(records[0].japanese);
-        assert!(hints.acceptable(&records[0].candidate));
-        assert!(hints.artist_matches(&records[0].candidate.artist_name));
-        let lyrics = json!({"lyrics": [
-            {"fullText": [{"text":"架空|かくう"}, {"text":"#|の"}, {"text":"のテスト文章です"}]},
-            {"fullText": [{"text":"動作確認用の文字列です"}]}
-        ]});
-        assert_eq!(mugen_original_lines(&lyrics, true).unwrap(), ["架空のテスト文章です", "動作確認用の文字列です"]);
-        let romanized = json!({"lyrics": [
-            {"fullText":[{"text":"only romanized text"}]},
-            {"fullText":[{"text":"another romanized line"}]}
-        ]});
-        assert!(mugen_original_lines(&romanized, true).is_none());
-        assert!(mugen_original_lines(&romanized, false).is_some());
-    }
-
-    #[test]
     fn providers_start_together_and_priority_is_not_completion_order() {
-        let ready = std::sync::Barrier::new(3);
+        let ready = std::sync::Barrier::new(2);
         let selected = parallel_providers(|provider, _cancel| {
             ready.wait();
             match provider {
@@ -2288,11 +2146,8 @@ mod lrclib_search_tests {
         let selected = parallel_providers(|provider, _| match provider {
             LyricsProvider::Netease => None,
             LyricsProvider::Lrclib => Some(2),
-            LyricsProvider::Mugen => Some(3),
         });
         assert_eq!(selected, Some((LyricsProvider::Lrclib, 2)));
-        assert_eq!(parallel_providers(|provider, _| (provider == LyricsProvider::Mugen).then_some(3)),
-            Some((LyricsProvider::Mugen, 3)));
         assert_eq!(parallel_providers::<u8, _>(|_, _| None), None);
     }
 
