@@ -11,6 +11,7 @@ export type SongStatusInfo = {
   isAnalyzing?: boolean;
   isReady?: boolean;
   failureMessage?: string;
+  lyricsUnavailable?: boolean;
 };
 
 export function formatTranscriptSource(source: Song['transcript_source']): string {
@@ -26,7 +27,11 @@ export function formatTranscriptSource(source: Song['transcript_source']): strin
   return t('library.songStatus.aiTranscribed');
 }
 
-export function getSongStatusInfo(isAnalyzed: boolean, queueStatus?: QueuedStatus): SongStatusInfo {
+export function getSongStatusInfo(
+  isAnalyzed: boolean,
+  queueStatus?: QueuedStatus,
+  lyricsError?: string | null,
+): SongStatusInfo {
   if (queueStatus === 'Queued') {
     return {
       label: t('library.songStatus.queued'),
@@ -54,6 +59,16 @@ export function getSongStatusInfo(isAnalyzed: boolean, queueStatus?: QueuedStatu
   }
 
   if (isAnalyzed) {
+    if (lyricsError?.trim()) {
+      return {
+        label: t('library.songStatus.readyWithoutLyrics'),
+        variant: 'secondary',
+        className: ANALYSIS_STATUS_STYLES.queued,
+        isReady: true,
+        lyricsUnavailable: true,
+        failureMessage: lyricsError,
+      };
+    }
     return {
       label: t('library.songStatus.ready'),
       variant: 'default',

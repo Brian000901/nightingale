@@ -67,6 +67,7 @@ def process_song(cmd, device):
             short_edit_references=cmd.get("short_edit_references"),
             short_edit_lyrics_output=cmd.get("short_edit_lyrics_output"),
             language_override=language_override,
+            song_title=cmd.get("song_title"),
             pre_align_cleanup=end_of_song_cleanup,
             free_gpu_fn=hard_free_gpu,
             skip_transcription=skip_transcription,

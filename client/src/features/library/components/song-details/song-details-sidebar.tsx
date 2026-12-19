@@ -90,7 +90,7 @@ export const SongDetailsSidebar = ({ song, queueStatus, onClose }: SongDetailsSi
   const [keyOffset, setKeyOffset] = useState(song.key_offset);
   const [multiplayerOpen, setMultiplayerOpen] = useState(false);
 
-  const status = getSongStatusInfo(song.is_analyzed, queueStatus);
+  const status = getSongStatusInfo(song.is_analyzed, queueStatus, song.lyrics_error);
   const analysisBusy = queueStatus === 'Queued' || Boolean(status.isAnalyzing);
   // LRC songs played over the original mix are playable immediately while their
   // key is still being detected off-queue. Until the key lands, treat the

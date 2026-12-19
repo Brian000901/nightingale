@@ -245,6 +245,7 @@ impl PlexSource {
                 cover_tag,
             },
             no_stems: false,
+            lyrics_error: None,
         })
     }
 

@@ -267,11 +267,12 @@ def _first_line_offset(first, audio, language, device, cleanup, line_level=False
 
 
 def calibrate_line_windows(payload, vocals_path, device, language_override=None, pre_align_cleanup=None, expected_lines=None):
-    """Calibrate the first anchorable YouTube caption line offset and return
+    """Calibrate the first anchorable lyric line offset and return
     shifted per-line windows so word-level forced alignment runs strictly
     inside each line's window."""
-    if not isinstance(payload, dict) or payload.get("format") != "youtube_cc_lines":
+    if not isinstance(payload, dict) or payload.get("format") not in ("youtube_cc_lines", "provider_line_windows"):
         return None
+    provider_lines = payload["format"] == "provider_line_windows"
     try:
         segments = _youtube_cc(payload["data"])
     except Exception as error:
@@ -290,22 +291,34 @@ def calibrate_line_windows(payload, vocals_path, device, language_override=None,
     duration = len(audio) / ALIGNMENT_SAMPLE_RATE
     try:
         recording = float(payload["duration"])
-        if not math.isfinite(recording) or abs(recording - duration) > 3.0 or segments[-1]["end"] > duration + 3.5:
+        if not math.isfinite(recording) or abs(recording - duration) > (8.0 if provider_lines else 3.0) or segments[-1]["end"] > duration + (8.0 if provider_lines else 3.5):
             return None
         language = _language("".join(s["text"] for s in segments), payload.get("language_hint"), language_override)
-        progress(75, "Checking first caption line timing...")
+        progress(75, "Checking lyric line timing..." if provider_lines else "Checking first caption line timing...")
         anchor = next((seg for seg in segments[:3] if _is_anchorable(seg, language)), None)
         if anchor is None:
             return None
         offset = _first_line_offset(anchor, audio, language, device, pre_align_cleanup, line_level=True)
         if offset is None or segments[0]["start"] + offset < -0.05 or segments[-1]["start"] + offset >= duration:
             return None
+        if provider_lines:
+            # Database timings can belong to an edit with a different intro or
+            # chorus. Verify another line from the latter half before trusting
+            # an offset from the first line alone.
+            late_anchor = next((seg for seg in segments[len(segments)//2:]
+                                if _is_anchorable(seg, language)), None)
+            if late_anchor is None:
+                return None
+            late_offset = _first_line_offset(late_anchor, audio, language, device, pre_align_cleanup, line_level=True)
+            if late_offset is None or abs(late_offset - offset) > 1.0:
+                return None
         windows = []
         for segment in segments:
             start = round(max(0.0, segment["start"] + offset), 3)
             end = round(min(duration, max(start + 0.05, segment["end"] + offset)), 3)
             windows.append({"start": start, "end": end})
-        progress(78, f"Caption line windows calibrated ({offset:+.2f}s offset)")
+        kind = "Lyric" if provider_lines else "Caption"
+        progress(78, f"{kind} line windows calibrated ({offset:+.2f}s offset)")
         return windows
     except Exception as error:
         print(f"[nightingale:LOG] Could not calibrate caption line windows ({type(error).__name__}); using full alignment", flush=True)

@@ -56,6 +56,22 @@ class ShortEditTests(unittest.TestCase):
                 "start": 0., "end": 20.}]
         self.assertEqual(short_edit.match_reference(lines, raw, "ja")[0], lines)
 
+    def test_waveform_excerpt_rejects_unrelated_and_internally_cut_audio(self):
+        from scipy import signal
+        rng = np.random.default_rng(42)
+        recording = signal.resample_poly(rng.normal(size=50 * 4000), 4, 1)
+        clip = recording[3 * 16000:33 * 16000]
+        self.assertAlmostEqual(short_edit._excerpt_offset(clip, recording), 3.0, places=2)
+        cut = np.concatenate([recording[3 * 16000:18 * 16000], recording[23 * 16000:38 * 16000]])
+        self.assertIsNone(short_edit._excerpt_offset(cut, recording))
+        self.assertIsNone(short_edit._excerpt_offset(rng.normal(size=len(clip)), recording))
+
+    def test_nonlexical_asr_fragments_do_not_make_a_sparse_stem_vocal(self):
+        self.assertTrue(transcribe._nonlexical_vocalization("嗯。 嗯。"))
+        self.assertTrue(transcribe._nonlexical_vocalization("Oh, oh, oh."))
+        self.assertFalse(transcribe._nonlexical_vocalization("Oh, the rain is falling."))
+        self.assertFalse(transcribe._nonlexical_vocalization("これは日本語の歌です"))
+
     def test_provenance_and_no_overwrite(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "lyrics.json"

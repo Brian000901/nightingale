@@ -287,6 +287,87 @@ def wait_for_references(path, timeout=REFERENCE_WAIT_SECONDS):
             return []
 
 
+def _excerpt_offset(clip, recording):
+    """Find a single constant offset using independent waveform matches.
+
+    Work at 4 kHz to tolerate encoding differences and bound the FFT cost.
+    A common offset across the whole clip is required; a shared chorus,
+    different arrangement, or an edit with internal cuts is insufficient.
+    """
+    import numpy as np
+    from scipy import signal
+    rate = 4000
+    clip = signal.resample_poly(clip, 1, 4).astype(np.float64)
+    recording = signal.resample_poly(recording, 1, 4).astype(np.float64)
+    window = 5 * rate
+    if len(clip) < 20 * rate or len(recording) < len(clip) + rate:
+        return None
+    energies = np.r_[0., np.cumsum(recording * recording)]
+    reference_energy = energies[window:] - energies[:-window]
+    offsets = []
+    for start in np.linspace(0, len(clip) - window, 8, dtype=int):
+        excerpt = clip[start:start + window]
+        energy = float(np.dot(excerpt, excerpt))
+        if energy < 1e-4:
+            continue
+        correlation = np.abs(signal.correlate(recording, excerpt, mode="valid", method="fft"))
+        correlation /= np.sqrt(np.maximum(reference_energy * energy, 1e-12))
+        index = int(np.argmax(correlation))
+        if correlation[index] >= 0.70:
+            offsets.append((index - start) / rate)
+    if len(offsets) < 7:
+        return None
+    offset = float(np.median(offsets))
+    if max(abs(value - offset) for value in offsets) > 0.08 or offset < -0.25:
+        return None
+    return offset
+
+
+def verify_recording_excerpt(references, original_audio_path, duration, language_override=None):
+    from audio import load_audio, ALIGNMENT_SAMPLE_RATE
+
+    for reference in references:
+        if not isinstance(reference, dict) or not reference.get("same_recording"):
+            continue
+        path, timing = reference.get("reference_audio"), reference.get("timing")
+        if not isinstance(path, str) or not isinstance(timing, dict) or timing.get("format") not in ("provider_line_windows", "yrc"):
+            continue
+        from provider_timing import _language, _youtube_cc, parse_timing
+        try:
+            source = load_audio(path)
+            clip = load_audio(original_audio_path)
+            if abs(len(source) / ALIGNMENT_SAMPLE_RATE - float(timing["duration"])) > 3.0:
+                continue
+            if abs(len(clip) / ALIGNMENT_SAMPLE_RATE - duration) > 0.5:
+                continue
+            offset = _excerpt_offset(clip, source)
+            if offset is None:
+                continue
+            timed = _youtube_cc(timing["data"]) if timing["format"] == "provider_line_windows" else parse_timing(timing)
+            if not timed or _key("".join(s["text"] for s in timed), "") != _key("".join(reference["lines"]), ""):
+                continue
+            segments = []
+            for line in timed:
+                start, end = line["start"] - offset, line["end"] - offset
+                if start < -0.25 or start >= duration or end <= max(start, 0.0):
+                    continue
+                start, end = round(max(0.0, start), 3), round(min(duration, end), 3)
+                # Plain LRC provides real line times; word-level highlighting
+                # would be invented. Preserve the complete line as one unit.
+                segments.append({"text": line["text"], "start": start, "end": end,
+                                 "words": [{"word": line["text"], "start": start, "end": end, "estimated": True}]})
+            if len(segments) < 2:
+                continue
+            language = _language("".join(s["text"] for s in segments), None, language_override)
+            print(f"[nightingale:LOG] Verified identical recording excerpt (offset={offset:+.3f}s), "
+                  f"{len(segments)} timed lines, language={language}", flush=True)
+            return {"language": language, "segments": segments, "source": "lyrics",
+                    "lyrics_provider": reference.get("provider"), "lyrics_variant": "matched_recording_excerpt"}
+        except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
+            print(f"[nightingale:LOG] Reference recording verification failed: {error}", flush=True)
+    return None
+
+
 def complete_display(lines, result, language):
     """Do not publish a corrected cache if alignment silently lost lines."""
     expected = _key("".join(lines), language)
@@ -308,13 +389,41 @@ def complete_display(lines, result, language):
     )
 
 
-def publish_verified_lyrics(path, lines, provider, variant="short_edit"):
+def cache_recording_excerpt(path, result):
+    try:
+        publish_verified_lyrics(path, [s["text"] for s in result["segments"]],
+                                result["lyrics_provider"], result["lyrics_variant"], recording=result)
+    except OSError as error:
+        print(f"[nightingale:LOG] Could not cache verified recording lyrics: {error}", flush=True)
+
+
+def cached_recording_result(lyrics_data, vocals_path, language_override=None):
+    from audio import load_audio, ALIGNMENT_SAMPLE_RATE
+    result = lyrics_data.get("recording_excerpt")
+    if not isinstance(result, dict) or not isinstance(result.get("segments"), list):
+        return None
+    segments = result["segments"]
+    if not all(isinstance(s, dict) for s in segments) or [s.get("text") for s in segments] != lyrics_data.get("lines"):
+        return None
+    duration = len(load_audio(vocals_path)) / ALIGNMENT_SAMPLE_RATE
+    if not segments or not all(isinstance(s.get("start"), (float, int))
+                               and isinstance(s.get("end"), (float, int))
+                               and 0 <= s["start"] < s["end"] <= duration + 0.1 for s in segments):
+        return None
+    if language_override and language_override not in ("auto", "unknown", "und"):
+        result = dict(result, language=language_override)
+    return result
+
+
+def publish_verified_lyrics(path, lines, provider, variant="short_edit", recording=None):
     """Publish the verified reference without overwriting a manual sidecar."""
     with tempfile.TemporaryDirectory(prefix=".short-edit-", dir=os.path.dirname(os.path.abspath(path))) as tmp:
         candidate = os.path.join(tmp, "lyrics.json")
         with open(candidate, "w", encoding="utf-8") as f:
-            json.dump({"lines": lines, "lyrics_provider": provider,
-                       "lyrics_variant": variant}, f, ensure_ascii=False, indent=2)
+            data = {"lines": lines, "lyrics_provider": provider, "lyrics_variant": variant}
+            if recording is not None:
+                data["recording_excerpt"] = recording
+            json.dump(data, f, ensure_ascii=False, indent=2)
         # Atomic no-replace publication on the same filesystem.
         try:
             os.link(candidate, path)

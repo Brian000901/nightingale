@@ -296,3 +296,18 @@ def confidently_instrumental(vocals, mix, sr=ALIGNMENT_SAMPLE_RATE):
         if v_rms > 0.001 or v_rms > 0.025 * max(m_rms, 0.001):
             return False
     return True
+
+
+def sparse_vocal_leakage(vocals, mix, sr=ALIGNMENT_SAMPLE_RATE):
+    """Secondary evidence for instrumentals after ASR finds no usable words."""
+    n = min(len(vocals), len(mix))
+    if n < 20 * sr or abs(len(vocals) - len(mix)) > sr:
+        return False
+    vocals, mix = vocals[:n], mix[:n]
+    mix_rms = float(np.sqrt(np.mean(mix ** 2)))
+    vocal_rms = float(np.sqrt(np.mean(vocals ** 2)))
+    if not np.isfinite(mix_rms + vocal_rms) or mix_rms < 0.01 or vocal_rms > 0.04 * mix_rms:
+        return False
+    active = sum(v > max(0.005, 0.10 * m) for v, m in zip(
+        _windowed_rms(vocals, sr, 0.5), _windowed_rms(mix, sr, 0.5)))
+    return active <= max(2, int(n / sr * 0.02))

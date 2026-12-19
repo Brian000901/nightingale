@@ -194,6 +194,7 @@ class CtcTests(unittest.TestCase):
         import importlib, types
 
         def fake_tokenize(surface, language, spans=None):
+            self.assertIsNotNone(spans)
             return [(ch, ch) for ch in surface if ch.strip()]
 
         def fake_attribute(surfaces, chars, fallback_start=None, fallback_end=None, cleaned_lengths=None):

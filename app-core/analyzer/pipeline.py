@@ -3,6 +3,7 @@
 import json
 import os
 import tempfile
+import traceback
 
 from audio import run_ffmpeg, encode_mp3_atomic
 from gpu import hard_free_gpu, log_vram
@@ -101,6 +102,7 @@ def separate_and_cache(audio_path, output_dir, file_hash, separator, device, key
 def transcribe_or_align(
     vocals_path, audio_path, device, *,
     lyrics_path=None, language_override=None,
+    song_title=None,
     short_edit_references=None, short_edit_lyrics_output=None,
     pre_align_cleanup=None, detect_instrumental=True,
 ):
@@ -111,18 +113,32 @@ def transcribe_or_align(
         # unchanged and still skip full ASR.
         with open(lyrics_path, "r", encoding="utf-8") as f:
             lyrics_data = json.load(f)
+        if lyrics_data.get("recording_excerpt"):
+            from short_edit import cached_recording_result
+            result = cached_recording_result(lyrics_data, vocals_path, language_override)
+            if result is not None:
+                return result
         verify_remix = lyrics_data.get("verify_remix") is True
         if verify_remix:
             return transcribe_vocals(
                 vocals_path, audio_path, device,
                 language_override=language_override,
+                song_title=song_title,
                 pre_align_cleanup=pre_align_cleanup,
                 detect_instrumental=detect_instrumental,
                 remix_lyrics_path=lyrics_path,
             )
         timing = lyrics_data.get("timed_lyrics")
+        if (lyrics_data.get("lyrics_provider") == "youtube_auto"
+                and len(lyrics_data.get("lines", [])) < 3
+                and isinstance(timing, dict) and isinstance(timing.get("duration"), (int, float))
+                and timing["duration"] >= 60):
+            print("[nightingale:LOG] Ignoring sparse cached automatic captions; checking actual vocals", flush=True)
+            return transcribe_vocals(vocals_path, audio_path, device,
+                                    language_override=language_override, song_title=song_title,
+                                    pre_align_cleanup=pre_align_cleanup, detect_instrumental=detect_instrumental)
         windows_override = None
-        if isinstance(timing, dict) and timing.get("format") == "youtube_cc_lines":
+        if isinstance(timing, dict) and timing.get("format") in ("youtube_cc_lines", "provider_line_windows"):
             from provider_timing import calibrate_line_windows
             windows_override = calibrate_line_windows(
                 timing, vocals_path, device, language_override, pre_align_cleanup,
@@ -144,6 +160,7 @@ def transcribe_or_align(
                     print("[nightingale:LOG] Unverified romanized karaoke; using ASR", flush=True)
                     return transcribe_vocals(vocals_path, audio_path, device,
                         language_override=language_override, pre_align_cleanup=pre_align_cleanup,
+                        song_title=song_title,
                         detect_instrumental=detect_instrumental)
         print(f"[nightingale:LOG] Using pre-fetched lyrics: {lyrics_path}", flush=True)
         align_kwargs = {
@@ -152,7 +169,30 @@ def transcribe_or_align(
         }
         if windows_override is not None:
             align_kwargs["windows_override"] = windows_override
-        result = align_lyrics(lyrics_path, vocals_path, device, **align_kwargs)
+        provider = lyrics_data.get("lyrics_provider")
+        automatic_provider = provider in ("youtube_auto", "youtube_manual", "netease", "lrclib", "utaten")
+        alignment_error = None
+        try:
+            result = align_lyrics(lyrics_path, vocals_path, device, **align_kwargs)
+        except RuntimeError as error:
+            from qwen_asr import NoRecognizedLanguageError
+            from wav2vec2_align import NoAlignmentError
+            if not automatic_provider or not isinstance(error, (NoRecognizedLanguageError, NoAlignmentError)):
+                raise
+            print(f"[nightingale:LOG] Automatic lyric alignment unavailable: {error}; checking actual vocals", flush=True)
+            alignment_error = f"{provider} alignment ({type(error).__name__}): {error}"
+            result = None
+        if automatic_provider and (not result or not result.get("segments")):
+            reason = alignment_error or f"{provider} alignment returned no usable lyric segments"
+            try:
+                result = transcribe_vocals(vocals_path, audio_path, device,
+                                           language_override=language_override, song_title=song_title,
+                                           pre_align_cleanup=pre_align_cleanup, detect_instrumental=detect_instrumental)
+            except Exception as error:
+                raise RuntimeError(f"{reason}; speech transcription failed ({type(error).__name__}): {error}") from error
+            if not result.get("segments") and not result.get("no_stems"):
+                return lyrics_failure(f"{reason}; speech transcription returned no usable lyrics")
+            return result
         for field in ("lyrics_provider", "lyrics_variant"):
             if isinstance(lyrics_data.get(field), str):
                 result[field] = lyrics_data[field]
@@ -161,6 +201,7 @@ def transcribe_or_align(
     return transcribe_vocals(
         vocals_path, audio_path, device,
         language_override=language_override,
+        song_title=song_title,
         pre_align_cleanup=pre_align_cleanup,
         detect_instrumental=detect_instrumental,
         short_edit_references=short_edit_references,
@@ -168,10 +209,21 @@ def transcribe_or_align(
     )
 
 
+def lyrics_failure(reason, error=None):
+    if error is not None:
+        reason = f"{reason} ({type(error).__name__}): {error}"
+        traceback.print_exc()
+    print(f"[nightingale:LOG] Lyrics unavailable; using original media: {reason}", flush=True)
+    progress(90, "Lyrics unavailable; playing original media")
+    return {"language": "unknown", "source": "generated", "segments": [],
+            "no_stems": True, "lyrics_error": reason[:4000]}
+
+
 def run_pipeline(
     audio_path, output_dir, file_hash, device, *,
     separator="karaoke",
     lyrics_path=None, language_override=None,
+    song_title=None,
     short_edit_references=None, short_edit_lyrics_output=None,
     pre_align_cleanup=None, free_gpu_fn=None,
     skip_transcription=False,
@@ -203,13 +255,19 @@ def run_pipeline(
         tempo = 1.0
 
         vocals_path = None
+        transcript = None
         if not skip_separation:
-            vocals_path = separate_and_cache(
-                audio_path, output_dir, file_hash, separator, device,
-                key=detected_key,
-                tempo=tempo,
-                free_gpu_fn=free_gpu_fn,
-            )
+            try:
+                vocals_path = separate_and_cache(
+                    audio_path, output_dir, file_hash, separator, device,
+                    key=detected_key,
+                    tempo=tempo,
+                    free_gpu_fn=free_gpu_fn,
+                )
+            except Exception as error:
+                if skip_transcription:
+                    raise
+                transcript = lyrics_failure("Vocal separation failed", error)
             log_vram("phase:after_separation")
 
         if skip_transcription:
@@ -228,15 +286,22 @@ def run_pipeline(
                 json.dump(transcript, f, ensure_ascii=False, indent=2)
             return
 
-        transcript = transcribe_or_align(
-            vocals_path, audio_path, device,
-            lyrics_path=lyrics_path,
-            short_edit_references=short_edit_references,
-            short_edit_lyrics_output=short_edit_lyrics_output,
-            language_override=language_override,
-            pre_align_cleanup=pre_align_cleanup,
-            detect_instrumental=detect_instrumental,
-        )
+        if transcript is None:
+            try:
+                transcript = transcribe_or_align(
+                    vocals_path, audio_path, device,
+                    lyrics_path=lyrics_path,
+                    short_edit_references=short_edit_references,
+                    short_edit_lyrics_output=short_edit_lyrics_output,
+                    language_override=language_override,
+                    song_title=song_title,
+                    pre_align_cleanup=pre_align_cleanup,
+                    detect_instrumental=detect_instrumental,
+                )
+            except Exception as error:
+                transcript = lyrics_failure("Lyrics alignment or transcription failed", error)
+        if not transcript.get("segments") and not transcript.get("no_stems"):
+            transcript = lyrics_failure("Lyrics acquisition returned no usable lyric segments")
         log_vram("phase:after_transcribe_or_align")
 
         transcript["key"] = detected_key

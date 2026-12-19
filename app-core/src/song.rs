@@ -133,11 +133,13 @@ pub struct Song {
     pub usdx: Option<UsdxBundle>,
     #[serde(default = "default_origin")]
     pub origin: SongOrigin,
-    /// True when the song was made playable from provided LRC without stem
-    /// separation: playback uses the original mix and the guide control is
-    /// hidden. Defaults to `false` for stem-separated songs.
+    /// Playback uses the original mix and hides the guide control for
+    /// LRC-only songs, instrumentals, and lyric-processing fallbacks.
     #[serde(default)]
     pub no_stems: bool,
+    /// Why lyric processing fell back to original-media playback, if applicable.
+    #[serde(default)]
+    pub lyrics_error: Option<String>,
 }
 
 fn default_tempo() -> f64 {
@@ -151,6 +153,7 @@ pub(crate) struct TranscriptMetaInfo {
     pub key: Option<String>,
     pub tempo: f64,
     pub no_stems: bool,
+    pub lyrics_error: Option<String>,
 }
 
 /// File-derived fields -- everything `Song::from_path` reads straight from
@@ -290,7 +293,7 @@ pub(crate) fn build_song(
     let file_hash = compute_file_hash(path)?;
 
     let is_analyzed = cache.transcript_exists(&file_hash);
-    let (transcript_source, language, key, tempo, no_stems) = if is_analyzed {
+    let (transcript_source, language, key, tempo, no_stems, lyrics_error) = if is_analyzed {
         let meta = read_transcript_meta(cache, &file_hash);
         (
             Some(meta.source),
@@ -298,9 +301,10 @@ pub(crate) fn build_song(
             meta.key,
             meta.tempo,
             meta.no_stems,
+            meta.lyrics_error,
         )
     } else {
-        (None, None, None, default_tempo(), false)
+        (None, None, None, default_tempo(), false, None)
     };
 
     let FileDerivedFields {
@@ -333,6 +337,7 @@ pub(crate) fn build_song(
         usdx: None,
         origin: SongOrigin::LocalFile,
         no_stems,
+        lyrics_error,
     })
 }
 
@@ -421,10 +426,11 @@ pub(crate) fn build_nge_song(path: &Path, cache: &CacheDir) -> Result<Song, Nigh
             "nge: video metadata requires video.mp4".into(),
         ));
     }
-    if meta.is_analyzed {
+    let lyrics_error = if meta.is_analyzed {
         let transcript = nge.read_entry("transcript.json")?;
-        serde_json::from_slice::<serde_json::Value>(&transcript)?;
-    }
+        let value = serde_json::from_slice::<serde_json::Value>(&transcript)?;
+        value.get("lyrics_error").and_then(serde_json::Value::as_str).map(str::to_owned)
+    } else { None };
 
     Ok(Song {
         path: path.to_path_buf(),
@@ -447,6 +453,7 @@ pub(crate) fn build_nge_song(path: &Path, cache: &CacheDir) -> Result<Song, Nigh
         usdx: None,
         origin: SongOrigin::LocalFile,
         no_stems: meta.no_stems,
+        lyrics_error,
     })
 }
 
@@ -473,6 +480,7 @@ pub(crate) fn read_transcript_meta(cache: &CacheDir, hash: &str) -> TranscriptMe
         key: None,
         tempo: default_tempo(),
         no_stems: false,
+        lyrics_error: None,
     })
 }
 
@@ -491,6 +499,8 @@ pub(crate) fn try_read_transcript_meta(cache: &CacheDir, hash: &str) -> Option<T
         tempo: f64,
         #[serde(default)]
         no_stems: bool,
+        #[serde(default)]
+        lyrics_error: Option<String>,
     }
     let data = std::fs::read_to_string(cache.transcript_path(hash)).ok()?;
     let parsed = serde_json::from_str::<TranscriptMeta>(&data).ok()?;
@@ -506,7 +516,31 @@ pub(crate) fn try_read_transcript_meta(cache: &CacheDir, hash: &str) -> Option<T
         key: parsed.key,
         tempo: parsed.tempo,
         no_stems: parsed.no_stems,
+        lyrics_error: parsed.lyrics_error,
     })
+}
+
+#[cfg(test)]
+mod transcript_meta_tests {
+    use super::*;
+
+    #[test]
+    fn lyrics_failure_is_playable_without_stems_and_keeps_diagnostic() {
+        let temp = crate::online_import::TempDirGuard::new_in(&std::env::temp_dir(), "lyrics_failure")
+            .expect("temporary cache");
+        let cache = CacheDir { path: temp.path().to_path_buf() };
+        let hash = "lyrics_failed";
+        let transcript = serde_json::json!({
+            "source": "generated", "language": "unknown", "key": "Dm", "tempo": 1.0,
+            "segments": [], "no_stems": true,
+            "lyrics_error": "Lyrics alignment failed (ValueError): invalid payload",
+        });
+        std::fs::write(cache.transcript_path(hash), transcript.to_string()).expect("write transcript");
+        assert!(cache.transcript_exists(hash));
+        let meta = try_read_transcript_meta(&cache, hash).expect("read transcript metadata");
+        assert!(meta.no_stems);
+        assert_eq!(meta.lyrics_error.as_deref(), Some("Lyrics alignment failed (ValueError): invalid payload"));
+    }
 }
 
 type MediaMetadata = (String, String, String, String, f64, Option<Vec<u8>>);

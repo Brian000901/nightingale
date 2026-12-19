@@ -183,7 +183,7 @@ def align_lyrics(
                     audio, a_device, pre_align_cleanup,
                 )
             raw = [{"text": combined, "start": vocal_start, "end": vocal_end}]
-            result = _align_mixed_japanese(raw, audio, a_device, pre_align_cleanup)
+            result = _align_mixed_japanese(raw, audio, a_device, pre_align_cleanup, preserve_reference=True)
             result["source"] = "lyrics"
             return result
 
@@ -401,7 +401,7 @@ def _align_mixed_japanese_lines(
         for lang, surface in runs:
             if lang == "ja":
                 token_pairs = cjk.tokenize_for_alignment(
-                    surface, "ja", spans if single_ja_part else None,
+                    surface, "ja", spans if single_ja_part else (),
                 )
                 clean = "".join(r for _, r in token_pairs)
                 if clean.strip():

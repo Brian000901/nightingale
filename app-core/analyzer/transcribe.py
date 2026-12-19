@@ -8,7 +8,7 @@ import unicodedata
 from difflib import SequenceMatcher
 
 import cjk
-from audio import load_audio, ALIGNMENT_SAMPLE_RATE, detect_vocal_region, highpass_filter, normalize_rms, confidently_instrumental
+from audio import load_audio, ALIGNMENT_SAMPLE_RATE, detect_vocal_region, highpass_filter, normalize_rms, confidently_instrumental, sparse_vocal_leakage
 from gpu import hard_free_gpu
 from hallucination import is_hallucination, remove_hallucinated_words
 from analyzer_compat import progress, align_with_fallback, get_align_backend
@@ -24,6 +24,7 @@ def transcribe_vocals(
     remix_lyrics_path=None,
     short_edit_references=None,
     short_edit_lyrics_output=None,
+    song_title=None,
 ) -> dict:
     """Recognize actual vocal chunks, then align their words against the full stem."""
     import qwen_asr
@@ -35,6 +36,7 @@ def transcribe_vocals(
         _discard_unverified_remix(remix_lyrics_path)
         return {"language": language_override or "unknown", "segments": [], "source": "generated"}
     # Do this before gain normalization, which amplifies separation leakage.
+    weak_vocals = False
     if detect_instrumental:
         try:
             original_audio = load_audio(original_audio_path)
@@ -42,15 +44,25 @@ def transcribe_vocals(
                 progress(90, "Nearly silent vocal stem; skipping transcription")
                 _discard_unverified_remix(remix_lyrics_path)
                 return {"language": "unknown", "segments": [], "source": "generated", "no_stems": True}
+            weak_vocals = sparse_vocal_leakage(full_audio, original_audio)
             del original_audio
         except (OSError, RuntimeError) as error:
             print(f"[nightingale:LOG] Instrumental check inconclusive: {error}", flush=True)
     progress(56, "Detecting vocal region...")
+    references = []
+    if short_edit_references and short_edit_lyrics_output:
+        import short_edit
+        if os.path.isfile(short_edit_references):
+            references = short_edit.wait_for_references(short_edit_references, timeout=0)
+            verified = short_edit.verify_recording_excerpt(references, original_audio_path, duration_secs, language_override)
+            if verified is not None:
+                short_edit.cache_recording_excerpt(short_edit_lyrics_output, verified)
+                return verified
     vocal_start, vocal_end = detect_vocal_region(full_audio)
     start_sample = int(vocal_start * ALIGNMENT_SAMPLE_RATE)
     audio = full_audio[start_sample:int(vocal_end * ALIGNMENT_SAMPLE_RATE)]
     audio = normalize_rms(highpass_filter(audio)) if len(audio) else audio
-    raw_segments, language = qwen_asr.transcribe(audio, device, language_override)
+    raw_segments, language = qwen_asr.transcribe(audio, device, language_override, song_title=song_title)
     # Qwen's ranges are relative to the trimmed audio. Restore the true song
     # position before the existing forced aligner consumes the segments.
     offset = start_sample / ALIGNMENT_SAMPLE_RATE
@@ -65,15 +77,41 @@ def transcribe_vocals(
                                     vocals_path, device, language_override, pre_align_cleanup)
         if checked is not None:
             return checked
-    if short_edit_references and short_edit_lyrics_output and raw_segments:
-        checked = _try_short_edit_lyrics(short_edit_references, short_edit_lyrics_output,
-                                         raw_segments, full_audio, language, duration_secs,
-                                         device, pre_align_cleanup)
-        if checked is not None:
-            return checked
-    return _build_result_from_raw_segments(
+    if short_edit_references and short_edit_lyrics_output:
+        if not references:
+            references = short_edit.wait_for_references(short_edit_references)
+            verified = short_edit.verify_recording_excerpt(references, original_audio_path, duration_secs, language_override)
+            if verified is not None:
+                short_edit.cache_recording_excerpt(short_edit_lyrics_output, verified)
+                return verified
+        if raw_segments:
+            checked = _try_short_edit_lyrics(short_edit_references, short_edit_lyrics_output,
+                                             raw_segments, full_audio, language, duration_secs,
+                                             device, pre_align_cleanup)
+            if checked is not None:
+                return checked
+    if weak_vocals and sum(ch.isalnum() for seg in raw_segments
+                           if not is_hallucination(seg) and not _nonlexical_vocalization(seg.get("text", ""))
+                           for ch in seg.get("text", "")) < 12:
+        print("[nightingale:LOG] No substantial recognized vocals and only sparse stem leakage; using original mix", flush=True)
+        return {"language": "unknown", "segments": [], "source": "generated", "no_stems": True}
+    result = _build_result_from_raw_segments(
         raw_segments, full_audio, language, duration_secs, device, pre_align_cleanup, "qwen3_asr",
     )
+    if not result.get("segments") and weak_vocals:
+        print("[nightingale:LOG] No recognized vocals and only sparse stem leakage; using original mix", flush=True)
+        result.update(language="unknown", no_stems=True)
+    return result
+
+
+def _nonlexical_vocalization(text):
+    # Isolated hums/exclamations are common ASR artifacts after normalizing
+    # nearly silent stems. This test is used only with weak-vocal evidence.
+    tokens = re.findall(r"[a-z]+|[^\W\d_]", unicodedata.normalize("NFKC", text).casefold())
+    fillers = {"oh", "ooh", "ah", "uh", "um", "hmm", "hm", "mmm", "mm", "huh", "woo", "woah",
+               "嗯", "啊", "哦", "喔", "噢", "呃", "唔", "嗚", "呜", "あ", "う", "ん", "え", "お",
+               "ア", "ウ", "ン", "エ", "オ", "ー"}
+    return bool(tokens) and all(token in fillers for token in tokens)
 
 
 def _try_short_edit_lyrics(references_path, lyrics_output, raw_segments, full_audio,
@@ -474,7 +512,7 @@ def _redistribute_words_across_spans(words, spans):
     return out
 
 
-def _align_mixed_japanese(raw_segments, audio, device, pre_align_cleanup):
+def _align_mixed_japanese(raw_segments, audio, device, pre_align_cleanup, *, preserve_reference=False):
     """First place kana runs acoustically. Use gaps between their anchors
     as English CTC search windows; never attach an English sentence to a
     neighboring kana character or divide a chunk in proportion to text."""
@@ -552,6 +590,7 @@ def _align_mixed_japanese(raw_segments, audio, device, pre_align_cleanup):
                 continue
             left = next((p["anchors"][1] for p in reversed(parts[:i]) if "anchors" in p), chunk["start"])
             right = next((p["anchors"][0] for p in parts[i+1:] if "anchors" in p), chunk["end"])
+            part["gap"] = (left, right)
             # Trim leading/trailing silence inside [left, right] when active
             # vocals are present so English CTC doesn't bleed into adjacent
             # Japanese vocals or cram words into an early burst.
@@ -566,7 +605,6 @@ def _align_mixed_japanese(raw_segments, audio, device, pre_align_cleanup):
                 start = max(chunk["start"], left - 0.35)
                 end = min(chunk["end"], right + 0.35)
             if end - start >= 0.25:
-                part["gap"] = (left, right)
                 en_inputs.append((part, {"text": part["text"], "start": start, "end": end}))
     for (part, raw), aligned in zip(en_inputs, align_batch([item for _, item in en_inputs], "en")):
         if not aligned or not anchored(aligned.get("words", [])):
@@ -596,6 +634,22 @@ def _align_mixed_japanese(raw_segments, audio, device, pre_align_cleanup):
                 words = _redistribute_words_across_spans(words, active_spans)
         if words:
             part["display"] = _build_segments(words, is_cjk=False)
+    if preserve_reference:
+        # With supplied lyrics the text is already known. If the English CTC
+        # path fails, retain the phrase as a single estimated line in the gap
+        # between acoustic Japanese anchors instead of silently deleting it.
+        for chunk in chunks:
+            for part in chunk["parts"]:
+                if part["lang"] != "en":
+                    continue
+                display = "".join(s["text"] for s in part.get("display", []))
+                if _remix_text_key([display]) == _remix_text_key([part["surface"]]):
+                    continue
+                left, right = part.get("gap", (chunk["start"], chunk["end"]))
+                if right > left:
+                    word = {"word": part["surface"], "start": left, "end": right, "estimated": True}
+                    part["display"] = [{"text": part["surface"], "start": left, "end": right, "words": [word]}]
+                    print("[nightingale:LOG] Preserved supplied English lyric with estimated line timing", flush=True)
     output = [seg for chunk in chunks for part in chunk["parts"] for seg in part.get("display", [])]
     output.sort(key=lambda seg: seg["start"])
     if not output:

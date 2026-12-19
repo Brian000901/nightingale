@@ -121,8 +121,8 @@ impl CacheDir {
         if !transcript.is_file() {
             return false;
         }
-        // A transcript built from provided LRC without stem separation is
-        // complete on its own; stems are only required for the normal pipeline.
+        // Original-media transcripts are complete on their own, including
+        // instrumental songs and lyric-processing fallbacks.
         self.stems_exist(hash) || transcript_marks_no_stems(&transcript)
     }
 

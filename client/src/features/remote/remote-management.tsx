@@ -163,7 +163,7 @@ function LibraryPanel() {
       const key = `${song.source_id ?? ''}:${song.file_hash}`;
       const status = queue?.entries[song.file_hash];
       const busy = status === 'Queued' || (typeof status === 'object' && 'Analyzing' in status);
-      const statusText = status === 'Queued' ? t('library.libraryToolbar.queued') : typeof status === 'object' && 'Analyzing' in status ? analysisStageLabel(status.Analyzing) : typeof status === 'object' && 'Failed' in status ? t('library.libraryToolbar.failed') : t(song.is_analyzed ? 'library.libraryToolbar.analyzed' : 'library.libraryToolbar.notAnalyzed');
+      const statusText = status === 'Queued' ? t('library.libraryToolbar.queued') : typeof status === 'object' && 'Analyzing' in status ? analysisStageLabel(status.Analyzing) : typeof status === 'object' && 'Failed' in status ? t('library.libraryToolbar.failed') : song.is_analyzed && song.lyrics_error ? t('library.songStatus.readyWithoutLyrics') : t(song.is_analyzed ? 'library.libraryToolbar.analyzed' : 'library.libraryToolbar.notAnalyzed');
       return <section key={key} className="rounded-md border p-2">
         <button className="flex w-full min-w-0 items-center gap-2 text-left" type="button" onClick={() => setSelected(selected === key ? undefined : key)} aria-expanded={selected === key}>
           <AlbumArt song={song} className="size-10 rounded-sm" />
@@ -171,6 +171,10 @@ function LibraryPanel() {
           <span className="text-sm text-primary">{t('common.actions.label')}</span>
         </button>
         {selected === key && <div className="mt-2 flex flex-wrap gap-2">
+          {song.is_analyzed && !busy && song.lyrics_error && <details className="w-full text-xs">
+            <summary className="cursor-pointer text-muted-foreground">{t('library.songStatus.lyricsFailureTitle')}</summary>
+            <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-words">{song.lyrics_error}</pre>
+          </details>}
           {song.is_analyzed && !busy && <Button size="sm" disabled={adding} onClick={() => add({ song, tempo: song.tempo, keyOffset: song.key_offset, position: 'bottom' }, { onSuccess: () => toast.success(t('remote.queue.added')) })}>{t('onlineSearch.queue')}</Button>}
           {busy ? <Button size="sm" variant="outline" disabled={command.isLoading} onClick={() => run('cancel_analysis', song)}>{t('library.songDetails.songActions.cancelAnalysis')}</Button>
             : <>

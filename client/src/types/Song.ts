@@ -24,9 +24,12 @@ export type Song = {
   usdx: UsdxBundle | null;
   origin: SongOrigin;
   /**
-   * True when the song was made playable from provided LRC without stem
-   * separation: playback uses the original mix and the guide control is
-   * hidden. Defaults to `false` for stem-separated songs.
+   * Playback uses the original mix and hides the guide control for
+   * LRC-only songs, instrumentals, and lyric-processing fallbacks.
    */
   no_stems: boolean;
+  /**
+   * Why lyric processing fell back to original-media playback, if applicable.
+   */
+  lyrics_error: string | null;
 };

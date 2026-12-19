@@ -43,7 +43,7 @@ export function SongQuickActions({
   onPlayMultiplayer,
   onProvideLyrics,
 }: SongQuickActionsProps) {
-  const status = getSongStatusInfo(song.is_analyzed, queueStatus);
+  const status = getSongStatusInfo(song.is_analyzed, queueStatus, song.lyrics_error);
   const analysisBusy = queueStatus === 'Queued' || status.isAnalyzing === true;
   const disabled = status.isReady !== true;
 

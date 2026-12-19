@@ -37,6 +37,7 @@ const withoutAnalysisCache = (song: Song): Song => ({
   tempo: 1,
   key_offset: 0,
   no_stems: false,
+  lyrics_error: null,
 });
 
 export const useAnalysis = () => {

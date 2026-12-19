@@ -363,6 +363,7 @@ fn import_online_song_inner(raw_url: &str, auto_analyze: bool, temporary: bool, 
             temporary,
         },
         no_stems: false,
+        lyrics_error: None,
     };
 
     if let Err(error) = library_db::upsert_imported_song(&song) {

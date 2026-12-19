@@ -1,6 +1,7 @@
 """Fast regression checks that never download or execute model weights."""
 import contextlib
 from collections import Counter
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -12,7 +13,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import qwen_asr
-from audio import ALIGNMENT_SAMPLE_RATE as SR, confidently_instrumental
+from audio import ALIGNMENT_SAMPLE_RATE as SR, confidently_instrumental, sparse_vocal_leakage
 
 
 class InstrumentalTests(unittest.TestCase):
@@ -31,6 +32,15 @@ class InstrumentalTests(unittest.TestCase):
         vocals = np.zeros_like(mix)
         vocals[30 * SR:30 * SR + SR // 4] = 0.01
         self.assertFalse(confidently_instrumental(vocals, mix))
+
+    def test_isolated_leakage_only_qualifies_after_asr_rejects_speech(self):
+        mix = np.full(120 * SR, 0.1, dtype=np.float32)
+        vocals = np.zeros_like(mix)
+        vocals[30*SR:30*SR+SR//2] = 0.03
+        self.assertFalse(confidently_instrumental(vocals, mix))
+        self.assertTrue(sparse_vocal_leakage(vocals, mix))
+        vocals[40*SR:50*SR] = 0.03
+        self.assertFalse(sparse_vocal_leakage(vocals, mix))
 
 
 class QwenChunkTests(unittest.TestCase):
@@ -180,6 +190,8 @@ class QwenChunkTests(unittest.TestCase):
             with patch.object(qwen_asr, "_recognize", return_value=("", "en")):
                 with self.assertRaisesRegex(RuntimeError, "could not identify"):
                     qwen_asr._run(audio, chunks, "cpu", None, language_only=True)
+            with patch.object(qwen_asr, "_recognize", return_value=("Music fragment", None)):
+                self.assertEqual(qwen_asr._run(audio, chunks, "cpu", None), ([], "unknown"))
 
     def test_language_votes_use_total_audio_duration_not_text_length(self):
         # Two shorter CJK chunks together outlast a single English chunk,
@@ -246,6 +258,29 @@ class QwenChunkTests(unittest.TestCase):
             segments, code = qwen_asr._run(audio, chunks, "cpu", None)
             self.assertEqual(segments[0]["text"], first[0][0])
             self.assertEqual(segments[2]["text"], mixed)
+
+    def test_japanese_title_triggers_audio_retry_even_without_japanese_votes(self):
+        chunks = [(0, 22*SR), (22*SR, 44*SR), (44*SR, 64*SR), (64*SR, 79*SR)]
+        audio = np.zeros(79*SR, dtype=np.float32)
+        title = 'TVアニメ「FX戦士くるみちゃん」スペシャルED「$・¥・€ 〜Death Hardcore Remix〜」'
+        initial = [("English recognition", "en")] * 3 + [("中文辨識結果", "zh")]
+        stubs = {
+            "torch": types.SimpleNamespace(float32="float32"),
+            "transformers": types.SimpleNamespace(AutoProcessor=Mock(), AutoModelForMultimodalLM=Mock()),
+            "gpu": types.SimpleNamespace(gpu_model=lambda _: contextlib.nullcontext([])),
+            "analyzer_compat": types.SimpleNamespace(progress=Mock()),
+            "model_download": types.SimpleNamespace(report_hf_downloads=lambda _: contextlib.nullcontext()),
+        }
+        corrected = [("これは日本語の文章です", "ja"), ("こちらも日本語の歌です", "ja"),
+                     ("English refrain", "ja"), ("別の日本語の文章です", "ja")]
+        with patch.dict(sys.modules, stubs), patch.object(qwen_asr, "_recognize", side_effect=initial + corrected):
+            segments, language = qwen_asr._run(audio, chunks, "cpu", None, song_title=title)
+        self.assertEqual(language, "ja")
+        self.assertEqual([s["text"] for s in segments], [corrected[0][0], corrected[1][0], initial[2][0], corrected[3][0]])
+        with patch.dict(sys.modules, stubs), patch.object(qwen_asr, "_recognize", side_effect=initial + [("English refrain", "ja")] * 4):
+            segments, language = qwen_asr._run(audio, chunks, "cpu", None, song_title=title)
+        self.assertEqual(language, "en")
+        self.assertEqual([s["text"] for s in segments], [text for text, _ in initial])
 
     def test_hf_inference_uses_generated_tokens_and_language(self):
         class Batch(dict):
@@ -449,6 +484,49 @@ class IntegrationTests(unittest.TestCase):
                 stubs["transcribe"].transcribe_vocals.assert_not_called()
                 pipeline.transcribe_or_align("vocals", "original", "cuda")
                 stubs["transcribe"].transcribe_vocals.assert_called_once()
+                path.write_text('{"lines":["Oh","Thank you"],"lyrics_provider":"youtube_auto",'
+                                '"timed_lyrics":{"format":"youtube_cc_lines","duration":243}}')
+                stubs["transcribe"].transcribe_vocals.reset_mock()
+                pipeline.transcribe_or_align("vocals", "original", "cuda", lyrics_path=str(path))
+                stubs["transcribe"].transcribe_vocals.assert_called_once()
+                stubs["align"].align_lyrics.assert_called_once()
+            finally:
+                sys.modules.pop("pipeline", None)
+
+    def test_lyrics_failure_keeps_original_media_and_diagnostic(self):
+        stubs = {
+            "gpu": types.SimpleNamespace(hard_free_gpu=Mock(), log_vram=Mock()),
+            "analyzer_compat": types.SimpleNamespace(progress=Mock()),
+            "key_detect": types.SimpleNamespace(detect_key=Mock(return_value="Dm")),
+            "stems": types.SimpleNamespace(separate_stems=Mock(), separate_stems_uvr=Mock()),
+            "transcribe": types.SimpleNamespace(transcribe_vocals=Mock()),
+            "align": types.SimpleNamespace(align_lyrics=Mock()),
+        }
+        with patch.dict(sys.modules, stubs), tempfile.TemporaryDirectory() as tmp:
+            import pipeline
+            try:
+                with patch.object(pipeline, "transcribe_or_align", side_effect=ValueError("invalid lyric payload")), \
+                     patch.object(pipeline, "separate_and_cache", return_value="vocals"):
+                    pipeline.run_pipeline("original.mp4", tmp, "failed", "cpu")
+                result = json.loads((Path(tmp) / "failed_transcript.json").read_text())
+                self.assertTrue(result["no_stems"])
+                self.assertEqual(result["segments"], [])
+                self.assertEqual(result["key"], "Dm")
+                self.assertIn("ValueError", result["lyrics_error"])
+                self.assertIn("invalid lyric payload", result["lyrics_error"])
+                with patch.object(pipeline, "separate_and_cache", side_effect=RuntimeError("separator failed")):
+                    pipeline.run_pipeline("original.mp4", tmp, "separation", "cpu")
+                    with self.assertRaisesRegex(RuntimeError, "separator failed"):
+                        pipeline.run_pipeline("original.mp4", tmp, "stems_only", "cpu", skip_transcription=True)
+                result = json.loads((Path(tmp) / "separation_transcript.json").read_text())
+                self.assertTrue(result["no_stems"])
+                self.assertIn("Vocal separation failed", result["lyrics_error"])
+                instrumental = {"language": "unknown", "segments": [], "source": "generated", "no_stems": True}
+                with patch.object(pipeline, "transcribe_or_align", return_value=instrumental), \
+                     patch.object(pipeline, "separate_and_cache", return_value="vocals"):
+                    pipeline.run_pipeline("original.mp4", tmp, "instrumental", "cpu")
+                result = json.loads((Path(tmp) / "instrumental_transcript.json").read_text())
+                self.assertNotIn("lyrics_error", result)
             finally:
                 sys.modules.pop("pipeline", None)
 

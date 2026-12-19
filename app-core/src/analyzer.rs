@@ -474,15 +474,18 @@ pub(crate) fn update_song_analyzed(
         if let Some(value) = tempo {
             song.tempo = value;
         }
-        // LRC-provided songs without stem separation are flagged in the
-        // transcript; mirror that onto the song so playback hides the guide.
-        song.no_stems = read_transcript_meta(&CacheDir::new(), file_hash).no_stems;
+        // Mirror original-media playback and its lyric diagnostic from the
+        // transcript so playback and the library status use the same result.
+        let meta = read_transcript_meta(&CacheDir::new(), file_hash);
+        song.no_stems = meta.no_stems;
+        song.lyrics_error = meta.lyrics_error;
     } else {
         song.key = None;
         song.override_key = None;
         song.tempo = 1.0;
         song.key_offset = 0;
         song.no_stems = false;
+        song.lyrics_error = None;
     }
     library_db::update_song_fields(file_hash, &song).is_ok()
 }
@@ -971,6 +974,7 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
         "audio_path": local_path.to_string_lossy(),
         "cache_path": cache.path.to_string_lossy(),
         "hash": file_hash,
+        "song_title": song.title,
         "separator": config.separator(),
         "align_backend": config.align_backend(),
         "vocal_detection_threshold_pct": config.vocal_detection_threshold_pct(),
@@ -1117,6 +1121,9 @@ fn finalize_song(file_hash: &str, cache: &CacheDir) {
             warn!("[analyzer] Playable source-video conversion failed for {file_hash}: {err}");
         }
         let meta = read_transcript_meta(cache, file_hash);
+        if let Some(error) = meta.lyrics_error.as_deref() {
+            warn!("[analyzer] Lyrics unavailable for {file_hash}; original media is playable: {error}");
+        }
         remove_from_queue(file_hash);
         update_song_analyzed(
             file_hash,
@@ -1177,6 +1184,7 @@ pub(crate) fn prepare_lrc_no_stems(file_hash: &str) -> Result<(), NightingaleErr
     song.tempo = 1.0;
     song.key_offset = 0;
     song.no_stems = true;
+    song.lyrics_error = None;
     library_db::update_song_fields(&real_hash, &song)
         .map_err(|e| NightingaleError::Other(e.to_string()))?;
     let _ = crate::playback::ensure_playable_source_video(&real_hash);

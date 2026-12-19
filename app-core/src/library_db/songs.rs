@@ -328,6 +328,7 @@ fn copy_mutable_fields(target: &mut Song, source: &Song) {
     target.is_video = source.is_video;
     target.usdx = source.usdx.clone();
     target.no_stems = source.no_stems;
+    target.lyrics_error.clone_from(&source.lyrics_error);
 }
 
 /// Update shared, content-derived fields for every row with this hash while

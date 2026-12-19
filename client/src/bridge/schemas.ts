@@ -273,6 +273,7 @@ export const songSchema: z.ZodType<Song> = z.object({
   usdx: usdxBundleSchema.nullable(),
   origin: songOriginSchema,
   no_stems: z.boolean(),
+  lyrics_error: nullableString.default(null),
 });
 
 export const webBootstrapSchema = z.object({

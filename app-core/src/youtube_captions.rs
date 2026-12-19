@@ -33,6 +33,7 @@ pub(crate) struct TimedCaptionLine {
 
 pub(crate) struct YoutubeCaptions {
     video: ParsedOnlineUrl,
+    duration: f64,
     manual: Option<String>,
     automatic: Option<String>,
     pub(crate) vocal_credits: Vec<String>,
@@ -106,7 +107,7 @@ fn pick_language(tracks: &[String], original: Option<&str>) -> Option<String> {
 }
 
 fn title_contradicts_auto_lang(title: &str, tag: &str) -> bool {
-    let has_kana = title.chars().any(|c| ('\u{3040}'..='\u{30ff}').contains(&c));
+    let has_kana = title.chars().any(|c| ('ぁ'..='ゖ').contains(&c) || ('ァ'..='ヶ').contains(&c));
     let has_hangul = title.chars().any(|c| ('\u{ac00}'..='\u{d7af}').contains(&c));
     let base = base_language(tag);
     (base.eq_ignore_ascii_case("ko") && has_kana && !has_hangul)
@@ -121,7 +122,8 @@ fn select_tracks(metadata: &Value) -> (Option<String>, Option<String>) {
         .filter(|tag| !title_contradicts_auto_lang(title, tag))
         .collect();
     let original = automatic.iter().find(|tag| tag.ends_with("-orig")).map(String::as_str)
-        .or_else(|| metadata.get("language").and_then(Value::as_str).filter(|tag| safe_language(tag)))
+        .or_else(|| metadata.get("language").and_then(Value::as_str)
+            .filter(|tag| safe_language(tag) && !title_contradicts_auto_lang(title, tag)))
         // With no explicit language, a single untranslated ASR track is a
         // better hint than the video's title or the uploader's language.
         .or_else(|| (automatic.len() == 1).then(|| automatic[0].as_str()));
@@ -135,13 +137,25 @@ fn extract_vocal_credits(description: &str) -> Vec<String> {
     for line in description.lines().take(100) {
         let Some((label, value)) = line.trim().split_once([':', '：']) else { continue; };
         let label = label.trim().to_ascii_lowercase();
-        if !matches!(label.as_str(), "vocal" | "vocals" | "singer" | "sung by" | "歌唱" | "歌手" | "演唱" | "主唱" | "ボーカル") {
+        if !matches!(label.as_str(), "vocal" | "vocals" | "singer" | "sung by" | "歌" | "歌唱" | "歌手" | "演唱" | "主唱" | "ボーカル") {
             continue;
         }
         let value = value.trim().split("https://").next().unwrap_or_default();
         let value = value.split(" / ").next().unwrap_or_default().trim();
-        if !value.is_empty() && value.chars().count() <= 80 && !value.starts_with('@') && !result.iter().any(|s| s == value) {
-            result.push(value.to_owned());
+        // Character songs often credit both the character and the actual singer.
+        let mut names = vec![value];
+        for (open, close) in [("(CV:", ')'), ("(CV：", ')'), ("（CV:", '）'), ("（CV：", '）')] {
+            if let Some((character, tail)) = value.split_once(open)
+                && let Some(performer) = tail.strip_suffix(close) {
+                names = vec![character.trim(), performer.trim(), value];
+                break;
+            }
+        }
+        for name in names {
+            if !name.is_empty() && name.chars().count() <= 80 && !name.starts_with('@')
+                && !result.iter().any(|s| s == name) && result.len() < 4 {
+                result.push(name.to_owned());
+            }
         }
         if result.len() >= 4 { break; }
     }
@@ -207,7 +221,7 @@ impl YoutubeCaptions {
         let (manual, automatic) = select_tracks(&metadata);
         let vocal_credits = metadata.get("description").and_then(Value::as_str).map(extract_vocal_credits).unwrap_or_default();
         let track_title = extract_track_title(&metadata);
-        Some(Self { video, manual, automatic, vocal_credits, track_title })
+        Some(Self { video, duration: checked.duration_secs, manual, automatic, vocal_credits, track_title })
     }
 
     pub(crate) fn download(&self, cache: &CacheDir, automatic: bool) -> Option<Vec<String>> {
@@ -238,9 +252,18 @@ impl YoutubeCaptions {
         }
         let path = temp.path().join(format!("caption.{language}.json3"));
         let lines = read_caption_timed(&path)?;
+        if automatic && sparse_automatic_captions(self.duration, lines.len()) {
+            tracing::info!(language, lines = lines.len(), duration = self.duration,
+                "Ignoring sparse automatic captions; checking actual vocals");
+            return None;
+        }
         tracing::info!(automatic, language, lines = lines.len(), "Using YouTube lyric captions");
         Some(lines)
     }
+}
+
+fn sparse_automatic_captions(duration: f64, lines: usize) -> bool {
+    duration >= 60.0 && lines < 3
 }
 
 fn read_caption_timed(path: &Path) -> Option<Vec<TimedCaptionLine>> {
@@ -615,6 +638,21 @@ mod online_search_tests {
             "automatic_captions": {"ja-orig": original}
         });
         assert_eq!(select_tracks(&ko_title_bad_ja), (None, None));
+    }
+
+    #[test]
+    fn incorrect_auto_language_does_not_hide_manual_japanese_track() {
+        let metadata = json!({
+            "title": "TVアニメ「FX戦士くるみちゃん」スペシャルED",
+            "language": "ko",
+            "subtitles": {"ja": [{"ext":"json3", "url":"https://www.youtube.com/api/timedtext?lang=ja"}]},
+            "automatic_captions": {"ko-orig": [{"ext":"json3", "url":"https://www.youtube.com/api/timedtext?lang=ko"}]}
+        });
+        assert_eq!(select_tracks(&metadata), (Some("ja".into()), None));
+        assert_eq!(extract_vocal_credits("歌:福賀くるみ(CV:鈴木愛奈)\n作曲：早田仁知\n歌:福賀くるみ(CV:鈴木愛奈)"),
+            ["福賀くるみ", "鈴木愛奈", "福賀くるみ(CV:鈴木愛奈)"]);
+        assert!(sparse_automatic_captions(243.4, 2));
+        assert!(!sparse_automatic_captions(90.0, 13));
     }
 
     #[test]

@@ -21,7 +21,7 @@ import { formatTranscriptSource, getSongStatusInfo } from './song-status';
 
 const COPY_FEEDBACK_MS = 1500;
 
-function FailureLog({ message }: { message: string }) {
+function FailureLog({ message, lyricsUnavailable }: { message: string; lyricsUnavailable?: boolean }) {
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
@@ -45,7 +45,9 @@ function FailureLog({ message }: { message: string }) {
   return (
     <>
       <PopoverHeader className="flex-row items-center justify-between gap-2">
-        <PopoverTitle>{t('library.songStatus.failureTitle')}</PopoverTitle>
+        <PopoverTitle>
+          {t(lyricsUnavailable ? 'library.songStatus.lyricsFailureTitle' : 'library.songStatus.failureTitle')}
+        </PopoverTitle>
         <Button
           variant="ghost"
           size="icon-sm"
@@ -65,9 +67,9 @@ function FailureLog({ message }: { message: string }) {
 }
 
 export function StatusBadge({ song, queueStatus }: { song: Song; queueStatus?: QueuedStatus }) {
-  const status = getSongStatusInfo(song.is_analyzed, queueStatus);
+  const status = getSongStatusInfo(song.is_analyzed, queueStatus, song.lyrics_error);
   const source =
-    status.isReady === true && song.transcript_source !== null
+    status.isReady === true && !status.lyricsUnavailable && song.transcript_source !== null
       ? formatTranscriptSource(song.transcript_source)
       : null;
   const className = cn('border-foreground/15', status.className);
@@ -94,7 +96,10 @@ export function StatusBadge({ song, queueStatus }: { song: Song; queueStatus?: Q
           variant={status.variant}
           className={cn(
             className,
-            'relative z-10 cursor-pointer hover:bg-destructive/25 hover:ring-[1.5px] hover:ring-destructive/30',
+            'relative z-10 cursor-pointer hover:ring-[1.5px]',
+            status.lyricsUnavailable
+              ? 'hover:bg-amber-500/25 hover:ring-amber-500/30'
+              : 'hover:bg-destructive/25 hover:ring-destructive/30',
           )}
         >
           <button
@@ -102,6 +107,7 @@ export function StatusBadge({ song, queueStatus }: { song: Song; queueStatus?: Q
             onClick={(event) => event.stopPropagation()}
             onKeyDown={(event) => event.stopPropagation()}
             aria-label={t('library.songStatus.showFailureLog', { title: song.title })}
+            title={status.failureMessage}
           >
             {content}
             <ChevronDownIcon className="opacity-60 transition-transform group-data-[state=open]/badge:rotate-180" />
@@ -114,7 +120,7 @@ export function StatusBadge({ song, queueStatus }: { song: Song; queueStatus?: Q
         onClick={(event) => event.stopPropagation()}
         onKeyDown={(event) => event.stopPropagation()}
       >
-        <FailureLog message={status.failureMessage} />
+        <FailureLog message={status.failureMessage} lyricsUnavailable={status.lyricsUnavailable} />
       </PopoverContent>
     </Popover>
   );

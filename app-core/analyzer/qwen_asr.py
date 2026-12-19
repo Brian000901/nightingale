@@ -15,6 +15,10 @@ LANGUAGES = dict(zip(
 ))
 
 
+class NoRecognizedLanguageError(RuntimeError):
+    pass
+
+
 def language_code(value):
     name = str(value or "").strip().lower()
     if name in LANGUAGES.values():
@@ -39,6 +43,15 @@ def _language_from_text(text, code):
     if kana >= 3 and kana >= 0.15 * (kana + han) and kana + han >= 0.5 * letters:
         return "ja"
     return code
+
+
+def _japanese_title(title):
+    # Publisher titles often include Latin artist names and version labels.
+    # A meaningful run of kana still warrants a second acoustic opinion.
+    title = unicodedata.normalize("NFKC", title or "")
+    kana = sum("ぁ" <= ch <= "ゖ" or "ァ" <= ch <= "ヶ" for ch in title)
+    letters = sum(ch.isalpha() for ch in title)
+    return kana >= 5 and kana >= 0.25 * letters
 
 
 def _choose_song_language(votes, kana_chunks, chunks):
@@ -124,7 +137,7 @@ def _recognize(processor, model, samples, language):
     return str(value.get("transcription") or "").strip(), language_code(value.get("language"))
 
 
-def _run(audio, chunks, device, language_override, *, language_only=False):
+def _run(audio, chunks, device, language_override, *, language_only=False, song_title=None):
     import torch
     from transformers import AutoModelForMultimodalLM, AutoProcessor
     from gpu import gpu_model
@@ -150,6 +163,7 @@ def _run(audio, chunks, device, language_override, *, language_only=False):
         kana_chunks = []
         segments = []
         english_chunks = []
+        non_japanese_chunks = []
         for index, (start, end) in enumerate(chunks):
             text, code = _recognize(processor, model, audio[start:end], hint)
             if text and not hint:
@@ -173,6 +187,8 @@ def _run(audio, chunks, device, language_override, *, language_only=False):
                 segments.append(segment)
                 if code == "en":
                     english_chunks.append((segment, start, end))
+                if code != "ja":
+                    non_japanese_chunks.append((segment, start, end))
             if not language_only:
                 progress(60 + int(14 * (index+1) / len(chunks)),
                          f"Qwen3-ASR: {index+1}/{len(chunks)} audio chunks")
@@ -183,14 +199,17 @@ def _run(audio, chunks, device, language_override, *, language_only=False):
                                for code, count in votes.most_common())
             print(f"[nightingale:LOG] Qwen3-ASR language votes: {totals}", flush=True)
             language = _choose_song_language(votes, kana_chunks, chunks)
-            if language == "ja" and english_chunks and not language_only:
+            title_suggests_ja = _japanese_title(song_title)
+            check_conflict = title_suggests_ja and language in ("en", "zh", "yue", "ko")
+            retry_chunks = non_japanese_chunks if check_conflict else english_chunks
+            if retry_chunks and not language_only and (language == "ja" or check_conflict):
                 # An English marker may mean misrecognized Japanese singing,
                 # or a genuine English/mixed refrain. Retry in the same model
                 # residency, without changing the original time windows.
                 from hallucination import is_hallucination
-                accepted = 0
-                for segment, start, end in english_chunks:
-                    progress(74, "Checking possible Japanese/English code-switching...")
+                accepted = []
+                for segment, start, end in retry_chunks:
+                    progress(74, "Checking possible Japanese vocal recognition...")
                     retry_text, _ = _recognize(processor, model, audio[start:end], "ja")
                     normalized = unicodedata.normalize("NFKC", retry_text)
                     # Also accept substantial hiragana in a mixed refrain,
@@ -199,21 +218,36 @@ def _run(audio, chunks, device, language_override, *, language_only=False):
                     hiragana = sum("ぁ" <= ch <= "ゖ" for ch in normalized)
                     if (hiragana >= 6 or (_language_from_text(normalized, None) == "ja" and hiragana >= 3)) \
                             and not is_hallucination({"text": retry_text}):
+                        accepted.append((segment, start, end, retry_text))
+                if check_conflict:
+                    # A title is only a reason to probe again. Require substantial
+                    # kana-bearing results across independent vocal chunks before
+                    # changing the audio-derived language or replacing its text.
+                    evidence = kana_chunks + [(s, e) for _, s, e, _ in accepted]
+                    share = sum(e - s for s, e in evidence) / sum(e - s for s, e in chunks)
+                    if len(evidence) >= min(2, len(chunks)) and share >= 0.5:
+                        print(f"[nightingale:LOG] Japanese title/audio retry: {language} -> ja "
+                              f"({share:.0%} script-confirmed duration)", flush=True)
+                        language = "ja"
+                if language == "ja":
+                    for segment, _, _, retry_text in accepted:
                         segment["text"] = retry_text
-                        accepted += 1
-                print(f"[nightingale:LOG] Japanese ASR retry: replaced {accepted}/{len(english_chunks)} "
-                      "English-marked chunks; other text retained", flush=True)
+                print(f"[nightingale:LOG] Japanese ASR retry: accepted "
+                      f"{len(accepted) if language == 'ja' else 0}/{len(retry_chunks)} "
+                      "chunks; other text retained", flush=True)
             return segments, language
-        if segments or language_only:
-            raise RuntimeError("Qwen3-ASR could not identify the language; set the song language manually.")
+        if language_only:
+            raise NoRecognizedLanguageError("Qwen3-ASR could not identify the language; set the song language manually.")
+        if segments:
+            print("[nightingale:LOG] Ignoring ASR fragments without a recognized language", flush=True)
         return [], "unknown"
 
 
-def _with_cpu_retry(audio, chunks, device, language, *, language_only=False):
+def _with_cpu_retry(audio, chunks, device, language, *, language_only=False, song_title=None):
     from gpu import hard_free_gpu
     from analyzer_compat import is_oom
     try:
-        return _run(audio, chunks, device, language, language_only=language_only)
+        return _run(audio, chunks, device, language, language_only=language_only, song_title=song_title)
     except Exception as exc:
         # Retry the SAME ASR model on CPU if GPU memory is insufficient.
         # Do not hide download, decoding, or configuration failures.
@@ -221,14 +255,14 @@ def _with_cpu_retry(audio, chunks, device, language, *, language_only=False):
             raise
         print("[nightingale:LOG] Qwen3-ASR GPU out of memory; retrying on CPU", flush=True)
     hard_free_gpu("qwen3_asr_oom")
-    return _run(audio, chunks, "cpu", language, language_only=language_only)
+    return _run(audio, chunks, "cpu", language, language_only=language_only, song_title=song_title)
 
 
-def transcribe(audio, device, language_override=None):
+def transcribe(audio, device, language_override=None, *, song_title=None):
     chunks = vocal_chunks(audio)
     if not chunks:
         return [], language_code(language_override) or "unknown"
-    return _with_cpu_retry(audio, chunks, device, language_override)
+    return _with_cpu_retry(audio, chunks, device, language_override, song_title=song_title)
 
 
 def _language_probe_chunks(audio, chunks):
@@ -263,5 +297,5 @@ def detect_language(audio, device):
     # whole-song transcription. Vote over every selected region.
     chunks = _language_probe_chunks(audio, vocal_chunks(audio))
     if not chunks:
-        raise RuntimeError("No vocals found to detect language; set the song language manually.")
+        raise NoRecognizedLanguageError("No vocals found to detect language; set the song language manually.")
     return _with_cpu_retry(audio, chunks, device, None, language_only=True)[1]
