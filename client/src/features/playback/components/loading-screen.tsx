@@ -15,6 +15,7 @@ export const LoadingScreen = memo(function LoadingScreen({ song }: LoadingScreen
   const providers: Record<string, string> = {
     netease: t('playback.lyrics.sourceNetease'),
     lrclib: 'LRCLIB',
+    utaten: 'UtaTen',
     mugen: 'Karaoke Mugen',
     youtube_manual: t('playback.lyrics.sourceYoutubeManual'),
     youtube_auto: t('playback.lyrics.sourceYoutubeAuto'),

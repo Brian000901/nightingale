@@ -29,6 +29,9 @@ pub struct LrclibCandidate {
     pub album_name: String,
     #[serde(default, alias = "duration")]
     pub duration_secs: f64,
+    #[serde(skip)]
+    #[ts(skip)]
+    duration_unknown: bool,
     #[serde(default, skip_serializing)]
     #[ts(skip)]
     instrumental: bool,
@@ -781,9 +784,13 @@ impl LyricsSearchHints {
         if self.remix_fallback || self.short_edit_fallback || result.instrumental
             || track_key(title) != track_key(&result.track_name)
             || !self.duration.is_finite() || self.duration <= 0.0
-            || !result.duration_secs.is_finite() || result.duration_secs <= 0.0
-            || (self.duration - result.duration_secs).abs() > 8.0
-            || (self.duration - result.duration_secs).abs() / self.duration > 0.15
+            || (!result.duration_unknown && (
+                !result.duration_secs.is_finite() || result.duration_secs <= 0.0
+                || (self.duration - result.duration_secs).abs() > 8.0
+                || (self.duration - result.duration_secs).abs() / self.duration > 0.15
+            ))
+            || (result.duration_unknown && self.short_recording
+                && strip_edit_tag(&result.track_name, short_edit_tag) == result.track_name.trim())
             || (!self.vocal_credits.is_empty() && !self.artist_matches(&result.artist_name))
         { return false; }
         let credited = !self.vocal_credits.is_empty() && self.artist_matches(&result.artist_name);
@@ -817,8 +824,12 @@ impl LyricsSearchHints {
         let title = i64::from(self.title_similarity(&result.track_name)) * 1000;
         let artist = if self.candidate_artist_matches(result) { 15_000 } else { 0 };
         let album = if !self.album.is_empty() && match_key(&self.album) == match_key(&result.album_name) { 500 } else { 0 };
-        let delta = (result.duration_secs - self.duration).abs();
-        let duration = if delta.is_finite() { (5000.0 - delta * 100.0).max(0.0) as i64 } else { 0 };
+        let duration = if result.duration_unknown {
+            0
+        } else {
+            let delta = (result.duration_secs - self.duration).abs();
+            if delta.is_finite() { (5000.0 - delta * 100.0).max(0.0) as i64 } else { 0 }
+        };
         title + artist + album + duration
     }
 
@@ -826,7 +837,7 @@ impl LyricsSearchHints {
         // Similar titles may appear in the manual picker, but never
         // automatically substitute lyrics from a different song or version.
         if !self.duration.is_finite() || self.duration <= 0.0
-            || !result.duration_secs.is_finite() || result.duration_secs <= 0.0
+            || (!result.duration_unknown && (!result.duration_secs.is_finite() || result.duration_secs <= 0.0))
         {
             return false;
         }
@@ -840,9 +851,11 @@ impl LyricsSearchHints {
             let base = strip_edit_tag(&result.track_name, full_edit_tag);
             let key = track_key(base);
             let distinctive = key.chars().count() >= if contains_cjk(base) { 3 } else { 5 };
+            let duration_ok = result.duration_unknown
+                || (result.duration_secs >= self.duration + 15.0
+                    && result.duration_secs >= self.duration * 1.15);
             return !result.instrumental && !version_label(base) && !short_edit_tag(base)
-                && result.duration_secs >= self.duration + 15.0
-                && result.duration_secs >= self.duration * 1.15
+                && duration_ok
                 && (artist || (self.vocal_credits.is_empty() && distinctive
                     && self.titles.first().is_some_and(|t| track_key(t) == key)));
         }
@@ -861,7 +874,11 @@ impl LyricsSearchHints {
         // A no-lyrics database entry is not sufficient evidence. Require
         // explicit instrumental metadata, exact matching artist and close length.
         if result.instrumental {
-            return artist && delta <= 3.0;
+            return !result.duration_unknown && artist && delta <= 3.0;
+        }
+        if result.duration_unknown {
+            return artist && (!self.short_recording
+                || strip_edit_tag(&result.track_name, short_edit_tag) != result.track_name.trim());
         }
         if artist {
             delta <= 30.0 && delta / self.duration <= 0.15
@@ -962,7 +979,8 @@ impl LyricsSearchHints {
 
     fn confident(&self, candidate: &LrclibCandidate) -> bool {
         !candidate.instrumental && self.candidate_artist_matches(candidate)
-            && (self.remix_fallback || self.short_edit_fallback || (self.duration - candidate.duration_secs).abs() <= 8.0)
+            && (self.remix_fallback || self.short_edit_fallback || candidate.duration_unknown
+                || (self.duration - candidate.duration_secs).abs() <= 8.0)
     }
 
 }
@@ -1417,7 +1435,7 @@ impl ShortEditSearch {
         let path = dir.path().join("references.json");
         let worker_dir = dir.clone();
         let worker_path = path.clone();
-        // Search both providers concurrently. Preserve provider priority
+        // Search all providers concurrently. Preserve provider priority
         // at verification time, rather than cancelling the lower candidates.
         let _worker = std::thread::Builder::new().name("short-edit-lyrics".into()).spawn(move || {
             let cancel = AtomicBool::new(false);
@@ -1426,7 +1444,7 @@ impl ShortEditSearch {
                 let hints = &hints;
                 let queries = &queries;
                 let cancel = &cancel;
-                [LyricsProvider::Netease, LyricsProvider::Lrclib]
+                [LyricsProvider::Netease, LyricsProvider::Lrclib, LyricsProvider::Utaten]
                     .into_iter()
                     .map(|provider| (provider, scope.spawn(move || fetch_provider(provider, hints, queries, cancel))))
                     .collect::<Vec<_>>().into_iter().filter_map(|(provider, worker)| {
@@ -1526,7 +1544,8 @@ fn netease_search_records(value: &serde_json::Value) -> Vec<(u64, LrclibCandidat
             let album_name = song.get("album").or_else(|| song.get("al")).and_then(|a| a.get("name"))
                 .and_then(|v| v.as_str()).unwrap_or_default().to_owned();
             Some((id, LrclibCandidate { track_name, artist_name, album_name, duration_secs,
-                instrumental: false, lines: Vec::new(), synced_lyrics: None, plain_lyrics: None }))
+                duration_unknown: false, instrumental: false, lines: Vec::new(),
+                synced_lyrics: None, plain_lyrics: None }))
         }).collect()
 }
 
@@ -1550,14 +1569,291 @@ fn netease_original_lines(value: &serde_json::Value) -> Option<Vec<String>> {
     Some(lines)
 }
 
+fn decode_html_entities(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once('&') {
+        out.push_str(before);
+        if let Some((entity, tail)) = after.split_once(';') {
+            let decoded = match entity {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                "nbsp" => Some(' '),
+                _ => entity.strip_prefix("#x").or_else(|| entity.strip_prefix("#X"))
+                    .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+                    .or_else(|| entity.strip_prefix('#').and_then(|dec| dec.parse::<u32>().ok()))
+                    .and_then(char::from_u32),
+            };
+            if let Some(ch) = decoded {
+                out.push(ch);
+                rest = tail;
+                continue;
+            }
+        }
+        out.push('&');
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+fn strip_html_tags(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut in_tag = false;
+    for ch in html.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn collapse_whitespace(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn utaten_strip_subtitle(title: &str) -> &str {
+    let title = title.trim();
+    let Some(without_close) = title.strip_suffix(')') else { return title; };
+    let mut depth = 1usize;
+    let mut open_idx = None;
+    for (idx, ch) in without_close.char_indices().rev() {
+        match ch {
+            ')' => depth += 1,
+            '(' => {
+                depth -= 1;
+                if depth == 0 {
+                    open_idx = Some(idx);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(open_idx) = open_idx else { return title; };
+    let base = title[..open_idx].trim();
+    let inner = without_close[open_idx + 1..].trim();
+    if base.is_empty() || inner.is_empty() { return title; }
+    let tieup_markers = [
+        "主題歌", "テーマ", "オープニング", "エンディング", "挿入歌", "CM",
+        "イメージソング", "アニメ", "ドラマ", "映画", "ゲーム", "テレビ", "NHK", "「", "『",
+    ];
+    let lower = inner.to_ascii_lowercase();
+    let is_qualifier = version_label(inner)
+        || short_edit_tag(inner)
+        || full_edit_tag(inner)
+        || ["ver.", "英語", "日本語", "中国語", "english", "japanese", "acoustic", "piano", "orchestra"]
+            .iter().any(|q| lower.contains(*q) || inner.contains(*q));
+    if !is_qualifier && tieup_markers.iter().any(|m| inner.contains(*m)) {
+        base
+    } else {
+        title
+    }
+}
+
+fn utaten_extract_href(anchor_open: &str) -> Option<&str> {
+    let (_, after_href) = anchor_open.split_once("href=")?;
+    let (quote, rest) = if let Some(r) = after_href.strip_prefix('"') {
+        ('"', r)
+    } else if let Some(r) = after_href.strip_prefix('\'') {
+        ('\'', r)
+    } else {
+        return None;
+    };
+    let (href, _) = rest.split_once(quote)?;
+    if href.starts_with("/lyric/")
+        && !href.contains(char::is_whitespace)
+        && !href.contains("..")
+        && !href.contains('?')
+        && !href.contains('#')
+        && !href.contains("://")
+    {
+        Some(href)
+    } else {
+        None
+    }
+}
+
+fn utaten_search_records(html: &str) -> Vec<SearchRecord> {
+    let Some(table_start) = html.find("<table class=\"searchResult") else { return Vec::new(); };
+    let table_rest = &html[table_start..];
+    let table = match table_rest.find("</table>") {
+        Some(end) => &table_rest[..end],
+        None => table_rest,
+    };
+    let mut records = Vec::new();
+    let mut cursor = table;
+    let marker = "<p class=\"searchResult__title\">";
+    while let Some(pos) = cursor.find(marker) {
+        let after_marker = &cursor[pos + marker.len()..];
+        cursor = after_marker;
+        let Some(p_end) = after_marker.find("</p>") else { break; };
+        let title_block = &after_marker[..p_end];
+        let Some(a_pos) = title_block.find("<a ") else { continue; };
+        let a_rest = &title_block[a_pos..];
+        let Some((anchor_open, after_open)) = a_rest.split_once('>') else { continue; };
+        let Some(href) = utaten_extract_href(anchor_open) else { continue; };
+        let Some((raw_title, _)) = after_open.split_once("</a>") else { continue; };
+        let decoded_title = collapse_whitespace(&decode_html_entities(&strip_html_tags(raw_title)));
+        let track_name = utaten_strip_subtitle(&decoded_title).to_owned();
+        if track_name.is_empty() { continue; }
+
+        let next_title = after_marker[p_end..].find(marker);
+        let row_tail = match next_title {
+            Some(next) => &after_marker[p_end..p_end + next],
+            None => &after_marker[p_end..],
+        };
+        let mut artists = Vec::new();
+        if let Some(artist_pos) = row_tail.find("<td class=\"searchResult__artist\">") {
+            let artist_rest = &row_tail[artist_pos..];
+            let end = artist_rest.find("<div class=\"searchResult__lyricist\">")
+                .or_else(|| artist_rest.find("</td>"))
+                .unwrap_or(artist_rest.len());
+            let mut artist_slice = &artist_rest[..end];
+            while let Some(link_pos) = artist_slice.find("<a ") {
+                let link_rest = &artist_slice[link_pos..];
+                let Some((_, link_after)) = link_rest.split_once('>') else { break; };
+                let Some((raw_artist, after_link)) = link_after.split_once("</a>") else { break; };
+                let name = collapse_whitespace(&decode_html_entities(&strip_html_tags(raw_artist)));
+                if !name.is_empty() { artists.push(name); }
+                artist_slice = after_link;
+            }
+        }
+        let artist_name = artists.join(" + ");
+        records.push(SearchRecord {
+            id: href.to_owned(),
+            candidate: LrclibCandidate {
+                track_name,
+                artist_name,
+                album_name: String::new(),
+                duration_secs: 0.0,
+                duration_unknown: true,
+                instrumental: false,
+                lines: Vec::new(),
+                synced_lyrics: None,
+                plain_lyrics: None,
+            },
+            timing: None,
+        });
+    }
+    records
+}
+
+fn find_matching_tag_end(html: &str, start_after_open: usize, open_prefix: &str, close_tag: &str) -> Option<usize> {
+    let mut depth = 1usize;
+    let rest = &html[start_after_open..];
+    let mut idx = 0usize;
+    while idx < rest.len() {
+        let slice = &rest[idx..];
+        let next_open = slice.find(open_prefix);
+        let next_close = slice.find(close_tag);
+        match (next_open, next_close) {
+            (Some(o), Some(c)) if o < c => {
+                depth += 1;
+                idx += o + open_prefix.len();
+            }
+            (_, Some(c)) => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(start_after_open + idx + c);
+                }
+                idx += c + close_tag.len();
+            }
+            _ => break,
+        }
+    }
+    None
+}
+
+fn strip_span_class(html: &str, class_marker: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(pos) = rest.find("<span") {
+        out.push_str(&rest[..pos]);
+        let after_span = &rest[pos..];
+        let Some((open_tag, _)) = after_span.split_once('>') else {
+            out.push_str(after_span);
+            return out;
+        };
+        if open_tag.contains(class_marker) {
+            let content_start = open_tag.len() + 1;
+            if let Some(close_start) = find_matching_tag_end(after_span, content_start, "<span", "</span>") {
+                rest = &after_span[close_start + "</span>".len()..];
+                continue;
+            }
+        }
+        let step = open_tag.len() + 1;
+        out.push_str(&after_span[..step]);
+        rest = &after_span[step..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn replace_br_with_newline(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(lt) = rest.find('<') {
+        out.push_str(&rest[..lt]);
+        let after_lt = &rest[lt..];
+        let Some(gt) = after_lt.find('>') else {
+            out.push_str(after_lt);
+            return out;
+        };
+        let tag = &after_lt[1..gt];
+        let trimmed = tag.trim().trim_end_matches('/').trim();
+        if trimmed.eq_ignore_ascii_case("br") {
+            out.push('\n');
+        } else {
+            out.push_str(&after_lt[..=gt]);
+        }
+        rest = &after_lt[gt + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn utaten_original_lines(html: &str) -> Option<Vec<String>> {
+    let scope = match html.find("class=\"lyricBody") {
+        Some(pos) => &html[pos..],
+        None => html,
+    };
+    let hira_pos = scope.find("<div class=\"hiragana\"")?;
+    let hira_rest = &scope[hira_pos..];
+    let (open_tag, _) = hira_rest.split_once('>')?;
+    let content_start = open_tag.len() + 1;
+    let content_end = find_matching_tag_end(hira_rest, content_start, "<div", "</div>")?;
+    let inner = &hira_rest[content_start..content_end];
+    let without_rt = strip_span_class(inner, "class=\"rt\"");
+    let with_newlines = replace_br_with_newline(&without_rt);
+    let text = decode_html_entities(&strip_html_tags(&with_newlines));
+    let lines: Vec<String> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if lines.len() < 2 || lines.iter().map(|line| line.chars().count()).sum::<usize>() < 12 {
+        return None;
+    }
+    Some(lines)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LyricsProvider { Netease, Lrclib }
+enum LyricsProvider { Netease, Lrclib, Utaten }
 
 impl LyricsProvider {
     fn provenance(self) -> &'static str {
         match self {
             Self::Netease => "netease",
             Self::Lrclib => "lrclib",
+            Self::Utaten => "utaten",
         }
     }
 
@@ -1566,6 +1862,17 @@ impl LyricsProvider {
             Self::Netease => format!("https://music.163.com/api/search/get/web?s={}&type=1&limit=20&offset=0",
                 urlencoding::encode(&query.keyword())),
             Self::Lrclib => format!("https://lrclib.net/api/search?{}", query.lrclib()),
+            Self::Utaten => match query {
+                SearchQuery::Keyword(title) | SearchQuery::Track(title, None) => format!(
+                    "https://utaten.com/search?title={}&sort=popular_sort_asc",
+                    urlencoding::encode(title),
+                ),
+                SearchQuery::Track(title, Some(artist)) => format!(
+                    "https://utaten.com/search?title={}&artist_name={}&sort=popular_sort_asc",
+                    urlencoding::encode(title),
+                    urlencoding::encode(artist),
+                ),
+            },
         }
     }
 }
@@ -1591,13 +1898,27 @@ fn lyrics_agent() -> ureq::Agent {
         .timeout_global(Some(Duration::from_secs(4))).build())
 }
 
-fn provider_json(provider: LyricsProvider, agent: &ureq::Agent, url: &str) -> Result<serde_json::Value, ureq::Error> {
+fn provider_request(provider: LyricsProvider, agent: &ureq::Agent, url: &str) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
     let request = agent.get(url)
         .header("User-Agent", "Nightingale/1.5 (https://github.com/Brian000901/nightingale)");
-    let request = if provider == LyricsProvider::Netease {
-        request.header("Referer", "https://music.163.com/")
-    } else { request };
-    request.call()?.into_body().read_json()
+    let request = match provider {
+        LyricsProvider::Netease => request.header("Referer", "https://music.163.com/"),
+        LyricsProvider::Utaten => request.header("Referer", "https://utaten.com/"),
+        LyricsProvider::Lrclib => request,
+    };
+    request.call()
+}
+
+fn provider_json(provider: LyricsProvider, agent: &ureq::Agent, url: &str) -> Result<serde_json::Value, ureq::Error> {
+    provider_request(provider, agent, url)?.into_body().read_json()
+}
+
+fn provider_html(provider: LyricsProvider, agent: &ureq::Agent, url: &str) -> Result<String, ureq::Error> {
+    provider_request(provider, agent, url)?
+        .into_body()
+        .with_config()
+        .limit(2 * 1024 * 1024)
+        .read_to_string()
 }
 
 fn lrclib_timing(value: &serde_json::Value) -> Option<serde_json::Value> {
@@ -1624,6 +1945,7 @@ fn search_records(provider: LyricsProvider, value: serde_json::Value) -> Vec<Sea
             Some(SearchRecord { id: value.get("id").and_then(|v| v.as_u64()).map(|id| id.to_string())
                 .unwrap_or_default(), candidate, timing: lrclib_timing(value) })
         }).collect(),
+        LyricsProvider::Utaten => Vec::new(),
     }
 }
 
@@ -1641,15 +1963,26 @@ fn search_provider(provider: LyricsProvider, agent: &ureq::Agent, hints: &Lyrics
         if seen.contains(&url) { continue; }
         seen.push(url.clone());
         info!(?provider, "[lyrics] Searching: {}", query.keyword());
-        let value = match provider_json(provider, agent, &url) {
-            Ok(value) => value,
-            Err(e) => {
-                warn!(?provider, "[lyrics] Search request failed: {e}");
-                if search_try_next_query(&e) { continue; }
-                break;
+        let fetched_records = if provider == LyricsProvider::Utaten {
+            match provider_html(provider, agent, &url) {
+                Ok(html) => utaten_search_records(&html),
+                Err(e) => {
+                    warn!(?provider, "[lyrics] Search request failed: {e}");
+                    if search_try_next_query(&e) { continue; }
+                    break;
+                }
+            }
+        } else {
+            match provider_json(provider, agent, &url) {
+                Ok(value) => search_records(provider, value),
+                Err(e) => {
+                    warn!(?provider, "[lyrics] Search request failed: {e}");
+                    if search_try_next_query(&e) { continue; }
+                    break;
+                }
             }
         };
-        for record in search_records(provider, value) {
+        for record in fetched_records {
             let reference = hints.short_edit_fallback || hints.remix_fallback;
             if !reference && provider == LyricsProvider::Lrclib && !lyric_timing_fits(&record.candidate, hints.duration) {
                 info!(track=%record.candidate.track_name, "[lyrics] Reject mismatched timed recording; may verify as reference");
@@ -1687,7 +2020,7 @@ fn fetch_provider(provider: LyricsProvider, hints: &LyricsSearchHints, queries: 
     let eligible = records.iter().filter(|r| {
         let c = &r.candidate;
         hints.acceptable(c) && !c.instrumental && track_key(&c.track_name) == track_key(&best.track_name)
-            && (hints.remix_fallback || (c.duration_secs - best.duration_secs).abs() <= 8.0)
+            && (hints.remix_fallback || c.duration_unknown || (c.duration_secs - best.duration_secs).abs() <= 8.0)
             && (artist_parts(&c.artist_name).iter().any(|a| artist_parts(&best.artist_name).iter().any(|b| match_key(a) == match_key(b)))
                 || (c.artist_name == best.artist_name && c.duration_secs == best.duration_secs))
     });
@@ -1725,6 +2058,19 @@ fn fetch_provider(provider: LyricsProvider, hints: &LyricsSearchHints, queries: 
                     None
                 } else { netease_original_lines(&value) }
             }
+            LyricsProvider::Utaten => {
+                if started.elapsed() >= Duration::from_secs(22) { break; }
+                let url = format!("https://utaten.com{}", record.id);
+                let html = match provider_html(provider, &agent, &url) {
+                    Ok(html) => html,
+                    Err(e) => {
+                        warn!(?provider, "[lyrics] Lyric request failed: {e}");
+                        if search_try_next_query(&e) { continue; }
+                        break;
+                    }
+                };
+                utaten_original_lines(&html)
+            }
         };
         if let Some(lines) = lines.filter(|lines| !lines.is_empty()) {
             info!(?provider, "[lyrics] Matched {} by {}: {} lines", candidate.track_name, candidate.artist_name, lines.len());
@@ -1747,7 +2093,7 @@ fn parallel_providers<T: Send, F: Fn(LyricsProvider, &AtomicBool) -> Option<T> +
     std::thread::scope(|scope| {
         let fetch = &fetch;
         let cancel = &cancel;
-        let workers = [LyricsProvider::Netease, LyricsProvider::Lrclib]
+        let workers = [LyricsProvider::Netease, LyricsProvider::Lrclib, LyricsProvider::Utaten]
             .map(|provider| (provider, scope.spawn(move || fetch(provider, cancel))));
         let mut selected = None;
         for (provider, worker) in workers {
@@ -2122,7 +2468,7 @@ mod lrclib_search_tests {
         let queries = original.search_queries("$・¥・€", "Test Singer");
         let query = &queries[0];
         assert_eq!(query.keyword(), "$・¥・€");
-        for provider in [LyricsProvider::Netease, LyricsProvider::Lrclib] {
+        for provider in [LyricsProvider::Netease, LyricsProvider::Lrclib, LyricsProvider::Utaten] {
             assert!(provider.search_url(query).contains(&*urlencoding::encode("$・¥・€")));
         }
         let japanese = LyricsSearchHints::new("リスポーン！！", "角巻わため", "", 207.0, true);
@@ -2130,8 +2476,99 @@ mod lrclib_search_tests {
     }
 
     #[test]
+    fn utaten_parses_search_and_lyrics_and_requires_artist_without_duration() {
+        let search_html = r#"
+<table class="searchResult artistLyricList">
+  <tr>
+    <td>
+      <p class="searchResult__title">
+        <a href="/lyric/hw23041229/">
+          アイドル(「推しの子」オープニングテーマ)        </a>
+      </p>
+    </td>
+    <td class="searchResult__artist">
+      <p><a href="/artist/37708/">YOASOBI</a></p>
+      <div class="searchResult__lyricist">
+        <p>作詞：<a href="/songWriter/58042/">Ayase</a></p>
+      </div>
+    </td>
+  </tr>
+  <tr>
+    <td>
+      <p class="searchResult__title">
+        <a href="/lyric/hw23051901/">Idol (アイドル 英語ver.)</a>
+      </p>
+    </td>
+    <td class="searchResult__artist">
+      <p><a href="/artist/37708/">YOASOBI</a></p>
+    </td>
+  </tr>
+  <tr>
+    <td>
+      <p class="searchResult__title">
+        <a href="/lyric/iz18101825/">world.execute(me);</a>
+      </p>
+    </td>
+    <td class="searchResult__artist">
+      <p><a href="/artist/1/">Mili</a></p>
+    </td>
+  </tr>
+  <tr>
+    <td>
+      <p class="searchResult__title">
+        <a href="https://evil.example/lyric/bad/">Bad Link</a>
+      </p>
+    </td>
+    <td class="searchResult__artist">
+      <p><a href="/artist/2/">Evil</a></p>
+    </td>
+  </tr>
+</table>"#;
+        let records = utaten_search_records(search_html);
+        assert_eq!(records.len(), 3);
+        assert_eq!(records[0].id, "/lyric/hw23041229/");
+        assert_eq!(records[0].candidate.track_name, "アイドル");
+        assert_eq!(records[0].candidate.artist_name, "YOASOBI");
+        assert!(records[0].candidate.duration_unknown);
+        assert_eq!(records[1].candidate.track_name, "Idol (アイドル 英語ver.)");
+        assert_eq!(records[2].candidate.track_name, "world.execute(me);");
+        assert_eq!(utaten_strip_subtitle("アンコール(Google Pixel 5, Pixel 4a(5G) CMソング)"), "アンコール");
+        assert_eq!(utaten_strip_subtitle("Song (TV Size)"), "Song (TV Size)");
+
+        let hints = LyricsSearchHints::new("YOASOBI - アイドル (Official MV)", "YOASOBI", "", 213.0, true);
+        assert!(hints.acceptable(&records[0].candidate));
+        assert!(hints.confident(&records[0].candidate));
+        let mut wrong_artist = records[0].candidate.clone();
+        wrong_artist.artist_name = "Other Artist".into();
+        assert!(!hints.acceptable(&wrong_artist));
+
+        let short_hints = LyricsSearchHints::new("YOASOBI - アイドル (TV Size)", "YOASOBI", "", 90.0, true)
+            .with_short_edit_track("YOASOBI - アイドル (TV Size)", None);
+        assert!(!short_hints.acceptable(&records[0].candidate));
+        let short_ref = short_hints.short_edit_hints("YOASOBI - アイドル (TV Size)", "YOASOBI", None).unwrap();
+        assert!(short_ref.acceptable(&records[0].candidate));
+
+        let lyric_html = r#"
+<div class="lyricBody ">
+  <div class="medium">
+    <div class="hiragana">
+      <span class="ruby"><span class="rb">無敵</span><span class="rt" data-nosnippet>むてき</span></span>の<span class="ruby"><span class="rb">笑顔</span><span class="rt" data-nosnippet>えがお</span></span>で &amp; &#x266A;<br />
+      <span class="ruby"><span class="rb">知</span><span class="rt" data-nosnippet>し</span></span>りたいその<span class="ruby"><span class="rb">秘密</span><span class="rt" data-nosnippet>ひみつ</span></span>ミステリアス<br/>
+      <br />
+      Don&#39;t stop the music<BR>
+    </div>
+    <div class="romaji" style="display: none;">muteki no egao</div>
+  </div>
+</div>"#;
+        assert_eq!(
+            utaten_original_lines(lyric_html).unwrap(),
+            ["無敵の笑顔で & ♪", "知りたいその秘密ミステリアス", "Don't stop the music"]
+        );
+    }
+
+    #[test]
     fn providers_start_together_and_priority_is_not_completion_order() {
-        let ready = std::sync::Barrier::new(2);
+        let ready = std::sync::Barrier::new(3);
         let selected = parallel_providers(|provider, _cancel| {
             ready.wait();
             match provider {
@@ -2146,8 +2583,14 @@ mod lrclib_search_tests {
         let selected = parallel_providers(|provider, _| match provider {
             LyricsProvider::Netease => None,
             LyricsProvider::Lrclib => Some(2),
+            LyricsProvider::Utaten => Some(3),
         });
         assert_eq!(selected, Some((LyricsProvider::Lrclib, 2)));
+        let selected = parallel_providers(|provider, _| match provider {
+            LyricsProvider::Netease | LyricsProvider::Lrclib => None,
+            LyricsProvider::Utaten => Some(3),
+        });
+        assert_eq!(selected, Some((LyricsProvider::Utaten, 3)));
         assert_eq!(parallel_providers::<u8, _>(|_, _| None), None);
     }
 
