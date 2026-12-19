@@ -1593,6 +1593,33 @@ pub(crate) fn browser_cookie_decryption_failed(stderr: &str) -> bool {
     })
 }
 
+/// YouTube may continue with public metadata even after rejecting the supplied
+/// login session. This diagnostic is relevant even if yt-dlp exits successfully.
+pub(crate) fn youtube_account_cookies_expired(stderr: &str) -> bool {
+    stderr.lines().any(|line| {
+        let lower = line.to_ascii_lowercase();
+        lower.contains("youtube account cookies are no longer valid")
+            || (lower.contains("youtube") && lower.contains("cookies")
+                && (lower.contains("likely been rotated") || lower.contains("session cookies have expired")))
+    })
+}
+
+fn note_expired_youtube_session(
+    args: &crate::online_auth::YtDlpAuthArgs,
+    record: &crate::online_auth::PlatformAuthRecord,
+    stderr: &str,
+    warnings: &mut Vec<String>,
+) {
+    if record.platform == OnlineVideoPlatform::YouTube
+        && *args != crate::online_auth::YtDlpAuthArgs::NoCookies
+        && youtube_account_cookies_expired(stderr)
+    {
+        let message = "YouTube rejected the saved session cookies; import fresh cookies or sign in through the selected browser profile";
+        crate::online_auth::mark_yt_dlp_session_expired(record, message);
+        push_unique_warning(warnings, message.to_string());
+    }
+}
+
 /// Classifies `yt-dlp` stderr output into a structured [`OnlineImportError`].
 pub fn classify_yt_dlp_stderr(stderr: &str) -> OnlineImportError {
     let lower = stderr.to_ascii_lowercase();
@@ -1603,6 +1630,12 @@ pub fn classify_yt_dlp_stderr(stderr: &str) -> OnlineImportError {
         // the user to disable browser protections or elevate the process.
         return OnlineImportError::BrowserDecryptionFailed(
             "yt-dlp could not decrypt the browser's protected cookies. Select a supported browser profile on the host.".to_string(),
+        );
+    }
+
+    if youtube_account_cookies_expired(stderr) {
+        return OnlineImportError::AuthExpired(
+            "YouTube rejected the saved session cookies; import fresh cookies or sign in through the selected browser profile".to_string(),
         );
     }
 
@@ -2154,7 +2187,7 @@ impl YtDlpRunner for RealYtDlpRunner {
             tracing::warn!("[online_import] deno bootstrap failed: {}", err.message);
         }
 
-        let auth_args = crate::online_auth::resolve_yt_dlp_auth_args(parsed.platform)?;
+        let (auth_args, auth_record) = crate::online_auth::resolve_yt_dlp_auth_with_record(parsed.platform)?;
         let mut cmd = silent_command(&yt_dlp);
         cmd.arg("--no-playlist").arg("--no-exec").arg("--no-config").arg("--age-limit").arg("0");
         crate::online_auth::apply_yt_dlp_auth_args(&mut cmd, &auth_args);
@@ -2168,11 +2201,12 @@ impl YtDlpRunner for RealYtDlpRunner {
 
         let output = run_command_with_timeout(&mut cmd, timeout)?;
         let stderr = String::from_utf8_lossy(&output.stderr);
+        let mut warnings = Vec::new();
+        note_expired_youtube_session(&auth_args, &auth_record, &stderr, &mut warnings);
         if !output.status.success() {
             return Err(classify_yt_dlp_stderr(&stderr));
         }
 
-        let mut warnings = Vec::new();
         if parsed.platform == OnlineVideoPlatform::YouTube {
             if let Some(warning) = js_status.warning {
                 push_unique_warning(&mut warnings, warning);
@@ -2233,7 +2267,7 @@ impl YtDlpRunner for RealYtDlpRunner {
         let output_template = dest_dir.join("media.%(ext)s");
         let max_filesize_arg = format!("{max_filesize_mb}M");
 
-        let auth_args = crate::online_auth::resolve_yt_dlp_auth_args(parsed.platform)?;
+        let (auth_args, auth_record) = crate::online_auth::resolve_yt_dlp_auth_with_record(parsed.platform)?;
         let mut cmd = silent_command(&yt_dlp);
         cmd.arg("--no-playlist").arg("--no-exec").arg("--no-config").arg("--age-limit").arg("0");
         crate::online_auth::apply_yt_dlp_auth_args(&mut cmd, &auth_args);
@@ -2267,6 +2301,8 @@ impl YtDlpRunner for RealYtDlpRunner {
         };
         let output = run_command_with_timeout_and_lines(&mut cmd, timeout, Some(&mut report_line))?;
         let stderr = String::from_utf8_lossy(&output.stderr);
+        let mut warnings = Vec::new();
+        note_expired_youtube_session(&auth_args, &auth_record, &stderr, &mut warnings);
         if !output.status.success() {
             return Err(match classify_media_download_error(parsed.platform, &stderr) {
                 OnlineImportError::FileSizeExceeded { .. } => OnlineImportError::FileSizeExceeded {
@@ -2276,7 +2312,6 @@ impl YtDlpRunner for RealYtDlpRunner {
             });
         }
 
-        let mut warnings = Vec::new();
         if parsed.platform == OnlineVideoPlatform::YouTube {
             if let Some(warning) = js_status.warning {
                 push_unique_warning(&mut warnings, warning);
@@ -2901,6 +2936,15 @@ mod tests {
         assert!(!browser_cookie_decryption_failed("ERROR: database is locked"));
         assert!(!browser_cookie_decryption_failed("INFO: DPAPI is available"));
         assert!(!classify_yt_dlp_stderr(dpapi).is_retryable());
+    }
+
+    #[test]
+    fn youtube_cookie_rotation_is_an_expired_session_even_when_only_a_warning() {
+        let diagnostic = "WARNING: [youtube] The provided YouTube account cookies are no longer valid. They have likely been rotated in the browser as a security measure.";
+        assert!(youtube_account_cookies_expired(diagnostic));
+        assert_eq!(classify_yt_dlp_stderr(diagnostic).code(), "auth_expired");
+        assert_eq!(classify_yt_dlp_stderr(&format!("{diagnostic}\nERROR: Requested format is not available")).code(), "auth_expired");
+        assert!(!youtube_account_cookies_expired("WARNING: [youtube] No JavaScript runtime could be found"));
     }
 
     #[test]

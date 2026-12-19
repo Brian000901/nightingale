@@ -18,6 +18,7 @@ use url::Url;
 use crate::online_import::{
     JsRuntimeStatus, OnlineImportError, OnlineVideoPlatform, apply_yt_dlp_js_runtime_args,
     browser_cookie_decryption_failed, classify_yt_dlp_stderr, detect_js_runtime, detect_yt_dlp_js_runtime_stderr_warning,
+    youtube_account_cookies_expired,
     run_command_with_timeout, verify_public_host,
 };
 use crate::vendor::silent_command;
@@ -1291,6 +1292,40 @@ pub fn resolve_yt_dlp_auth_args(
     resolve_yt_dlp_auth_args_in(&auth_dir(), platform, now_unix())
 }
 
+/// Snapshot the configured method alongside the resolved arguments so a slow
+/// download cannot mark a newly imported session expired after it completes.
+pub(crate) fn resolve_yt_dlp_auth_with_record(
+    platform: OnlineVideoPlatform,
+) -> Result<(YtDlpAuthArgs, PlatformAuthRecord), OnlineImportError> {
+    let _guard = STATE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = auth_dir();
+    let args = resolve_yt_dlp_auth_args_in(&dir, platform, now_unix())?;
+    let record = load_state_unlocked(&dir).get(platform).clone();
+    Ok((args, record))
+}
+
+pub(crate) fn mark_yt_dlp_session_expired(expected: &PlatformAuthRecord, message: &str) {
+    let _guard = STATE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = auth_dir();
+    mark_yt_dlp_session_expired_in(&dir, expected, message, now_unix());
+}
+
+fn mark_yt_dlp_session_expired_in(dir: &Path, expected: &PlatformAuthRecord, message: &str, now: u64) {
+    let mut state = load_state_unlocked(dir);
+    let record = state.get_mut(expected.platform);
+    if *record == *expected && record.method != OnlineAuthMethod::None {
+        record.status = OnlineAuthStatus::Expired;
+        record.last_error_code = Some("auth_expired".to_string());
+        record.last_error_message = Some(redact_sensitive_text(message));
+        record.updated_at_unix = Some(now);
+        let _ = save_state_unlocked(dir, &state);
+    }
+}
+
 fn resolve_yt_dlp_auth_args_in(
     dir: &Path,
     platform: OnlineVideoPlatform,
@@ -1299,7 +1334,9 @@ fn resolve_yt_dlp_auth_args_in(
     let mut state = load_state_unlocked(dir);
     let record = state.get(platform).clone();
 
-    if record.method == OnlineAuthMethod::None || record.status == OnlineAuthStatus::Expired {
+    if record.method == OnlineAuthMethod::None
+        || (record.status == OnlineAuthStatus::Expired && record.method != OnlineAuthMethod::BrowserCookies)
+    {
         return Ok(YtDlpAuthArgs::NoCookies);
     }
 
@@ -1917,8 +1954,24 @@ pub fn test_platform_auth(
         });
     }
 
-    let auth_args = match resolve_yt_dlp_auth_args(platform) {
-        Ok(args) => args,
+    let (auth_args, attempted_record) = match resolve_yt_dlp_auth_with_record(platform) {
+        Ok((YtDlpAuthArgs::NoCookies, record)) => {
+            // A public video probe can succeed as a guest. In particular,
+            // never turn an expired imported cookie file back into SignedIn.
+            let configured = record.method != OnlineAuthMethod::None;
+            return Ok(OnlineAuthTestResult {
+                record,
+                ok: false,
+                error_code: Some(if configured { "auth_expired" } else { "not_configured" }.to_string()),
+                error_message: Some(if configured {
+                    "Saved cookies have expired — import fresh cookies or select a signed-in browser profile"
+                } else {
+                    "No authentication configured for this platform"
+                }.to_string()),
+                warnings: Vec::new(),
+            });
+        }
+        Ok(resolved) => resolved,
         Err(err) => {
             let updated = {
                 let _guard = STATE_LOCK
@@ -2071,9 +2124,20 @@ pub fn test_platform_auth(
     let mut state = load_state_unlocked(&dir);
     let record = state.get_mut(platform);
 
+    if *record != attempted_record {
+        return Ok(OnlineAuthTestResult {
+            record: record.clone(),
+            ok: false,
+            error_code: Some("auth_changed".to_string()),
+            error_message: Some("Authentication changed during the test. Test the current session again.".to_string()),
+            warnings,
+        });
+    }
+
     match probe_result {
         Ok(output) if output.status.success()
-            && !browser_cookie_decryption_failed(&String::from_utf8_lossy(&output.stderr)) =>
+            && !browser_cookie_decryption_failed(&String::from_utf8_lossy(&output.stderr))
+            && !youtube_account_cookies_expired(&String::from_utf8_lossy(&output.stderr)) =>
         {
             // Public video metadata may be returned even if yt-dlp was
             // unable to decrypt the configured cookies. Never mark that as
@@ -2324,6 +2388,33 @@ mod tests {
             .expect("expired status should fall back to NoCookies");
         assert_eq!(next, YtDlpAuthArgs::NoCookies);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn expired_browser_session_can_read_fresh_cookies() {
+        let dir = make_temp_auth_dir("browser_session_refresh");
+        let now = 1_800_000_000;
+        set_browser_cookies_in(&dir, OnlineVideoPlatform::YouTube, "firefox", Some("profile"), now)
+            .expect("configure browser");
+        assert!(mark_platform_expired_if_configured_in(&dir, OnlineVideoPlatform::YouTube,
+            "auth_expired", "old browser session", now + 1));
+        assert_eq!(resolve_yt_dlp_auth_args_in(&dir, OnlineVideoPlatform::YouTube, now + 2).unwrap(),
+            YtDlpAuthArgs::CookiesFromBrowser("firefox:profile".to_owned()));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn outdated_probe_does_not_expire_newly_imported_cookies() {
+        let dir = make_temp_auth_dir("stale_import_warning");
+        let now = 1_800_000_000;
+        let raw = format!(".youtube.com\tTRUE\t/\tTRUE\t{}\tSAPISID\tsynthetic\n", now + 3600);
+        let old = import_cookies_text_in(&dir, OnlineVideoPlatform::YouTube, &raw, now).unwrap();
+        let new = import_cookies_text_in(&dir, OnlineVideoPlatform::YouTube, &raw, now + 1).unwrap();
+        mark_yt_dlp_session_expired_in(&dir, &old, "old cookie warning", now + 2);
+        assert_eq!(load_state_unlocked(&dir).youtube, new);
+        mark_yt_dlp_session_expired_in(&dir, &new, "current cookie warning", now + 3);
+        assert_eq!(load_state_unlocked(&dir).youtube.status, OnlineAuthStatus::Expired);
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -305,11 +305,7 @@ fn import_online_song_inner(raw_url: &str, auto_analyze: bool, temporary: bool, 
     ) {
         Ok(completed) => completed,
         Err(err) => {
-            if matches!(
-                err,
-                OnlineImportError::LoginRequired(_)
-                    | OnlineImportError::AuthExpired(_)
-            ) {
+            if matches!(err, OnlineImportError::LoginRequired(_)) {
                 let was_configured = online_auth::mark_platform_expired_if_configured(
                     parsed.platform,
                     err.code(),

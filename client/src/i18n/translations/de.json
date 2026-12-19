@@ -852,7 +852,7 @@
   "onlineAuth.browser.webUnsupportedYoutube": "Browser-Cookies können nur in der Desktop-App gelesen werden, nicht auf einem entfernten Webserver. Exportiere und lade stattdessen unten eine cookies.txt-Datei hoch.",
   "onlineAuth.cookiesFile.chooseFile": "cookies.txt auswählen",
   "onlineAuth.cookiesFile.descriptionBilibili": "Importiere eine für bilibili.com exportierte cookies.txt im Netscape-Format (max. 2 MiB).",
-  "onlineAuth.cookiesFile.descriptionYoutube": "Importiere eine für youtube.com exportierte cookies.txt im Netscape-Format (max. 2 MiB).",
+  "onlineAuth.cookiesFile.descriptionYoutube": "Importiere eine für youtube.com exportierte cookies.txt im Netscape-Format (max. 2 MiB). YouTube kann Sitzungscookies vor dem angegebenen Ablaufdatum erneuern. Importiere dann eine aktuelle Datei.",
   "onlineAuth.cookiesFile.dropHint": "Ziehe eine cookies.txt-Datei hierher oder wähle sie auf deinem Gerät aus.",
   "onlineAuth.cookiesFile.errorTitle": "Cookie-Import fehlgeschlagen",
   "onlineAuth.cookiesFile.privacyNote": "Cookie-Werte werden beim Import geprüft und niemals in der Oberfläche angezeigt.",

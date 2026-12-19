@@ -852,7 +852,7 @@
   "onlineAuth.browser.webUnsupportedYoutube": "遠端網頁端無法讀取本機瀏覽器 Cookie。請在下方匯出並上傳 cookies.txt 檔案。",
   "onlineAuth.cookiesFile.chooseFile": "選取 cookies.txt",
   "onlineAuth.cookiesFile.descriptionBilibili": "匯入從 bilibili.com 匯出的 Netscape 格式 cookies.txt 檔案（最大 2 MiB）。",
-  "onlineAuth.cookiesFile.descriptionYoutube": "匯入從 youtube.com 匯出的 Netscape 格式 cookies.txt 檔案（最大 2 MiB）。",
+  "onlineAuth.cookiesFile.descriptionYoutube": "匯入從 youtube.com 匯出的 Netscape 格式 cookies.txt 檔案（最大 2 MiB）。YouTube 可能在檔案記載的有效期限前更換登入 Cookie，失效後需重新匯入。",
   "onlineAuth.cookiesFile.dropHint": "將 cookies.txt 檔案拖放到此處，或從裝置中選取檔案。",
   "onlineAuth.cookiesFile.errorTitle": "Cookie 匯入失敗",
   "onlineAuth.cookiesFile.privacyNote": "Cookie 內容僅在匯入時驗證，絕不會在介面中顯示。",
