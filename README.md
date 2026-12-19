@@ -40,6 +40,10 @@ Detailed behavior, supported media formats, controls, analyzer options, and curr
 
 ## Get Nightingale
 
+**This fork:** [Beta releases](https://github.com/Brian000901/nightingale/releases) provide Windows x64 standalone and installer builds, plus a Linux x64 web server archive. [Actions builds](https://github.com/Brian000901/nightingale/actions/workflows/fork-build.yml) provide the same downloads without an extra ZIP wrapper. GitHub displays the SHA-256 digest of each release asset.
+
+Upstream distribution options:
+
 | Mode | Start here |
 | --- | --- |
 | Desktop | [Download the latest release](https://github.com/rzru/nightingale/releases/latest) |
@@ -151,3 +155,7 @@ Nightingale is free, open source, and maintained in spare time. Support ongoing 
 ## License
 
 GPL-3.0-or-later — see [LICENSE](LICENSE).
+
+### Third-party data
+
+Chinese title normalization incorporates character-mapping data derived from [OpenCC](https://github.com/BYVoid/OpenCC), licensed under Apache-2.0. See [OpenCC's license](app-core/data/OPENCC-LICENSE.txt). The license is embedded in the application and written alongside the analyzer resources; the Linux server archive also includes a copy.
