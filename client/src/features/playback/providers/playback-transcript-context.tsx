@@ -28,6 +28,8 @@ import type { Segment } from '@/types/Transcript';
 export type PlaybackTranscriptState = {
   segments: Segment[];
   transcriptSource: string;
+  lyricsProvider: string | null;
+  lyricsVariant: string | null;
   language: string;
   firstSegmentStart: number;
   lastSegmentEnd: number;
@@ -58,7 +60,7 @@ export function PlaybackTranscriptProvider({
 }: PlaybackTranscriptProviderProps) {
   const navigate = useNavigate();
   const { seek, pauseAudio } = usePlaybackTransportActions();
-  const { segments, transcriptSource, language, isReady, error } = usePlaybackTranscript(fileHash, instrumental);
+  const { segments, transcriptSource, lyricsProvider, lyricsVariant, language, isReady, error } = usePlaybackTranscript(fileHash, instrumental);
   const [skipOutroPending, setSkipOutroPending] = useState(false);
 
   useEffect(() => {
@@ -95,6 +97,8 @@ export function PlaybackTranscriptProvider({
     () => ({
       segments,
       transcriptSource,
+      lyricsProvider,
+      lyricsVariant,
       language,
       firstSegmentStart,
       lastSegmentEnd,
@@ -102,7 +106,7 @@ export function PlaybackTranscriptProvider({
       skipOutroPending,
       isReady,
     }),
-    [segments, transcriptSource, language, firstSegmentStart, lastSegmentEnd, skipOutroPending, isReady],
+    [segments, transcriptSource, lyricsProvider, lyricsVariant, language, firstSegmentStart, lastSegmentEnd, skipOutroPending, isReady],
   );
 
   const actionsValue = useMemo<PlaybackTranscriptActions>(

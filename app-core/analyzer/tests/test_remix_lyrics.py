@@ -83,7 +83,7 @@ class RemixLyricsTests(unittest.TestCase):
         wrong = [{"text": "different words", "start": 0, "end": 12}]
 
         def align_caption(path, *args, **kwargs):
-            self.assertEqual(json.loads(Path(path).read_text(encoding="utf-8")), {"lines": captions})
+            self.assertEqual(json.loads(Path(path).read_text(encoding="utf-8")), {"lines": captions, "lyrics_provider": "youtube_auto"})
             self.assertTrue(json.loads(self.path.read_text(encoding="utf-8"))["verify_remix"])
             return expected
 
@@ -93,7 +93,7 @@ class RemixLyricsTests(unittest.TestCase):
                 self.assertIs(transcribe._try_remix_lyrics(
                     self.path, wrong, 18, "vocals", "cpu", None, None), expected)
         align.assert_called_once()
-        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8")), {"lines": captions})
+        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8")), {"lines": captions, "lyrics_provider": "youtube_auto"})
 
     def test_original_alignment_error_also_uses_captions(self):
         captions = self.stage_captions()
@@ -104,7 +104,7 @@ class RemixLyricsTests(unittest.TestCase):
                 self.assertIs(transcribe._try_remix_lyrics(
                     self.path, self.raw, 18, "vocals", "cpu", None, None), expected)
         self.assertEqual(align.call_count, 2)
-        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8")), {"lines": captions})
+        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8")), {"lines": captions, "lyrics_provider": "youtube_auto"})
 
     def test_failed_or_empty_caption_alignment_discards_pending_cache(self):
         for error in (RuntimeError("caption alignment failed"), {"segments": []}):

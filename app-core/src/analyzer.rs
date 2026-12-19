@@ -945,7 +945,12 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
         fetch_automatic_lyrics(&song, cache)
     };
 
+    let mut pending_short_edit = None;
     let (lyrics_path, instrumental) = match automatic {
+        Some(AutomaticLyrics::ShortEdit(search)) => {
+            pending_short_edit = search.start(cache);
+            (None, false)
+        }
         Some(AutomaticLyrics::Lyrics(path)) => (Some(path), false),
         Some(AutomaticLyrics::Instrumental) => {
             // Keep an empty transcript in the usual format. The key-only
@@ -981,6 +986,10 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
 
     if let Some(ref lp) = lyrics_path {
         cmd_json["lyrics"] = serde_json::json!(lp.to_string_lossy());
+    }
+    if let Some(ref pending) = pending_short_edit {
+        cmd_json["short_edit_references"] = serde_json::json!(pending.path.to_string_lossy());
+        cmd_json["short_edit_lyrics_output"] = serde_json::json!(cache.lyrics_path(file_hash).to_string_lossy());
     }
     // A saved automatic detection is output, not a user override.
     // Re-evaluate it on realignment instead of forcing a stale language.

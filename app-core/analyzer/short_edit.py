@@ -1,0 +1,246 @@
+"""Conservative CPU-only matching of an ASR transcript to a longer lyric reference.
+
+The reference can omit entire lines at zero cost; within a selected line,
+ordinary edit penalties apply. The dynamic program preserves chronological
+order, including repeated refrains, without assuming that a TV edit begins
+at line one. No original recording timestamps or extra ASR are used.
+"""
+import json
+import math
+import os
+import tempfile
+import time
+import unicodedata
+
+import cjk
+
+# Bounds for untrusted provider data and the quadratic DP. A TV edit should
+# have far less text. Reject oversized references instead of blocking analysis.
+MAX_TEXT_CHARS = 6000
+MAX_CELLS = 5_000_000
+MIN_MATCHED = 24
+MIN_LINES = 3
+MIN_ASR_COVERAGE = 0.72
+MIN_REFERENCE_COVERAGE = 0.78
+MIN_LINE_COVERAGE = 0.50
+REFERENCE_WAIT_SECONDS = 30.0
+_DIAG, _DELETE, _INSERT = 1, 2, 3
+
+
+def _key(text, language, phonetic=False):
+    text = cjk.parse_reading_markup(text)[0]
+    text = unicodedata.normalize("NFKC", text).casefold()
+    if phonetic and language == "ja":
+        # Per-character readings preserve Latin text in mixed-language
+        # refrains, unlike the hiragana-only alignment vocabulary.
+        if any(cjk._is_kanji(ch) for ch in text):
+            text = "".join(cjk._japanese_char_kana(text))
+        text = cjk._katakana_to_hiragana(text)
+    elif language in ("zh", "yue"):
+        from wav2vec2_align import _simplifier
+        mapping = _simplifier()
+        text = "".join(mapping.get(ch, ch) for ch in text)
+    return "".join(ch for ch in text if ch.isalnum() or (language == "ja" and ch == "ー"))
+
+
+def _align_lines(keys, actual):
+    """Align all ASR chars to an in-order subset of complete reference lines.
+
+    Each line's DP starts from the score of the preceding reference line.
+    At its end, skipping that line is also legal. ASR insertions and
+    within-line reference deletions are penalized; deleting a whole reference
+    line is free. Store byte traceback rows instead of a Python int matrix.
+    """
+    width = len(actual) + 1
+    previous = [-2 * i for i in range(width)]
+    trace = []
+    for key in keys:
+        before = previous
+        rows = []
+        for letter in key:
+            current = [previous[0] - 2] + [0] * (width - 1)
+            directions = bytearray(width)
+            directions[0] = _DELETE
+            for j, other in enumerate(actual, 1):
+                best = previous[j - 1] + (3 if letter == other else -2)
+                direction = _DIAG
+                deletion = previous[j] - 2
+                insertion = current[j - 1] - 2
+                if deletion > best:
+                    best, direction = deletion, _DELETE
+                if insertion > best:
+                    best, direction = insertion, _INSERT
+                current[j] = best
+                directions[j] = direction
+            previous = current
+            rows.append(directions)
+        # Prefer skipping for ties, avoiding unsupported extra lines.
+        selected = bytearray(a > b for a, b in zip(previous, before))
+        previous = [a if take else b for a, b, take in zip(previous, before, selected)]
+        trace.append((rows, selected))
+
+    selected_lines = []
+    j = len(actual)
+    for index in range(len(keys) - 1, -1, -1):
+        rows, selected = trace[index]
+        if not selected[j]:
+            continue
+        end = j
+        i = len(rows)
+        hits = []
+        while i:
+            direction = rows[i - 1][j]
+            if direction == _DIAG:
+                i -= 1
+                j -= 1
+                if keys[index][i] == actual[j]:
+                    hits.append(j)
+            elif direction == _DELETE:
+                i -= 1
+            else:
+                j -= 1
+        selected_lines.append((index, j, end, hits))
+    return list(reversed(selected_lines))
+
+
+def _candidate(lines, raw_segments, language, phonetic):
+    # Drop formatting-only lines while preserving original text for display.
+    reference = [(line, _key(line, language, phonetic)) for line in lines
+                 if isinstance(line, str) and line.strip()]
+    reference = [(line, key) for line, key in reference if key]
+    recognized = []
+    for segment in raw_segments:
+        key = _key(segment.get("text", ""), language, phonetic)
+        if key:
+            recognized.append((segment, key))
+    actual = "".join(key for _, key in recognized)
+    keys = [key for _, key in reference]
+    if (len(reference) < MIN_LINES or len(actual) < MIN_MATCHED
+            or max(sum(map(len, keys)), len(actual)) > MAX_TEXT_CHARS
+            or sum(map(len, keys)) * len(actual) > MAX_CELLS):
+        return None
+
+    matches = _align_lines(keys, actual)
+    if len(matches) < MIN_LINES:
+        return None
+    matched = sum(len(hits) for _, _, _, hits in matches)
+    reference_len = sum(len(keys[i]) for i, _, _, _ in matches)
+    # Require substantial evidence from both sides. A chorus-only overlap
+    # cannot replace a full ASR transcript; a partial edge line must not add
+    # words which were never sung. Reject the whole correction if uncertain.
+    if (matched < MIN_MATCHED or matched / len(actual) < MIN_ASR_COVERAGE
+            or matched / reference_len < MIN_REFERENCE_COVERAGE
+            or any(len(hits) < max(min(3, len(keys[i])), MIN_LINE_COVERAGE * len(keys[i]))
+                   for i, _, _, hits in matches)
+            or any(len(hits) / len(keys[i]) < 0.75 for i, _, _, hits in (matches[0], matches[-1]))):
+        return None
+
+    # Map the DP's text spans back to the original real audio chunk windows.
+    # A line spanning more than one chunk extends the window to both; adjacent
+    # lines sharing a window are grouped together rather than inventing line
+    # timestamps via character lengths.
+    bounds = []
+    pos = 0
+    for segment, key in recognized:
+        bounds.append((pos, pos + len(key), segment))
+        pos += len(key)
+    # A globally good match can still omit one complete ASR chunk. Do not
+    # replace its lyrics with a correction that silently loses that section.
+    hit_positions = {position for _, _, _, hits in matches for position in hits}
+    if any(b - a >= 12 and sum(pos in hit_positions for pos in range(a, b)) / (b - a) < 0.45
+           for a, b, _ in bounds):
+        return None
+    selected = []
+    groups = []
+    for i, start, end, _ in matches:
+        line = reference[i][0]
+        overlapping = [(k, seg) for k, (a, b, seg) in enumerate(bounds) if a < end and b > start]
+        if not overlapping:
+            return None
+        first, last = overlapping[0][0], overlapping[-1][0]
+        selected.append(line)
+        if groups and groups[-1][1] >= first:
+            groups[-1][1] = max(groups[-1][1], last)
+            groups[-1][2].append(line)
+        else:
+            groups.append([first, last, [line]])
+    corrected = [{"text": "\n".join(group_lines),
+                  "start": bounds[first][2]["start"], "end": bounds[last][2]["end"]}
+                 for first, last, group_lines in groups]
+    quality = min(matched / len(actual), matched / reference_len)
+    return selected, corrected, quality
+
+
+def match_reference(lines, raw_segments, language):
+    """Return original selected lines and corrected ASR windows, or None."""
+    if not isinstance(lines, list) or not raw_segments:
+        return None
+    # Bound work before dictionary-based normalization.
+    if sum(len(line) for line in lines if isinstance(line, str)) > MAX_TEXT_CHARS:
+        return None
+    if sum(len(seg.get("text", "")) for seg in raw_segments) > MAX_TEXT_CHARS:
+        return None
+    candidates = []
+    for phonetic in ((False, True) if language == "ja" else (False,)):
+        try:
+            result = _candidate(lines, raw_segments, language, phonetic)
+        except (ImportError, RuntimeError, ValueError) as error:
+            print(f"[nightingale:LOG] Short-edit text normalization unavailable: {error}", flush=True)
+            continue
+        if result is not None:
+            candidates.append(result)
+    return max(candidates, key=lambda candidate: candidate[2], default=None)
+
+
+def wait_for_references(path, timeout=REFERENCE_WAIT_SECONDS):
+    """Rust publishes one atomic, job-local file, including an empty result."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return data if isinstance(data, list) else []
+        except FileNotFoundError:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                print("[nightingale:LOG] Short-edit reference lookup timed out", flush=True)
+                return []
+            time.sleep(min(0.15, remaining))
+        except (OSError, ValueError) as error:
+            print(f"[nightingale:LOG] Short-edit reference lookup failed: {error}", flush=True)
+            return []
+
+
+def complete_display(lines, result, language):
+    """Do not publish a corrected cache if alignment silently lost lines."""
+    expected = _key("".join(lines), language)
+    actual = _key("".join(seg.get("text", "") for seg in result.get("segments", [])), language)
+    if not expected or not actual:
+        return False
+    # Alignment may split/regroup lines and normalize spaces/punctuation.
+    # Text should otherwise stay close to the selected authoritative lyrics.
+    from difflib import SequenceMatcher
+    if max(len(expected), len(actual)) > MAX_TEXT_CHARS:
+        return False
+    matched = sum(block.size for block in SequenceMatcher(None, expected, actual, autojunk=False).get_matching_blocks())
+    if matched / len(expected) < 0.97 or matched / len(actual) < 0.97:
+        return False
+    return any(
+        isinstance(word.get("start"), (int, float)) and isinstance(word.get("end"), (int, float))
+        and math.isfinite(word["start"]) and math.isfinite(word["end"]) and word["end"] > word["start"]
+        for segment in result.get("segments", []) for word in segment.get("words", [])
+    )
+
+
+def publish_verified_lyrics(path, lines, provider):
+    """Publish the verified reference without overwriting a manual sidecar."""
+    with tempfile.TemporaryDirectory(prefix=".short-edit-", dir=os.path.dirname(os.path.abspath(path))) as tmp:
+        candidate = os.path.join(tmp, "lyrics.json")
+        with open(candidate, "w", encoding="utf-8") as f:
+            json.dump({"lines": lines, "lyrics_provider": provider,
+                       "lyrics_variant": "short_edit"}, f, ensure_ascii=False, indent=2)
+        # Atomic no-replace publication on the same filesystem.
+        try:
+            os.link(candidate, path)
+        except FileExistsError:
+            pass

@@ -22,6 +22,8 @@ def transcribe_vocals(
     pre_align_cleanup=None,
     detect_instrumental=True,
     remix_lyrics_path=None,
+    short_edit_references=None,
+    short_edit_lyrics_output=None,
 ) -> dict:
     """Recognize actual vocal chunks, then align their words against the full stem."""
     import qwen_asr
@@ -63,9 +65,68 @@ def transcribe_vocals(
                                     vocals_path, device, language_override, pre_align_cleanup)
         if checked is not None:
             return checked
+    if short_edit_references and short_edit_lyrics_output and raw_segments:
+        checked = _try_short_edit_lyrics(short_edit_references, short_edit_lyrics_output,
+                                         raw_segments, full_audio, language, duration_secs,
+                                         device, pre_align_cleanup)
+        if checked is not None:
+            return checked
     return _build_result_from_raw_segments(
         raw_segments, full_audio, language, duration_secs, device, pre_align_cleanup, "qwen3_asr",
     )
+
+
+def _try_short_edit_lyrics(references_path, lyrics_output, raw_segments, full_audio,
+                          language, duration_secs, device, pre_align_cleanup):
+    import short_edit
+
+    progress(74, "Checking full-version lyrics against recognized vocals...")
+    references = short_edit.wait_for_references(references_path)
+    if not references:
+        return None
+    good = _filter_hallucinations(raw_segments, duration_secs)
+    if not good:
+        return None
+    seen = set()
+    for reference in references:
+        if not isinstance(reference, dict) or not isinstance(reference.get("lines"), list):
+            continue
+        lines = reference["lines"]
+        key = tuple(line for line in lines if isinstance(line, str))
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        match = short_edit.match_reference(lines, good, language)
+        if match is None:
+            continue
+        selected, corrected, quality = match
+        print(f"[nightingale:LOG] Short-edit reference {reference.get('provider', 'unknown')}: "
+              f"selected {len(selected)}/{len(lines)} lines, confidence={quality:.0%}", flush=True)
+        try:
+            # Keep the ASR language and its actual chunk windows. The usual
+            # aligner runs once on the corrected text, with no language probe
+            # or second recognition pass.
+            result = _align_and_build(corrected, full_audio, language, device, pre_align_cleanup)
+            if not short_edit.complete_display(selected, result, language):
+                raise RuntimeError("Corrected alignment did not retain the selected lyrics")
+            # A user may have supplied manual lyrics while analysis was running.
+            # Never replace an existing sidecar with a background suggestion.
+            if not os.path.exists(lyrics_output):
+                try:
+                    short_edit.publish_verified_lyrics(lyrics_output, selected, reference.get("provider"))
+                except OSError as error:
+                    print(f"[nightingale:LOG] Could not cache verified short-edit lyrics: {error}", flush=True)
+            result["source"] = "lyrics"
+            result["lyrics_provider"] = reference.get("provider")
+            result["lyrics_variant"] = "short_edit"
+            return result
+        except Exception as error:
+            # Do not load another alignment model for each alternate provider
+            # once acoustics reject the best text. Reuse original ASR instead.
+            print(f"[nightingale:LOG] Short-edit alignment failed ({error}); using original ASR", flush=True)
+            return None
+    print("[nightingale:LOG] No full-version reference matched; using original ASR", flush=True)
+    return None
 
 
 def _remix_text_key(lines):
@@ -121,7 +182,12 @@ def _try_remix_lyrics(path, raw_segments, duration_secs, vocals_path, device,
                 raise ValueError("Remix alignment returned no segments")
             # Only successful verification and alignment promote the original.
             # Drop both the pending marker and the unused caption fallback.
-            _promote_remix_lyrics(path, reference["lines"])
+            provider = reference.get("lyrics_provider")
+            _promote_remix_lyrics(path, reference["lines"], provider=provider,
+                                  variant="remix_original" if provider else None)
+            if provider:
+                result["lyrics_provider"] = provider
+                result["lyrics_variant"] = "remix_original"
             return result
         print("[nightingale:LOG] Original lyrics do not match remix vocals; trying automatic CC fallback", flush=True)
     except Exception as error:
@@ -139,12 +205,13 @@ def _try_remix_lyrics(path, raw_segments, duration_secs, vocals_path, device,
                 with tempfile.TemporaryDirectory(prefix=".remix-caption-", dir=os.path.dirname(os.path.abspath(path))) as tmp:
                     candidate = os.path.join(tmp, "lyrics.json")
                     with open(candidate, "w", encoding="utf-8") as f:
-                        json.dump({"lines": lines}, f, ensure_ascii=False, indent=2)
+                        json.dump({"lines": lines, "lyrics_provider": "youtube_auto"}, f, ensure_ascii=False, indent=2)
                     result = align_lyrics(candidate, vocals_path, device, language_override=language_override,
                                           pre_align_cleanup=pre_align_cleanup)
                     if not result.get("segments"):
                         raise ValueError("Automatic CC alignment returned no segments")
                     os.replace(candidate, path)
+                    result["lyrics_provider"] = "youtube_auto"
                     return result
             except Exception as error:
                 print(f"[nightingale:LOG] Automatic CC fallback alignment failed: {error}", flush=True)
@@ -154,12 +221,17 @@ def _try_remix_lyrics(path, raw_segments, duration_secs, vocals_path, device,
     return None
 
 
-def _promote_remix_lyrics(path, lines):
+def _promote_remix_lyrics(path, lines, provider=None, variant=None):
     # Atomic replacement keeps the pending marker intact if a write fails.
     with tempfile.TemporaryDirectory(prefix=".remix-lyrics-", dir=os.path.dirname(os.path.abspath(path))) as tmp:
         candidate = os.path.join(tmp, "lyrics.json")
         with open(candidate, "w", encoding="utf-8") as f:
-            json.dump({"lines": lines}, f, ensure_ascii=False, indent=2)
+            value = {"lines": lines}
+            if provider:
+                value["lyrics_provider"] = provider
+            if variant:
+                value["lyrics_variant"] = variant
+            json.dump(value, f, ensure_ascii=False, indent=2)
         os.replace(candidate, path)
 
 

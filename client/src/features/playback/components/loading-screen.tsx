@@ -2,6 +2,8 @@ import { memo } from 'react';
 
 import { AlbumArt } from '@/features/library/components/song/album-art';
 import { Spinner } from '@/shared/components/ui/spinner';
+import { usePlaybackTranscriptState } from '@/features/playback/providers/playback-transcript-context';
+import { t } from '@/i18n';
 import type { Song } from '@/types/Song';
 
 type LoadingScreenProps = {
@@ -9,6 +11,29 @@ type LoadingScreenProps = {
 };
 
 export const LoadingScreen = memo(function LoadingScreen({ song }: LoadingScreenProps) {
+  const { lyricsProvider, lyricsVariant, transcriptSource, isReady, segments } = usePlaybackTranscriptState();
+  const providers: Record<string, string> = {
+    netease: t('playback.lyrics.sourceNetease'),
+    lrclib: 'LRCLIB',
+    mugen: 'Karaoke Mugen',
+    youtube_manual: t('playback.lyrics.sourceYoutubeManual'),
+    youtube_auto: t('playback.lyrics.sourceYoutubeAuto'),
+    provided: t('playback.lyrics.sourceProvided'),
+  };
+  const source = isReady ? transcriptSource : song.transcript_source?.toLowerCase();
+  let label = lyricsProvider && Object.prototype.hasOwnProperty.call(providers, lyricsProvider) ? providers[lyricsProvider] : undefined;
+  if (isReady && segments.length === 0) {
+    label = t('playback.lyrics.sourceNone');
+  } else if (label && lyricsVariant === 'short_edit') {
+    label = t('playback.lyrics.sourceShortEdit', { source: label });
+  } else if (label && lyricsVariant === 'remix_original') {
+    label = t('playback.lyrics.sourceRemix', { source: label });
+  } else if (!label) {
+    if (source === 'generated') label = t('library.songStatus.aiTranscribed');
+    else if (source === 'lrc') label = 'LRC';
+    else if (source === 'usdx') label = 'USDX';
+    else label = t(isReady ? 'playback.lyrics.sourceUnknown' : 'common.loading');
+  }
   return (
     <div
       className="fixed inset-0 z-50 overflow-hidden bg-[#05030d]"
@@ -52,7 +77,12 @@ export const LoadingScreen = memo(function LoadingScreen({ song }: LoadingScreen
           </h1>
           <p className="text-base text-white/70 sm:text-lg">{song.artist}</p>
         </div>
-        <Spinner className="size-6 text-white/70" />
+        <div className="flex flex-col items-center gap-3">
+          <Spinner className="size-6 text-white/70" />
+          <p className="text-sm text-white/60" aria-live="polite">
+            {t('playback.lyrics.sourceLabel', { source: label })}
+          </p>
+        </div>
       </div>
     </div>
   );

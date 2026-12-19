@@ -16,6 +16,8 @@ export function usePlaybackTranscript(fileHash: string, instrumental = false) {
   const [language, setLanguage] = useState('');
   const { script } = useChineseLyricsScript();
   const [transcriptSource, setTranscriptSource] = useState('generated');
+  const [lyricsProvider, setLyricsProvider] = useState<string | null>(null);
+  const [lyricsVariant, setLyricsVariant] = useState<string | null>(null);
   const [isReady, setIsReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -32,6 +34,8 @@ export function usePlaybackTranscript(fileHash: string, instrumental = false) {
           setRawSegments(transcript.segments);
           setLanguage(transcript.language);
           setTranscriptSource(transcript.source ?? 'generated');
+          setLyricsProvider(transcript.lyrics_provider ?? null);
+          setLyricsVariant(transcript.lyrics_variant ?? null);
           setIsReady(true);
         }
         return undefined;
@@ -52,5 +56,5 @@ export function usePlaybackTranscript(fileHash: string, instrumental = false) {
   }, [fileHash, instrumental]);
 
   const segments = useMemo(() => splitLongSegments(convertChineseLyrics(rawSegments, language, script)), [rawSegments, language, script]);
-  return { segments, transcriptSource, language, isReady, error };
+  return { segments, transcriptSource, lyricsProvider, lyricsVariant, language, isReady, error };
 }

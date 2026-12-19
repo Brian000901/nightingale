@@ -18,6 +18,8 @@ export type Transcript = {
   language: string;
   segments: Segment[];
   source?: string;
+  lyrics_provider?: string | null;
+  lyrics_variant?: string | null;
 };
 
 export type AudioPaths = {

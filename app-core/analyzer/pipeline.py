@@ -101,6 +101,7 @@ def separate_and_cache(audio_path, output_dir, file_hash, separator, device, key
 def transcribe_or_align(
     vocals_path, audio_path, device, *,
     lyrics_path=None, language_override=None,
+    short_edit_references=None, short_edit_lyrics_output=None,
     pre_align_cleanup=None, detect_instrumental=True,
 ):
     """Choose between lyrics alignment and full transcription."""
@@ -109,7 +110,8 @@ def transcribe_or_align(
         # against the actual vocal transcription. Normal/manual lyrics are
         # unchanged and still skip full ASR.
         with open(lyrics_path, "r", encoding="utf-8") as f:
-            verify_remix = json.load(f).get("verify_remix") is True
+            lyrics_data = json.load(f)
+        verify_remix = lyrics_data.get("verify_remix") is True
         if verify_remix:
             return transcribe_vocals(
                 vocals_path, audio_path, device,
@@ -119,17 +121,23 @@ def transcribe_or_align(
                 remix_lyrics_path=lyrics_path,
             )
         print(f"[nightingale:LOG] Using pre-fetched lyrics: {lyrics_path}", flush=True)
-        return align_lyrics(
+        result = align_lyrics(
             lyrics_path, vocals_path, device,
             language_override=language_override,
             pre_align_cleanup=pre_align_cleanup,
         )
+        for field in ("lyrics_provider", "lyrics_variant"):
+            if isinstance(lyrics_data.get(field), str):
+                result[field] = lyrics_data[field]
+        return result
 
     return transcribe_vocals(
         vocals_path, audio_path, device,
         language_override=language_override,
         pre_align_cleanup=pre_align_cleanup,
         detect_instrumental=detect_instrumental,
+        short_edit_references=short_edit_references,
+        short_edit_lyrics_output=short_edit_lyrics_output,
     )
 
 
@@ -137,6 +145,7 @@ def run_pipeline(
     audio_path, output_dir, file_hash, device, *,
     separator="karaoke",
     lyrics_path=None, language_override=None,
+    short_edit_references=None, short_edit_lyrics_output=None,
     pre_align_cleanup=None, free_gpu_fn=None,
     skip_transcription=False,
     skip_separation=False,
@@ -195,6 +204,8 @@ def run_pipeline(
         transcript = transcribe_or_align(
             vocals_path, audio_path, device,
             lyrics_path=lyrics_path,
+            short_edit_references=short_edit_references,
+            short_edit_lyrics_output=short_edit_lyrics_output,
             language_override=language_override,
             pre_align_cleanup=pre_align_cleanup,
             detect_instrumental=detect_instrumental,

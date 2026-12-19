@@ -23,6 +23,7 @@ pub(crate) struct YoutubeCaptions {
     manual: Option<String>,
     automatic: Option<String>,
     pub(crate) vocal_credits: Vec<String>,
+    pub(crate) track_title: Option<String>,
 }
 
 fn command(video: &ParsedOnlineUrl) -> Option<Command> {
@@ -122,6 +123,37 @@ fn extract_vocal_credits(description: &str) -> Vec<String> {
     result
 }
 
+// Music metadata or an explicitly labeled track in the description can
+// identify an anime OP whose video title contains only the series name.
+// Do not scrape arbitrary description text as a song-search query.
+fn extract_track_title(metadata: &Value) -> Option<String> {
+    let valid = |value: &str| {
+        !value.trim().is_empty() && value.chars().count() <= 160
+            && !value.contains("https://") && !value.contains("http://")
+    };
+    if let Some(track) = metadata.get("track").and_then(Value::as_str).filter(|track| valid(track)) {
+        return Some(track.trim().to_owned());
+    }
+    let mut titles: Vec<String> = Vec::new();
+    for line in metadata.get("description").and_then(Value::as_str).unwrap_or_default().lines().take(100) {
+        let Some((label, value)) = line.trim().split_once([':', '：']) else { continue; };
+        if !matches!(label.trim().to_ascii_lowercase().as_str(), "song" | "track" | "曲名" | "楽曲名"
+            | "opテーマ" | "edテーマ" | "オープニングテーマ" | "エンディングテーマ" | "主題歌")
+        { continue; }
+        let mut value = value.trim();
+        for (open, close) in [('「', '」'), ('『', '』'), ('《', '》'), ('“', '”')] {
+            if let Some((_, tail)) = value.rsplit_once(open)
+                && let Some((name, _)) = tail.split_once(close)
+                && valid(name) {
+                value = name.trim();
+                break;
+            }
+        }
+        if valid(value) && !titles.iter().any(|old| old.as_str() == value) { titles.push(value.to_owned()); }
+    }
+    if titles.len() == 1 { titles.pop() } else { None }
+}
+
 impl YoutubeCaptions {
     pub(crate) fn probe(song: &Song) -> Option<Self> {
         let SongOrigin::OnlineVideo { platform: OnlineVideoPlatform::YouTube, source_url, .. } = &song.origin else {
@@ -149,7 +181,8 @@ impl YoutubeCaptions {
         }
         let (manual, automatic) = select_tracks(&metadata);
         let vocal_credits = metadata.get("description").and_then(Value::as_str).map(extract_vocal_credits).unwrap_or_default();
-        Some(Self { video, manual, automatic, vocal_credits })
+        let track_title = extract_track_title(&metadata);
+        Some(Self { video, manual, automatic, vocal_credits, track_title })
     }
 
     pub(crate) fn download(&self, cache: &CacheDir, automatic: bool) -> Option<Vec<String>> {

@@ -118,6 +118,7 @@ struct LyricsSearchHints {
     duration: f64,
     online: bool,
     remix_fallback: bool,
+    short_edit_fallback: bool,
 }
 
 // OpenCC's first-candidate single-character mapping (Apache-2.0). Fold
@@ -190,6 +191,100 @@ fn opening_ending_tag(text: &str) -> bool {
         "openingtheme", "endingtheme", "tvアニメop", "tvアニメed", "アニメop", "アニメed"]
         .iter().any(|prefix| key.strip_prefix(*prefix)
             .is_some_and(|tail| tail.chars().all(|c| c.is_ascii_digit())))
+}
+
+// Short edits are a separate search mode. Do not globally strip these
+// recording qualifiers or loosen the normal duration/artist checks.
+fn short_edit_tag(text: &str) -> bool {
+    let key = match_key(text);
+    opening_ending_tag(text) || matches!(key.as_str(),
+        "tvsize" | "tvver" | "tvversion" | "shortver" | "shortversion" | "shortedit"
+        | "radioedit" | "animeedit" | "animetvsize" | "ncop" | "nced"
+        | "ノンクレジットop" | "ノンクレジットed" | "ノンクレジットオープニング"
+        | "ノンクレジットエンディング" | "短版" | "電視版" | "电视版")
+}
+
+fn short_edit_context(text: &str) -> bool {
+    let normalized: String = text.nfkc().flat_map(char::to_lowercase).collect();
+    let key = match_key(&normalized);
+    // Explicit edit phrases, including Japanese video descriptions in
+    // titles. Avoid treating an OP/ED substring of an ordinary word as a tag.
+    if ["tvsize", "tvversion", "shortversion", "shortver", "shortedit",
+        "radioedit", "animeedit", "ノンクレジット", "ノンテロップ", "オープニング", "エンディング", "片頭曲", "片尾曲",
+        "アニメop", "アニメed", "電視版", "电视版"]
+        .iter().any(|tag| key.contains(*tag))
+    { return true; }
+    normalized.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| {
+        !word.is_empty() && word != key && (opening_ending_tag(word)
+            || ["ncop", "nced"].iter().any(|prefix| word.strip_prefix(*prefix)
+                .is_some_and(|suffix| suffix.chars().all(|c| c.is_ascii_digit()))))
+    })
+}
+
+// Anime uploads often put an explicit performer and quoted song after
+// the final separator, independently of the uploader/series name.
+fn short_edit_credit_pair(raw_title: &str) -> Option<(&str, &str)> {
+    let tail = [" | ", "｜", " - ", " – ", " — "].iter()
+        .filter_map(|sep| raw_title.rsplit_once(*sep).map(|(_, tail)| tail))
+        .min_by_key(|tail| tail.len())?;
+    for (open, close) in [('「', '」'), ('『', '』'), ('《', '》'), ('“', '”'), ('"', '"')] {
+        if let Some((artist, rest)) = tail.split_once(open)
+            && let Some((title, suffix)) = rest.split_once(close) {
+            let artist = artist.trim();
+            let title = title.trim();
+            if !artist.is_empty() && !title.is_empty() && suffix.trim().is_empty()
+                && !short_edit_context(artist) && !version_label(artist) {
+                return Some((title, artist));
+            }
+        }
+    }
+    None
+}
+
+fn full_edit_tag(text: &str) -> bool {
+    matches!(match_key(text).as_str(), "fullversion" | "fullver" | "fullsize" | "完整版" | "完整版本")
+}
+
+// Only remove a named version at a title boundary. In particular, don't
+// truncate a song title containing "OP" or a meaningful pair of brackets.
+fn strip_edit_tag(title: &str, tag: fn(&str) -> bool) -> &str {
+    let mut title = title.trim();
+    loop {
+        let before = title;
+        for (open, close) in [('(', ')'), ('[', ']'), ('（', '）'), ('【', '】'), ('［', '］')] {
+            if let Some((label, tail)) = title.strip_prefix(open).and_then(|s| s.split_once(close))
+                && tag(label) && !tail.trim().is_empty() {
+                title = trim_tag_separator(tail, true);
+                break;
+            }
+            if let Some((base, label)) = title.strip_suffix(close).and_then(|s| s.rsplit_once(open))
+                && tag(label) && !base.trim().is_empty() {
+                title = trim_tag_separator(base, false);
+                break;
+            }
+        }
+        if before == title {
+            for sep in [" - ", " – ", " — ", " | ", "｜"] {
+                if let Some((base, label)) = title.rsplit_once(sep)
+                    && tag(label) && !base.trim().is_empty() {
+                    title = base.trim();
+                    break;
+                }
+            }
+        }
+        if before == title {
+            // Bare multi-word version suffixes are common in audio tags.
+            let lower = title.to_ascii_lowercase();
+            for suffix in [" tv size", " tv-size", " tv ver.", " tv version", " short ver.",
+                " short version", " short edit", " radio edit", " anime edit", " full version", " full ver."] {
+                if lower.ends_with(suffix) && tag(suffix) && title.len() > suffix.len() {
+                    title = title[..title.len()-suffix.len()].trim();
+                    break;
+                }
+            }
+        }
+        if before == title { return title; }
+    }
 }
 
 fn video_decoration(text: &str) -> bool {
@@ -542,7 +637,7 @@ impl LyricsSearchHints {
         }
         push_title(&mut titles, title);
         Self { titles, translated_titles, artists, primary_pair, reverse_pair, uploader: artist.to_owned(),
-            vocal_credits: Vec::new(), album: album.to_owned(), duration, online, remix_fallback: false }
+            vocal_credits: Vec::new(), album: album.to_owned(), duration, online, remix_fallback: false, short_edit_fallback: false }
     }
 
     fn from_song(song: &Song) -> Self {
@@ -565,6 +660,79 @@ impl LyricsSearchHints {
         Some(hints)
     }
 
+    fn with_short_edit_track(mut self, raw_title: &str, track: Option<&str>) -> Self {
+        if short_edit_context(raw_title) || short_edit_context(&self.album) {
+            let pair = short_edit_credit_pair(raw_title);
+            let Some(track) = track.or_else(|| pair.map(|(title, _)| title)) else { return self; };
+            if let Some((title, artist)) = pair
+                && self.vocal_credits.is_empty()
+                && track_key(strip_edit_tag(track, short_edit_tag)) == track_key(strip_edit_tag(title, short_edit_tag)) {
+                self.vocal_credits = artist_parts(artist);
+            }
+            let mut titles = Vec::new();
+            push_title(&mut titles, track);
+            // Also search the actual short-title spelling via normal matching.
+            // No duration check is relaxed here.
+            push_title(&mut titles, strip_edit_tag(track, short_edit_tag));
+            for old in &self.titles { push_title(&mut titles, old); }
+            self.titles = titles;
+        }
+        self
+    }
+
+    fn short_edit_hints(&self, raw_title: &str, raw_artist: &str, track: Option<&str>) -> Option<Self> {
+        if !self.duration.is_finite() || !(20.0..=240.0).contains(&self.duration)
+            || !(short_edit_context(raw_title) || short_edit_context(&self.album))
+        { return None; }
+        // A short cover/medley is not necessarily a subset of the original.
+        if artist_words(raw_title).iter().any(|word| matches!(word.as_str(),
+            "cover" | "remix" | "medley" | "mashup" | "instrumental" | "karaoke" | "live"))
+        { return None; }
+        let cleaned = clean_video_title(strip_edit_tag(raw_title, short_edit_tag));
+        let mut hints = Self::new(&cleaned, raw_artist, &self.album, self.duration, true);
+        // Anime uploads frequently quote the series name first and the
+        // actual song second. Give an explicit second quoted title priority.
+        for (open, close) in [('「', '」'), ('『', '』'), ('《', '》'), ('“', '”'), ('"', '"')] {
+            let names: Vec<_> = cleaned.split(open).skip(1)
+                .filter_map(|part| part.split_once(close).map(|(name, _)| name.trim()))
+                .filter(|name| !name.is_empty()).collect();
+            if names.len() >= 2
+                && let Some(name) = names.last() {
+                let mut titles = Vec::new();
+                push_title(&mut titles, strip_edit_tag(name, short_edit_tag));
+                for old in &hints.titles { push_title(&mut titles, old); }
+                hints.titles = titles;
+                break;
+            }
+        }
+        // Keep exact cleaned title alternatives only. Never accept a version
+        // tag by itself as the name of a song.
+        let mut titles = Vec::new();
+        for title in &hints.titles {
+            let base = strip_edit_tag(title, short_edit_tag);
+            if !short_edit_tag(base) && !version_label(base) { push_title(&mut titles, base); }
+        }
+        if let Some(track) = track.or_else(|| short_edit_credit_pair(raw_title).map(|(title, _)| title)) {
+            let track = strip_edit_tag(track, short_edit_tag);
+            if !short_edit_tag(track) && !version_label(track) {
+                let mut preferred = Vec::new();
+                push_title(&mut preferred, track);
+                for title in &titles { push_title(&mut preferred, title); }
+                titles = preferred;
+            }
+        }
+        if titles.is_empty() { return None; }
+        hints.titles = titles;
+        hints.vocal_credits.clone_from(&self.vocal_credits);
+        for artist in &self.artists {
+            if !hints.artists.iter().any(|a| match_key(a) == match_key(artist)) {
+                hints.artists.push(artist.clone());
+            }
+        }
+        hints.short_edit_fallback = true;
+        Some(hints)
+    }
+
     fn artist_matches(&self, artist: &str) -> bool {
         let parts = artist_parts(artist);
         let hints = if self.vocal_credits.is_empty() { &self.artists } else { &self.vocal_credits };
@@ -575,13 +743,14 @@ impl LyricsSearchHints {
     }
 
     fn primary_title_matches(&self, title: &str) -> bool {
+        let title = if self.short_edit_fallback { strip_edit_tag(title, full_edit_tag) } else { title };
         let key = track_key(title);
         self.titles.iter().any(|hint| track_key(hint) == key)
     }
 
     fn pair_matches(&self, result: &LrclibCandidate, pair: &(String, String)) -> bool {
         let (title, artist) = pair;
-        if self.remix_fallback || result.instrumental
+        if self.remix_fallback || self.short_edit_fallback || result.instrumental
             || track_key(title) != track_key(&result.track_name)
             || !self.duration.is_finite() || self.duration <= 0.0
             || !result.duration_secs.is_finite() || result.duration_secs <= 0.0
@@ -609,6 +778,7 @@ impl LyricsSearchHints {
     }
 
     fn title_similarity(&self, title: &str) -> u32 {
+        let title = if self.short_edit_fallback { strip_edit_tag(title, full_edit_tag) } else { title };
         let key = track_key(title);
         self.titles.iter().chain(self.reverse_pair.iter().map(|pair| &pair.0))
             .map(|hint| similarity(&track_key(hint), &key)).max().unwrap_or(0)
@@ -635,6 +805,18 @@ impl LyricsSearchHints {
         if !self.primary_title_matches(&result.track_name) { return false; }
         let delta = (self.duration - result.duration_secs).abs();
         let artist = self.artist_matches(&result.artist_name);
+        if self.short_edit_fallback {
+            // A longer recording is only a reference for independent ASR
+            // verification. Never mark the shorter recording instrumental.
+            let base = strip_edit_tag(&result.track_name, full_edit_tag);
+            let key = track_key(base);
+            let distinctive = key.chars().count() >= if contains_cjk(base) { 3 } else { 5 };
+            return !result.instrumental && !version_label(base) && !short_edit_tag(base)
+                && result.duration_secs >= self.duration + 15.0
+                && result.duration_secs >= self.duration * 1.15
+                && (artist || (self.vocal_credits.is_empty() && distinctive
+                    && self.titles.first().is_some_and(|t| track_key(t) == key)));
+        }
         if self.remix_fallback {
             // An original mix can have a different tempo/length. Artist and
             // exact base title are mandatory; never reuse another edit or
@@ -751,7 +933,7 @@ impl LyricsSearchHints {
 
     fn confident(&self, candidate: &LrclibCandidate) -> bool {
         !candidate.instrumental && self.candidate_artist_matches(candidate)
-            && (self.remix_fallback || (self.duration - candidate.duration_secs).abs() <= 8.0)
+            && (self.remix_fallback || self.short_edit_fallback || (self.duration - candidate.duration_secs).abs() <= 8.0)
     }
 
 }
@@ -1006,7 +1188,10 @@ fn store_lyrics_and_realign(file_hash: &str, lyrics: &LyricsFile) -> Result<(), 
         .ok()
         .flatten()
         .and_then(|song| song.language);
-    write_lyrics_json(&cache, file_hash, lyrics)
+    let path = cache.lyrics_path(file_hash);
+    let mut value = serde_json::to_value(lyrics).map_err(|e| e.to_string())?;
+    value["lyrics_provider"] = serde_json::json!("provided");
+    write_automatic_lyrics_cache(&cache, &path, &value)
         .map_err(|e| format!("Failed to write lyrics file: {e}"))?;
 
     let _ = std::fs::remove_file(cache.transcript_path(file_hash));
@@ -1164,9 +1349,9 @@ fn write_lyrics_json(
     Ok(out)
 }
 
-// Keep a pending remix cache intact if prefetch/migration is interrupted.
-fn write_pending_remix_cache(cache: &CacheDir, path: &Path, value: &serde_json::Value) -> std::io::Result<()> {
-    let temp = crate::online_import::TempDirGuard::new_in(&cache.path, "remix_lyrics")
+// Publish a complete automatic lyric sidecar, including provenance, atomically.
+fn write_automatic_lyrics_cache(cache: &CacheDir, path: &Path, value: &serde_json::Value) -> std::io::Result<()> {
+    let temp = crate::online_import::TempDirGuard::new_in(&cache.path, "automatic_lyrics")
         .map_err(|e| std::io::Error::other(e.to_string()))?;
     let candidate = temp.path().join("lyrics.json");
     let json = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
@@ -1177,9 +1362,59 @@ fn write_pending_remix_cache(cache: &CacheDir, path: &Path, value: &serde_json::
 /// Respect an existing lyric sidecar (including manual edits), then try
 /// original-language human CC, parallel providers (ordered preference),
 /// verified original-mix fallback, original-language automatic CC, ASR.
+/// Short-edit references are searched in the background only if the earlier
+/// sources fail; they are never written into the trusted lyric cache here.
 pub(crate) enum AutomaticLyrics {
     Lyrics(PathBuf),
     Instrumental,
+    ShortEdit(ShortEditSearch),
+}
+
+pub(crate) struct ShortEditSearch {
+    hints: LyricsSearchHints,
+    queries: Vec<SearchQuery>,
+}
+
+pub(crate) struct PendingShortEdit {
+    // Keep the unique per-job directory alive while Python may read it.
+    _dir: std::sync::Arc<crate::online_import::TempDirGuard>,
+    pub path: PathBuf,
+}
+
+impl ShortEditSearch {
+    pub(crate) fn start(self, cache: &CacheDir) -> Option<PendingShortEdit> {
+        let dir = std::sync::Arc::new(
+            crate::online_import::TempDirGuard::new_in(&cache.path, "short_edit_lyrics").ok()?);
+        let path = dir.path().join("references.json");
+        let worker_dir = dir.clone();
+        let worker_path = path.clone();
+        // Search all three providers concurrently. Preserve provider priority
+        // at verification time, rather than cancelling the lower candidates.
+        let _worker = std::thread::Builder::new().name("short-edit-lyrics".into()).spawn(move || {
+            let cancel = AtomicBool::new(false);
+            let ShortEditSearch { hints, queries } = self;
+            let candidates = std::thread::scope(|scope| {
+                let hints = &hints;
+                let queries = &queries;
+                let cancel = &cancel;
+                [LyricsProvider::Netease, LyricsProvider::Lrclib, LyricsProvider::Mugen]
+                    .map(|provider| (provider, scope.spawn(move || fetch_provider(provider, hints, queries, cancel))))
+                    .into_iter().filter_map(|(provider, worker)| {
+                        match worker.join() {
+                            Ok(Some(FoundLyrics::Lines(lines))) =>
+                                Some(serde_json::json!({"provider": provider.provenance(), "lines": lines})),
+                            _ => None,
+                        }
+                    }).collect::<Vec<_>>()
+            });
+            let tmp = worker_dir.path().join("references.tmp");
+            let result = serde_json::to_vec(&candidates).map_err(std::io::Error::other)
+                .and_then(|bytes| std::fs::write(&tmp, bytes))
+                .and_then(|()| std::fs::rename(&tmp, &worker_path));
+            if let Err(e) = result { warn!("[lyrics] Short-edit reference lookup could not publish result: {e}"); }
+        }).map_err(|e| warn!("[lyrics] Could not start short-edit lookup: {e}")).ok()?;
+        Some(PendingShortEdit { _dir: dir, path })
+    }
 }
 pub(crate) fn fetch_automatic_lyrics(song: &Song, cache: &CacheDir) -> Option<AutomaticLyrics> {
     let existing = cache.lyrics_path(&song.file_hash);
@@ -1196,7 +1431,7 @@ pub(crate) fn fetch_automatic_lyrics(song: &Song, cache: &CacheDir) -> Option<Au
             let fallback = crate::youtube_captions::YoutubeCaptions::probe(song)
                 .and_then(|captions| captions.download(cache, true));
             value["automatic_cc_fallback"] = serde_json::json!(fallback);
-            if let Err(e) = write_pending_remix_cache(cache, &existing, &value) {
+            if let Err(e) = write_automatic_lyrics_cache(cache, &existing, &value) {
                 warn!("[lyrics] Failed to cache remix caption fallback: {e}");
             }
         }
@@ -1207,10 +1442,16 @@ pub(crate) fn fetch_automatic_lyrics(song: &Song, cache: &CacheDir) -> Option<Au
         let lines = captions.as_ref()?.download(cache, automatic)?;
         // Realign the supplied words against separated vocals, rather than
         // assuming the video's line-level display timestamps are word timing.
-        write_lyrics_file(cache, &song.file_hash, &lines).ok()
+        let path = cache.lyrics_path(&song.file_hash);
+        write_automatic_lyrics_cache(cache, &path, &serde_json::json!({
+            "lines": lines,
+            "lyrics_provider": if automatic { "youtube_auto" } else { "youtube_manual" },
+        })).ok().map(|()| path)
     };
+    let track = captions.as_ref().and_then(|c| c.track_title.as_deref());
     let hints = LyricsSearchHints::from_song(song).with_vocal_credits(
-        captions.as_ref().map(|c| c.vocal_credits.as_slice()).unwrap_or_default());
+        captions.as_ref().map(|c| c.vocal_credits.as_slice()).unwrap_or_default())
+        .with_short_edit_track(&song.title, track);
     if let Some(path) = from_cc(false) { return Some(AutomaticLyrics::Lyrics(path)); }
     let queries = hints.search_queries(&song.title, &song.artist);
     if let Some((provider, found)) = parallel_lyrics(&hints, &queries)
@@ -1234,7 +1475,10 @@ pub(crate) fn fetch_automatic_lyrics(song: &Song, cache: &CacheDir) -> Option<Au
             }
         }
     }
-    from_cc(true).map(AutomaticLyrics::Lyrics)
+    if let Some(path) = from_cc(true) { return Some(AutomaticLyrics::Lyrics(path)); }
+    let hints = hints.short_edit_hints(&song.title, &song.artist, track)?;
+    let queries = hints.search_queries(hints.titles.first()?, &song.artist);
+    Some(AutomaticLyrics::ShortEdit(ShortEditSearch { hints, queries }))
 }
 
 // NetEase's public web endpoints are informal, so a timeout, denial, bad
@@ -1279,6 +1523,14 @@ fn netease_original_lines(value: &serde_json::Value) -> Option<Vec<String>> {
 enum LyricsProvider { Netease, Lrclib, Mugen }
 
 impl LyricsProvider {
+    fn provenance(self) -> &'static str {
+        match self {
+            Self::Netease => "netease",
+            Self::Lrclib => "lrclib",
+            Self::Mugen => "mugen",
+        }
+    }
+
     fn search_url(self, query: &SearchQuery) -> String {
         match self {
             Self::Netease => format!("https://music.163.com/api/search/get/web?s={}&type=1&limit=20&offset=0",
@@ -1532,12 +1784,17 @@ fn cache_provider_lyrics(song: &Song, cache: &CacheDir, provider: LyricsProvider
             // A remix's original lyrics are a hypothesis, not authoritative.
             // Mark the cache so that retries also verify them against ASR.
             let result = if remix {
-                write_pending_remix_cache(cache, &path, &serde_json::json!({
+                write_automatic_lyrics_cache(cache, &path, &serde_json::json!({
                     "lines": lines,
                     "verify_remix": true,
+                    "lyrics_provider": provider.provenance(),
                     "automatic_cc_fallback": automatic_cc_fallback,
                 })).map(|()| path)
-            } else { write_lyrics_file(cache, &song.file_hash, &lines) };
+            } else {
+                write_automatic_lyrics_cache(cache, &path, &serde_json::json!({
+                    "lines": lines, "lyrics_provider": provider.provenance(),
+                })).map(|()| path)
+            };
             match result {
                 Ok(path) => {
                     info!(?provider, remix, "[lyrics] Selected provider");
@@ -1562,6 +1819,26 @@ mod lrclib_search_tests {
             "trackName": title, "artistName": artist, "duration": duration,
             "albumName": "", "plainLyrics": "Test text", "syncedLyrics": null
         })).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn short_edit_explicit_track_and_artist_keep_normal_duration_gate() {
+        let raw = "TVアニメ『Example』 ノンテロップOPムービー | Example Artist「Distinct Song」";
+        let normal = LyricsSearchHints::new(raw, "Example Publisher", "", 90.0, true)
+            .with_short_edit_track(raw, None);
+        assert_eq!(normal.titles[0], "Distinct Song");
+        assert!(normal.acceptable(&candidate("Distinct Song", "Example Artist", 90.0)));
+        assert!(!normal.acceptable(&candidate("Distinct Song", "Example Artist", 210.0)));
+        let short = normal.short_edit_hints(raw, "Example Publisher", None).unwrap();
+        assert!(short.acceptable(&candidate("Distinct Song (Full Version)", "Example Artist", 210.0)));
+        assert!(!short.acceptable(&candidate("Distinct Song", "Another Artist", 210.0)));
+        assert!(!short.acceptable(&candidate("Distinct Song", "Example Artist", 91.0)));
+        assert!(!short.acceptable(&candidate("Distinct Song (Live)", "Example Artist", 210.0)));
+        let mut instrumental = candidate("Distinct Song", "Example Artist", 210.0);
+        instrumental.instrumental = true;
+        assert!(!short.acceptable(&instrumental));
+        assert!(LyricsSearchHints::new("Ordinary Song", "Artist", "", 90.0, true)
+            .short_edit_hints("Ordinary Song", "Artist", None).is_none());
     }
 
     #[test]
