@@ -329,7 +329,7 @@ fn remix_base_title(title: &str) -> Option<&str> {
             let (base, label) = inner.rsplit_once(open)?;
             remix_label(label).then_some(base)
         })
-        .or_else(|| [" - ", " – ", " — ", " − "].iter().find_map(|sep| {
+        .or_else(|| [" - ", " – ", " — ", " − "].iter().find_map(|&sep| {
             let (base, label) = title.rsplit_once(sep)?;
             remix_label(label).then_some(base)
         }))?.trim();
