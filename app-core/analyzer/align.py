@@ -77,7 +77,7 @@ def align_lyrics(
     a_device = align_device_for(device)
 
     import qwen_asr
-    if language_override and language_override.strip().lower() not in ("unknown", "und", ""):
+    if language_override and language_override.strip().lower() not in ("unknown", "und", "auto", ""):
         language = qwen_asr.language_code(language_override) or language_override
         print(f"[nightingale:LOG] Using language override: '{language}'", flush=True)
         progress(58, f"Language override: {language}")

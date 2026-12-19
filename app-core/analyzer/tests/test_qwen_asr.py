@@ -86,6 +86,55 @@ class QwenChunkTests(unittest.TestCase):
             self.assertGreater(first[0], 3*SR)
             self.assertTrue(run.call_args.kwargs["language_only"])
 
+    def test_probe_covers_separate_regions_even_with_a_loud_refrain(self):
+        samples = np.full(90*SR, 0.04, dtype=np.float32)
+        chunks = [(s*SR, e*SR) for s, e in [(0, 12), (15, 25), (35, 45), (50, 57), (70, 82)]]
+        samples[35*SR:45*SR] = 0.2
+        samples[50*SR:57*SR] = 0.15
+        selected = qwen_asr._language_probe_chunks(samples, chunks)
+        self.assertEqual(len(selected), 3)
+        self.assertEqual(selected[0], (35*SR, 45*SR))
+        self.assertTrue(any(start < 30*SR for start, _ in selected))
+        self.assertTrue(any(start >= 60*SR for start, _ in selected))
+
+    def test_japanese_script_corroboration_is_not_a_substring_guess(self):
+        for text in ["今日は日本語のテストです", "ﾃｽﾄ用の文章"]:
+            self.assertEqual(qwen_asr._language_from_text(text, "en"), "ja")
+        for text, code in [
+            ("完全由漢字組成的中文", "zh"),
+            ("This is a substantially longer English sentence with a short かな aside", "en"),
+            ("Hello everyone こんにちは and welcome to our English language test", "en"),
+            ("ー・！？", "en"),
+        ]:
+            self.assertEqual(qwen_asr._language_from_text(text, code), code)
+
+    def test_language_only_votes_all_chunks_and_respects_manual_override(self):
+        chunks = [(0, 6*SR), (8*SR, 18*SR), (20*SR, 32*SR)]
+        audio = np.zeros(32*SR, dtype=np.float32)
+        stubs = {
+            "torch": types.SimpleNamespace(float32="float32"),
+            "transformers": types.SimpleNamespace(AutoProcessor=Mock(), AutoModelForMultimodalLM=Mock()),
+            "gpu": types.SimpleNamespace(gpu_model=lambda _: contextlib.nullcontext([])),
+            "analyzer_compat": types.SimpleNamespace(progress=Mock()),
+            "model_download": types.SimpleNamespace(report_hf_downloads=lambda _: contextlib.nullcontext()),
+        }
+        recognized = [("English test words", "en"), ("日本語のテストです", "en"), ("これも確認用です", "ja")]
+        with patch.dict(sys.modules, stubs):
+            with patch.object(qwen_asr, "_recognize", side_effect=recognized) as recognize:
+                self.assertEqual(qwen_asr._run(audio, chunks, "cpu", None, language_only=True), ([], "ja"))
+                self.assertEqual(recognize.call_count, 3)
+            with patch.object(qwen_asr, "_recognize", side_effect=recognized):
+                segments, code = qwen_asr._run(audio, chunks, "cpu", None)
+                self.assertEqual(code, "ja")
+                self.assertEqual(len(segments), 3)
+                self.assertEqual(segments[1]["text"], recognized[1][0])
+            with patch.object(qwen_asr, "_recognize", side_effect=recognized) as recognize:
+                self.assertEqual(qwen_asr._run(audio, chunks, "cpu", "en", language_only=True), ([], "en"))
+                self.assertTrue(all(call.args[-1] == "en" for call in recognize.call_args_list))
+            with patch.object(qwen_asr, "_recognize", return_value=("", "en")):
+                with self.assertRaisesRegex(RuntimeError, "could not identify"):
+                    qwen_asr._run(audio, chunks, "cpu", None, language_only=True)
+
     def test_language_votes_use_total_audio_duration_not_text_length(self):
         # Two shorter CJK chunks together outlast a single English chunk,
         # even though the English transcription contains many more characters.

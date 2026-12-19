@@ -1,6 +1,7 @@
 """Qwen3-ASR inference with bounded audio chunks and sequential GPU residency."""
 
 from collections import Counter
+import unicodedata
 import numpy as np
 
 from audio import ALIGNMENT_SAMPLE_RATE, detect_pause_chunks
@@ -20,6 +21,23 @@ def language_code(value):
     if name in ("zh-cn", "zh-tw", "zh-hans", "zh-hant", "mandarin"):
         return "zh"
     return LANGUAGES.get(name)
+
+
+def _language_from_text(text, code):
+    """Corroborate a language marker using distinctive writing systems.
+
+    Kana are evidence for Japanese; Han alone cannot distinguish Chinese
+    from Japanese. Do not let a tiny Japanese aside override an otherwise
+    Latin-script chunk. Text is evidence for the label, never the vote weight.
+    """
+    text = unicodedata.normalize("NFKC", text)
+    kana = sum("ぁ" <= ch <= "ゖ" or "ァ" <= ch <= "ヶ" for ch in text)
+    han = sum("\u3400" <= ch <= "\u9fff" or "\U00020000" <= ch <= "\U0002fa1f"
+              for ch in text)
+    letters = sum(ch.isalpha() for ch in text)
+    if kana >= 3 and kana >= 0.15 * (kana + han) and kana + han >= 0.5 * letters:
+        return "ja"
+    return code
 
 
 def _rms(samples):
@@ -104,24 +122,30 @@ def _run(audio, chunks, device, language_override, *, language_only=False):
         segments = []
         for index, (start, end) in enumerate(chunks):
             text, code = _recognize(processor, model, audio[start:end], hint)
+            if text and not hint:
+                corrected = _language_from_text(text, code)
+                if corrected != code:
+                    print(f"[nightingale:LOG] Qwen language marker {code!r} corrected to {corrected!r} by kana evidence", flush=True)
+                code = corrected
             if text and code:
                 # Sample counts represent audio duration at the fixed sample rate,
                 # unlike text lengths, which vary by writing system.
                 votes[code] += end - start
-            if text:
+            if text and not language_only:
                 segments.append({
                     "text": text,
                     "start": start / ALIGNMENT_SAMPLE_RATE,
                     "end": end / ALIGNMENT_SAMPLE_RATE,
                 })
-            if language_only and code and text:
-                return [], code
             if not language_only:
                 progress(60 + int(14 * (index+1) / len(chunks)),
                          f"Qwen3-ASR: {index+1}/{len(chunks)} audio chunks")
         if hint:
             return segments, hint
         if votes:
+            totals = ", ".join(f"{code}={count / ALIGNMENT_SAMPLE_RATE:.1f}s"
+                               for code, count in votes.most_common())
+            print(f"[nightingale:LOG] Qwen3-ASR language votes: {totals}", flush=True)
             return segments, votes.most_common(1)[0][0]
         if segments or language_only:
             raise RuntimeError("Qwen3-ASR could not identify the language; set the song language manually.")
@@ -150,11 +174,37 @@ def transcribe(audio, device, language_override=None):
     return _with_cpu_retry(audio, chunks, device, language_override)
 
 
+def _language_probe_chunks(audio, chunks):
+    """Sample strong vocal chunks from separate regions without extra models.
+
+    Prefer vocal energy (not just peak loudness or chunk length); take one
+    per temporal third before filling the remaining three-probe budget.
+    This avoids deciding the song language from one loud English refrain.
+    """
+    if not chunks:
+        return []
+    first = min(start for start, _ in chunks)
+    last = max(end for _, end in chunks)
+    span = max(1, last - first)
+    ranked = sorted(chunks, key=lambda pair: (
+        _rms(audio[pair[0]:pair[1]]) ** 2 * (pair[1] - pair[0])), reverse=True)
+    selected = []
+    regions = set()
+    for start, end in ranked:
+        region = min(2, int(3 * ((start + end) / 2 - first) / span))
+        if region not in regions:
+            selected.append((start, end))
+            regions.add(region)
+        if len(selected) == 3:
+            return selected
+    selected.extend(pair for pair in ranked if pair not in selected)
+    return selected[:3]
+
+
 def detect_language(audio, device):
-    # A supplied lyric file does not need a new transcription. Only probe
-    # the strongest vocal chunks until the model identifies its language.
-    chunks = vocal_chunks(audio)
+    # Supplied lyrics need only a bounded language probe, never a second
+    # whole-song transcription. Vote over every selected region.
+    chunks = _language_probe_chunks(audio, vocal_chunks(audio))
     if not chunks:
         raise RuntimeError("No vocals found to detect language; set the song language manually.")
-    chunks.sort(key=lambda span: _rms(audio[span[0]:span[1]]), reverse=True)
-    return _with_cpu_retry(audio, chunks[:3], device, None, language_only=True)[1]
+    return _with_cpu_retry(audio, chunks, device, None, language_only=True)[1]

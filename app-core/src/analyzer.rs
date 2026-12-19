@@ -982,15 +982,16 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
     if let Some(ref lp) = lyrics_path {
         cmd_json["lyrics"] = serde_json::json!(lp.to_string_lossy());
     }
+    // A saved automatic detection is output, not a user override.
+    // Re-evaluate it on realignment instead of forcing a stale language.
     let language_hint = config
         .language_override(file_hash)
         .map(str::to_string)
-        .or_else(|| lyrics_path.as_ref().and_then(|_| song.language.clone()))
         .filter(|lang| {
             // "unknown"/empty is not a real language: passing it as a forced
             // alignment language has no acoustic model, so let the worker detect it.
             let normalized = lang.trim().to_ascii_lowercase();
-            !normalized.is_empty() && normalized != "unknown" && normalized != "und"
+            !normalized.is_empty() && normalized != "unknown" && normalized != "und" && normalized != "auto"
         });
     if let Some(lang) = language_hint {
         cmd_json["language"] = serde_json::json!(lang);
