@@ -121,24 +121,16 @@ jobs:
         run: pnpm --dir client tauri build --no-bundle
       - name: Test Windows fullscreen geometry
         run: cargo test --locked --release -p Nightingale --lib windows_fullscreen::tests
-      - name: Stage standalone executable and license
+      - name: Stage standalone executable
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path release-assets -Force | Out-Null
           Copy-Item target/release/Nightingale.exe release-assets/Nightingale-Windows-x64-standalone.exe
-          Copy-Item app-core/data/OPENCC-LICENSE.txt release-assets/OPENCC-LICENSE.txt
       # Keep the executable even if a later WiX/NSIS packaging step fails.
       - name: Upload standalone Windows executable
         uses: actions/upload-artifact@v7
         with:
           path: release-assets/Nightingale-Windows-x64-standalone.exe
-          archive: false
-          if-no-files-found: error
-          retention-days: 30
-      - name: Upload OpenCC license
-        uses: actions/upload-artifact@v7
-        with:
-          path: release-assets/OPENCC-LICENSE.txt
           archive: false
           if-no-files-found: error
           retention-days: 30
@@ -218,18 +210,10 @@ jobs:
           cp target/release/server dist/nightingale
           cp app-core/data/OPENCC-LICENSE.txt dist/OPENCC-LICENSE.txt
           tar -C dist -czf nightingale-server-linux-x64.tar.gz nightingale OPENCC-LICENSE.txt
-          sha256sum nightingale-server-linux-x64.tar.gz > nightingale-server-linux-x64.tar.gz.sha256
       - name: Upload Linux server archive
         uses: actions/upload-artifact@v7
         with:
           path: nightingale-server-linux-x64.tar.gz
-          archive: false
-          if-no-files-found: error
-          retention-days: 30
-      - name: Upload Linux checksum
-        uses: actions/upload-artifact@v7
-        with:
-          path: nightingale-server-linux-x64.tar.gz.sha256
           archive: false
           if-no-files-found: error
           retention-days: 30
@@ -285,14 +269,12 @@ jobs:
             Nightingale-Windows-x64-standalone.exe
             Nightingale-Windows-x64-setup.exe
             Nightingale-Windows-x64.msi
-            OPENCC-LICENSE.txt
             nightingale-server-linux-x64.tar.gz
-            nightingale-server-linux-x64.tar.gz.sha256
           )
           for asset in "${assets[@]}"; do
             test -s "$asset" || { echo "Missing or empty asset: $asset" >&2; exit 1; }
           done
-          sha256sum --check nightingale-server-linux-x64.tar.gz.sha256
+          tar -tzf nightingale-server-linux-x64.tar.gz > /dev/null
           # Publish only this run's verified assets. gh creates the tag at the
           # exact tested SHA and publishes after the asset upload succeeds.
           notes_file="$RUNNER_TEMP/nightingale-beta-notes.md"
@@ -303,8 +285,8 @@ jobs:
             fi
             printf '\n**Downloads**\n'
             printf -- '- Windows: standalone EXE, NSIS setup EXE, or MSI installer.\n'
-            printf -- '- Linux: tar.gz server archive and SHA-256 checksum.\n'
-            printf -- '- OpenCC license is included separately and in the Linux archive.\n'
+            printf -- '- Linux: tar.gz server archive.\n'
+            printf -- '- GitHub displays the SHA-256 digest of each release asset.\n'
           } > "$notes_file"
           gh release create "$tag" "${assets[@]}" \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
