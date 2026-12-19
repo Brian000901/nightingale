@@ -35,6 +35,8 @@ type LibraryToolbarProps = {
   searchSource: SearchSource;
   onSearchSourceChange: (source: SearchSource) => void;
   onSubmitOnlineSearch: (query: string) => void;
+  queueSubmitting: boolean;
+  queueClearVersion: number;
 };
 
 export const LibraryToolbar = ({
@@ -46,6 +48,8 @@ export const LibraryToolbar = ({
   searchSource,
   onSearchSourceChange,
   onSubmitOnlineSearch,
+  queueSubmitting,
+  queueClearVersion,
 }: LibraryToolbarProps) => {
   const timerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -67,7 +71,7 @@ export const LibraryToolbar = ({
     }
     clearTimeout(timerRef.current);
     inputRef.current.value = '';
-  }, [search]);
+  }, [search, queueClearVersion]);
 
   const handleChange = (value: string) => {
     clearTimeout(timerRef.current);
@@ -105,6 +109,7 @@ export const LibraryToolbar = ({
           <Input
             ref={inputRef}
             defaultValue={search}
+            disabled={queueSubmitting}
             onChange={({ target: { value } }) => handleChange(value)}
             className="peer pr-7"
             placeholder={t('remote.onlineQueue.searchOrLink')}

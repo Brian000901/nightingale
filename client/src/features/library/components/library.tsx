@@ -7,7 +7,8 @@ import { useSearch } from '@/features/menu/hooks/use-search';
 import { useMenuFocus } from '@/features/menu/providers/menu-focus-context';
 import { QueueSidebar } from '@/features/playback-queue/components/queue-sidebar';
 import { usePlaybackQueueQuery } from '@/features/playback-queue/use-playback-queue';
-import { OnlineQueueModePicker, OnlineSearchResults, isVideoLink, type SearchSource } from '@/features/sources/components/online-search';
+import { useQueueRequestCooldown, type QueueRequestCooldown } from '@/features/playback-queue/use-queue-request-cooldown';
+import { OnlineQueueModePicker, OnlineSearchResults, QueueCooldownNotice, isVideoLink, type SearchSource } from '@/features/sources/components/online-search';
 import { OnlineRequests } from '@/features/sources/components/online-requests';
 import { Separator } from '@/shared/components/ui/separator';
 import { useConfig } from '@/shared/config/use-config';
@@ -54,6 +55,7 @@ type SongSidePanelProps = {
   playbackQueue: PlaybackQueueEntry[];
   song: Song | null;
   queueEntries?: Record<string, QueuedStatus>;
+  requestCooldown: QueueRequestCooldown;
   onCloseQueue: () => void;
   onCloseSong: () => void;
 };
@@ -63,6 +65,7 @@ function SongSidePanel({
   playbackQueue,
   song,
   queueEntries,
+  requestCooldown,
   onCloseQueue,
   onCloseSong,
 }: SongSidePanelProps) {
@@ -75,6 +78,7 @@ function SongSidePanel({
         key={songKey(song)}
         song={song}
         queueStatus={queueEntries?.[song.file_hash]}
+        requestCooldown={requestCooldown}
         onClose={onCloseSong}
       />
     );
@@ -89,13 +93,19 @@ export const Library = () => {
   const { mutate: saveConfig, isPending: isSavingConfig } = useConfigMutation();
   const { focus, actionsRef, setFocus, selectedSong, setSelectedSong } = useMenuFocus();
   const { setScrollContainer, resetScroll } = usePersistentScroll('songList');
-  const { search } = useSearch();
+  const { search, setSearch } = useSearch();
   const { artist, album, playlist, folder, query, status, transcript_source, source_id } =
     useLibraryFilter();
   const [queueOpen, setQueueOpen] = useState(false);
   const [searchSource, setSearchSource] = useState<SearchSource>('library');
   const [onlineQuery, setOnlineQuery] = useState('');
   const [importOnly, setImportOnly] = useState(false);
+  const [queueClearVersion, setQueueClearVersion] = useState(0);
+  const requestCooldown = useQueueRequestCooldown(() => {
+    setSearch('');
+    setOnlineQuery('');
+    setQueueClearVersion((version) => version + 1);
+  });
   const onlineMode = searchSource !== 'library' || isVideoLink(search);
   const { data, fetchNextPage, hasNextPage, isFetchingNextPage, isLoading } = useSongs(!onlineMode);
   const view: SongListView = config?.song_list_view === 'grid' ? 'grid' : 'table';
@@ -217,6 +227,8 @@ export const Library = () => {
           searchSource={searchSource}
           onSearchSourceChange={(source) => { setSearchSource(source); setOnlineQuery(''); setSelectedSong(null); }}
           onSubmitOnlineSearch={setOnlineQuery}
+          queueSubmitting={requestCooldown.submitting}
+          queueClearVersion={queueClearVersion}
           view={view}
           queueCount={playbackQueue.length}
           isSavingView={isSavingConfig}
@@ -224,6 +236,7 @@ export const Library = () => {
           onViewChange={(nextView) => saveConfig({ song_list_view: nextView })}
         />
         <Separator />
+        <QueueCooldownNotice seconds={requestCooldown.seconds} />
         <LibraryProgress />
         <OnlineRequests />
         {onlineMode ? <>
@@ -234,6 +247,7 @@ export const Library = () => {
             query={onlineQuery}
             url={isVideoLink(search) ? search.trim() : undefined}
             queue={!importOnly}
+            requestCooldown={requestCooldown}
           />
         </> : <SongList
           songs={songs}
@@ -246,6 +260,7 @@ export const Library = () => {
           setScrollContainer={setScrollContainer}
           sentinelRef={sentinelRef}
           onSort={sortSongs}
+          requestCooldown={requestCooldown}
         />}
       </main>
 
@@ -254,6 +269,7 @@ export const Library = () => {
         playbackQueue={playbackQueue}
         song={currentSelectedSong}
         queueEntries={queue?.entries}
+        requestCooldown={requestCooldown}
         onCloseQueue={() => setQueueOpen(false)}
         onCloseSong={() => setSelectedSong(null)}
       />

@@ -5,6 +5,8 @@ import { toast } from 'sonner';
 
 import type { PlaybackPlayer } from '@/bridge/playback-session';
 import { useAddPlaybackQueueEntry } from '@/features/playback-queue/use-playback-queue';
+import type { QueueRequestCooldown } from '@/features/playback-queue/use-queue-request-cooldown';
+import { QueueCooldownNotice } from '@/features/sources/components/online-search';
 import { MultiplayerSetupDialog } from '@/features/playback/components/dialogs/multiplayer-setup';
 import { usePlaybackLauncher } from '@/features/playback/hooks/use-playback-launcher';
 import { usePreparePlaybackMutation } from '@/features/playback/mutations/use-prepare-playback-mutation';
@@ -27,6 +29,7 @@ type SongDetailsSidebarProps = {
   song: Song;
   queueStatus?: QueuedStatus;
   onClose: () => void;
+  requestCooldown: QueueRequestCooldown;
 };
 
 function deriveAnalysisCaps(
@@ -52,35 +55,44 @@ type AddToQueueButtonProps = {
   keyOffset: number;
   ready: boolean;
   preparing: boolean;
+  requestCooldown: QueueRequestCooldown;
 };
 
-function AddToQueueButton({ song, tempo, keyOffset, ready, preparing }: AddToQueueButtonProps) {
-  const { mutate: addToQueue, isLoading } = useAddPlaybackQueueEntry();
+function AddToQueueButton({ song, tempo, keyOffset, ready, preparing, requestCooldown }: AddToQueueButtonProps) {
+  const { mutateAsync: addToQueue, isLoading } = useAddPlaybackQueueEntry();
+  const queueSong = (instrumental = false) => {
+    if (!requestCooldown.begin()) return;
+    void addToQueue({ song, tempo: instrumental ? 1 : tempo, keyOffset: instrumental ? 0 : keyOffset, instrumental }).then(
+      () => {
+        requestCooldown.finish(true);
+        toast.success(t('remote.queue.added'));
+      },
+      () => requestCooldown.finish(false),
+    );
+  };
 
   return (
     <>
     <Button
       variant="outline"
       size="icon-lg"
-      disabled={!ready || preparing || isLoading}
-      onClick={() => addToQueue({ song, tempo, keyOffset })}
+      disabled={!ready || preparing || isLoading || requestCooldown.blocked}
+      onClick={() => queueSong()}
       aria-label={t('library.songDetails.addToQueueLabel', { title: song.title })}
       title={t('library.songDetails.songDetailsSidebar.addToQueue')}
     >
       <ListPlusIcon />
     </Button>
-    <Button variant="outline" size="sm" disabled={preparing || isLoading}
+    <Button variant="outline" size="sm" disabled={preparing || isLoading || requestCooldown.blocked}
       title={t('onlineSearch.instrumentalHint')}
-      onClick={() => addToQueue({ song, tempo: 1, keyOffset: 0, instrumental: true }, {
-        onSuccess: () => toast.success(t('remote.queue.added')),
-      })}>
+      onClick={() => queueSong(true)}>
       {t('onlineSearch.instrumental')}
     </Button>
     </>
   );
 }
 
-export const SongDetailsSidebar = ({ song, queueStatus, onClose }: SongDetailsSidebarProps) => {
+export const SongDetailsSidebar = ({ song, queueStatus, onClose, requestCooldown }: SongDetailsSidebarProps) => {
   const queryClient = useQueryClient();
   const bestScores = useBestScoresBySongForActiveProfile();
   const { detailsRef, closeDetails } = useSongDetailsNav(onClose);
@@ -212,8 +224,10 @@ export const SongDetailsSidebar = ({ song, queueStatus, onClose }: SongDetailsSi
           keyOffset={keyOffset}
           ready={status.isReady === true}
           preparing={preparingPlayback}
+          requestCooldown={requestCooldown}
         />
       </footer>
+      <div className="xl:hidden"><QueueCooldownNotice seconds={requestCooldown.seconds} /></div>
 
       <MultiplayerSetupDialog
         open={multiplayerOpen}

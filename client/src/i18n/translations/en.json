@@ -493,6 +493,7 @@
   "remote.background.applied": "Background selected",
   "remote.background.retry": "Reload backgrounds",
   "remote.queue.added": "Added to queue",
+  "remote.queue.cooldown": "You can queue another song in {{seconds}}s",
   "remote.queue.more": "More songs",
   "remote.queue.addLabel": "Add {{value1}} to queue",
   "remote.queue.clearSearch": "Clear search",

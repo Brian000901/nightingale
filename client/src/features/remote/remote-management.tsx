@@ -14,6 +14,8 @@ import { RomanizationSettings } from '@/features/playback/components/romanizatio
 import { ChineseLyricsScriptSelect } from '@/features/playback/components/chinese-lyrics-script-select';
 import { autoContinueSeconds, MIN_AUTO_CONTINUE_SECONDS, MAX_AUTO_CONTINUE_SECONDS } from '@/features/playback/lib/queue-continuation';
 import { useAddPlaybackQueueEntry } from '@/features/playback-queue/use-playback-queue';
+import { useQueueRequestCooldown } from '@/features/playback-queue/use-queue-request-cooldown';
+import { QueueCooldownNotice } from '@/features/sources/components/online-search';
 import { ALIGN_BACKENDS, ASR_MODEL, SEPARATORS, LYRICS_HORIZONTAL_POSITIONS, LYRICS_VERTICAL_POSITIONS } from '@/features/settings/components/constants';
 import { t, type TranslationKey } from '@/i18n';
 import { Button } from '@/shared/components/ui/button';
@@ -115,7 +117,15 @@ function LibraryPanel() {
     retry: false,
   });
   const { data: queue } = useQuery({ queryKey: ANALYSIS_QUEUE, queryFn: loadAnalysisQueue, refetchInterval: 2000 });
-  const { mutate: add, isLoading: adding } = useAddPlaybackQueueEntry();
+  const { mutateAsync: add, isLoading: adding } = useAddPlaybackQueueEntry();
+  const requestCooldown = useQueueRequestCooldown(() => { setTerm(''); setSearch(''); setPage(0); setSelected(undefined); });
+  const queueSong = (song: Song) => {
+    if (!requestCooldown.begin()) return;
+    void add({ song, tempo: song.tempo, keyOffset: song.key_offset, position: 'bottom' }).then(
+      () => { requestCooldown.finish(true); toast.success(t('remote.queue.added')); },
+      () => requestCooldown.finish(false),
+    );
+  };
   const refresh = () => {
     for (const queryKey of [SONGS, SONGS_META, ANALYSIS_QUEUE, MENU]) void client.invalidateQueries({ queryKey });
   };
@@ -147,9 +157,10 @@ function LibraryPanel() {
   </div>;
   return <div className="grid gap-3">
     <form className="flex gap-2" onSubmit={(event) => { event.preventDefault(); setSearch(term.trim()); setPage(0); }}>
-      <Input value={term} onChange={(event) => setTerm(event.target.value)} placeholder={t('library.libraryToolbar.searchSongs')} aria-label={t('library.libraryToolbar.searchSongs')} />
+      <Input value={term} disabled={requestCooldown.submitting} onChange={(event) => setTerm(event.target.value)} placeholder={t('library.libraryToolbar.searchSongs')} aria-label={t('library.libraryToolbar.searchSongs')} />
       <Button type="submit">{t('onlineSearch.submit')}</Button>
     </form>
+    <QueueCooldownNotice seconds={requestCooldown.seconds} />
     <div className="flex gap-2">
       <select aria-label={t('library.libraryToolbar.filterByAnalysisStatus')} className={selectClass} value={filter} onChange={(event) => { setFilter(event.target.value); setPage(0); }}>
         {(['all', 'not_analyzed', 'queued', 'analyzing', 'analyzed', 'failed'] as const).map((value) => <option key={value} value={value}>{t(value === 'all' ? 'library.libraryToolbar.allStatuses' : value === 'not_analyzed' ? 'library.libraryToolbar.notAnalyzed' : `library.libraryToolbar.${value}`)}</option>)}
@@ -175,7 +186,7 @@ function LibraryPanel() {
             <summary className="cursor-pointer text-muted-foreground">{t('library.songStatus.lyricsFailureTitle')}</summary>
             <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-words">{song.lyrics_error}</pre>
           </details>}
-          {song.is_analyzed && !busy && <Button size="sm" disabled={adding} onClick={() => add({ song, tempo: song.tempo, keyOffset: song.key_offset, position: 'bottom' }, { onSuccess: () => toast.success(t('remote.queue.added')) })}>{t('onlineSearch.queue')}</Button>}
+          {song.is_analyzed && !busy && <Button size="sm" disabled={adding || requestCooldown.blocked} onClick={() => queueSong(song)}>{t('onlineSearch.queue')}</Button>}
           {busy ? <Button size="sm" variant="outline" disabled={command.isLoading} onClick={() => run('cancel_analysis', song)}>{t('library.songDetails.songActions.cancelAnalysis')}</Button>
             : <>
               <Button size="sm" variant="outline" disabled={command.isLoading} onClick={() => run(song.is_analyzed ? 'reanalyze_full' : 'enqueue', song, song.is_analyzed)}>{t(song.is_analyzed ? 'library.songDetails.songActions.fullReanalysis' : 'library.songDetails.songActions.analyzeSong')}</Button>

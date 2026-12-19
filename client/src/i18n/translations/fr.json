@@ -493,6 +493,7 @@
   "remote.background.applied": "Arrière-plan sélectionné",
   "remote.background.retry": "Recharger les arrière-plans",
   "remote.queue.added": "Ajouté à la file d’attente",
+  "remote.queue.cooldown": "Prochaine demande dans {{seconds}} s",
   "remote.queue.more": "Plus de chansons",
   "remote.queue.addLabel": "Ajouter {{value1}} à la file d'attente",
   "remote.queue.clearSearch": "Effacer la recherche",

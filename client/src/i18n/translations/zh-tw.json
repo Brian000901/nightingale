@@ -493,6 +493,7 @@
   "remote.background.applied": "已套用背景",
   "remote.background.retry": "重新載入背景",
   "remote.queue.added": "已加入佇列",
+  "remote.queue.cooldown": "{{seconds}} 秒後可再次點歌",
   "remote.queue.more": "更多歌曲",
   "remote.queue.addLabel": "將 {{value1}} 加入佇列",
   "remote.queue.clearSearch": "清除搜尋",

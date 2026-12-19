@@ -23,11 +23,13 @@ const DOWNLOAD_SLOTS: u32 = 5;
 const MAX_PENDING: usize = 32;
 const LEASE_TIME: Duration = Duration::from_secs(300);
 const RELEASE_GRACE: Duration = Duration::from_secs(15);
+const REQUEST_COOLDOWN: Duration = Duration::from_secs(10);
 
 pub(super) struct OnlineQueue {
     requests: Mutex<Vec<Request>>,
     pub(super) imports: Arc<Semaphore>,
     searches: Arc<Semaphore>,
+    request_cooldowns: Mutex<HashMap<String, Instant>>,
     // Serializes queue additions and playback reservations against cleanup.
     pub(super) lifecycle: Mutex<()>,
     leases: Mutex<HashMap<String, (String, Instant)>>,
@@ -39,12 +41,37 @@ impl Default for OnlineQueue {
             requests: Mutex::new(Vec::new()),
             imports: Arc::new(Semaphore::new(DOWNLOAD_SLOTS as usize)),
             searches: Arc::new(Semaphore::new(2)),
+            request_cooldowns: Mutex::new(HashMap::new()),
             lifecycle: Mutex::new(()),
             leases: Mutex::new(HashMap::new()),
             cleanup_started: AtomicBool::new(false),
         }
     }
 }
+
+impl OnlineQueue {
+    /// Limit successful remote requests per guest, across library and online
+    /// sources. Holding this lock through acceptance also handles two tabs
+    /// submitting simultaneously. Failed submissions never start a cooldown.
+    pub(super) fn accept_request<T>(
+        &self,
+        owner: Option<&str>,
+        accept: impl FnOnce() -> Result<T, CommandError>,
+    ) -> Result<T, CommandError> {
+        let Some(owner) = owner else { return accept(); };
+        let mut cooldowns = self.request_cooldowns.lock().map_err(|_| ApiError::internal("queue cooldown unavailable"))?;
+        let now = Instant::now();
+        cooldowns.retain(|_, deadline| *deadline > now);
+        if let Some(deadline) = cooldowns.get(owner) {
+            let remaining = deadline.saturating_duration_since(now).as_millis().div_ceil(1000);
+            return Err(CommandError { status: 429, message: format!("Please wait {remaining}s before queuing another song") });
+        }
+        let result = accept()?;
+        cooldowns.insert(owner.to_owned(), Instant::now() + REQUEST_COOLDOWN);
+        Ok(result)
+    }
+}
+
 fn owned(request: &Request, owner: Option<&str>) -> bool {
     owner.is_none() || request.owner.as_deref() == owner
 }
@@ -70,11 +97,14 @@ pub(super) fn submit(state: CommandState, payload: Value, owner: Option<&str>) -
     let owner = owner.map(str::to_owned);
     {
         let _lifecycle = state.online_queue.lifecycle.lock().map_err(|_| ApiError::internal("online queue unavailable"))?;
-        let mut requests = state.online_queue.requests.lock().map_err(|_| ApiError::internal("online queue unavailable"))?;
-        if requests.len() >= MAX_PENDING {
-            return Err(ApiError::bad_request("Too many pending song requests"));
-        }
-        requests.push(Request { id: id.clone(), owner: owner.clone(), url: parsed.canonical_url.clone(), title: None, status: "queued", hash: None, error_code: None, instrumental: args.instrumental, download_progress: None });
+        state.online_queue.accept_request(owner.as_deref(), || {
+            let mut requests = state.online_queue.requests.lock().map_err(|_| ApiError::internal("online queue unavailable"))?;
+            if requests.len() >= MAX_PENDING {
+                return Err(ApiError::bad_request("Too many pending song requests"));
+            }
+            requests.push(Request { id: id.clone(), owner: owner.clone(), url: parsed.canonical_url.clone(), title: None, status: "queued", hash: None, error_code: None, instrumental: args.instrumental, download_progress: None });
+            Ok(())
+        })?;
     }
     let queue = state.clone();
     let url = parsed.canonical_url;
@@ -286,5 +316,22 @@ mod tests {
         let queue = OnlineQueue::default();
         let _five = queue.imports.clone().try_acquire_many_owned(5).expect("five slots");
         assert!(queue.imports.clone().try_acquire_owned().is_err());
+    }
+
+    #[test]
+    fn queue_cooldown_is_per_guest_and_starts_only_on_acceptance() {
+        let queue = OnlineQueue::default();
+        assert!(queue.accept_request::<()>(Some("first"), || Err(ApiError::bad_request("rejected"))).is_err());
+        assert!(queue.accept_request(Some("first"), || Ok(())).is_ok());
+        let rejected = queue.accept_request(Some("first"), || -> Result<(), CommandError> {
+            panic!("a second request must not be accepted during the cooldown")
+        }).unwrap_err();
+        assert_eq!(rejected.status(), 429);
+        assert!(queue.accept_request(Some("second"), || Ok(())).is_ok());
+        assert!(queue.accept_request(None, || Ok(())).is_ok());
+        let mut cooldowns = queue.request_cooldowns.lock().unwrap();
+        cooldowns.insert("first".into(), Instant::now() - Duration::from_secs(1));
+        drop(cooldowns);
+        assert!(queue.accept_request(Some("first"), || Ok(())).is_ok());
     }
 }

@@ -26,6 +26,7 @@ import {
   usePlaybackQueueQuery,
   useRemovePlaybackQueueEntry,
 } from '@/features/playback-queue/use-playback-queue';
+import { useQueueRequestCooldown } from '@/features/playback-queue/use-queue-request-cooldown';
 import { MultiplayerSetupDialog } from '@/features/playback/components/dialogs/multiplayer-setup';
 import { PlaybackActionButtons } from '@/features/playback/components/playback-action-buttons';
 import { playbackActions } from '@/features/playback/lib/playback-actions';
@@ -34,7 +35,7 @@ import { RemoteBackgrounds } from '@/features/remote/remote-backgrounds';
 import { RemotePlaybackSettings } from '@/features/remote/remote-playback-settings';
 import { RemoteTransportBar } from '@/features/remote/remote-transport-bar';
 import { OnlineRequests } from '@/features/sources/components/online-requests';
-import { OnlineSearchResults, SearchSourcePicker, isVideoLink, type SearchSource } from '@/features/sources/components/online-search';
+import { OnlineSearchResults, QueueCooldownNotice, SearchSourcePicker, isVideoLink, type SearchSource } from '@/features/sources/components/online-search';
 import { t } from '@/i18n';
 import { Button } from '@/shared/components/ui/button';
 import { Input } from '@/shared/components/ui/input';
@@ -42,6 +43,7 @@ import { Separator } from '@/shared/components/ui/separator';
 import { PLAYBACK_STATUS, SONGS } from '@/shared/query-keys';
 import type { LibraryMenuFilters } from '@/types/LibraryMenuFilters';
 import type { LoadSongsParams } from '@/types/LoadSongsParams';
+import type { Song } from '@/types/Song';
 
 const REMOTE_FILTERS: LibraryMenuFilters = {
   artist: null,
@@ -209,7 +211,7 @@ function PlaybackControl({ entryCount }: { entryCount: number }) {
 
 /** Search + add. Owns its term so typing never re-renders the queue. */
 function RemoteSearch({ admin }: { admin: boolean }) {
-  const { mutate: add, isLoading: adding } = useAddPlaybackQueueEntry();
+  const { mutateAsync: add, isLoading: adding } = useAddPlaybackQueueEntry();
   const [term, setTerm] = useState('');
   const [source, setSource] = useState<SearchSource>('library');
   const [submitted, setSubmitted] = useState('');
@@ -217,6 +219,22 @@ function RemoteSearch({ admin }: { admin: boolean }) {
   const isLink = isVideoLink(term);
   const [search, setSearch] = useState('');
   const [limit, setLimit] = useState(PAGE_SIZE);
+  const requestCooldown = useQueueRequestCooldown(() => {
+    setTerm('');
+    setSubmitted('');
+    setSearch('');
+    setLimit(PAGE_SIZE);
+  });
+  const queueSong = (song: Song, instrumental = false) => {
+    if (!requestCooldown.begin()) return;
+    void add({ song, tempo: instrumental ? 1 : song.tempo, keyOffset: instrumental ? 0 : song.key_offset, position: 'bottom', instrumental }).then(
+      () => {
+        requestCooldown.finish(true);
+        toast.success(t('remote.queue.added'));
+      },
+      () => requestCooldown.finish(false),
+    );
+  };
   useEffect(() => {
     const timer = setTimeout(() => {
       setSearch(term.trim());
@@ -258,6 +276,7 @@ function RemoteSearch({ admin }: { admin: boolean }) {
           <SearchIcon className="pointer-events-none absolute left-2 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             value={term}
+            disabled={requestCooldown.submitting}
             onChange={(event) => { setTerm(event.target.value); setSubmitted(''); }}
             placeholder={t('remote.onlineQueue.searchOrLink')}
             aria-label={t('remote.onlineQueue.searchOrLink')}
@@ -270,13 +289,14 @@ function RemoteSearch({ admin }: { admin: boolean }) {
         </div>
         {source !== 'library' && !isLink && <Button type="submit" size="icon" disabled={!term.trim()} aria-label={t('onlineSearch.submit')}><SearchIcon /></Button>}
       </form>
+      <QueueCooldownNotice seconds={requestCooldown.seconds} />
       {(source !== 'library' || isLink) && <div className="space-y-2">
         {admin && <div className="flex gap-2">
           <Button size="sm" className="flex-1" aria-pressed={!importOnly} variant={!importOnly ? 'default' : 'outline'} onClick={() => setImportOnly(false)}>{t('onlineSearch.queue')}</Button>
           <Button size="sm" className="flex-1" aria-pressed={importOnly} variant={importOnly ? 'default' : 'outline'} onClick={() => setImportOnly(true)}>{t('onlineSearch.import')}</Button>
         </div>}
         <div className="max-h-[min(45dvh,24rem)] overflow-y-auto">
-          <OnlineSearchResults key={admin && importOnly ? 'import' : 'queue'} platform={source === 'library' ? 'youtube' : source} query={submitted} url={isLink ? term.trim() : undefined} queue={!admin || !importOnly} />
+          <OnlineSearchResults key={admin && importOnly ? 'import' : 'queue'} platform={source === 'library' ? 'youtube' : source} query={submitted} url={isLink ? term.trim() : undefined} queue={!admin || !importOnly} requestCooldown={requestCooldown} />
         </div>
       </div>}
       {enabled && term.trim() === search ? (
@@ -291,19 +311,9 @@ function RemoteSearch({ admin }: { admin: boolean }) {
                 <li key={song.file_hash} className="flex min-w-0 items-center gap-1">
                   <button
                     type="button"
-                    disabled={adding || isPreviousData || !song.is_analyzed}
+                    disabled={adding || requestCooldown.blocked || isPreviousData || !song.is_analyzed}
                     aria-label={t('remote.queue.addLabel', { value1: song.title })}
-                    onClick={() =>
-                      add(
-                        {
-                          song,
-                          tempo: song.tempo,
-                          keyOffset: song.key_offset,
-                          position: 'bottom',
-                        },
-                        { onSuccess: () => toast.success(t('remote.queue.added')) },
-                      )
-                    }
+                    onClick={() => queueSong(song)}
                     className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-1 text-left transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none active:bg-accent disabled:pointer-events-none disabled:opacity-50"
                   >
                     <AlbumArt song={song} className="size-9 rounded-sm" />
@@ -313,8 +323,8 @@ function RemoteSearch({ admin }: { admin: boolean }) {
                     </div>
                     <PlusIcon className="size-5 shrink-0" aria-hidden="true" />
                   </button>
-                  <Button size="sm" variant="outline" disabled={adding || isPreviousData} title={t('onlineSearch.instrumentalHint')}
-                    onClick={() => add({ song, tempo: 1, keyOffset: 0, instrumental: true }, { onSuccess: () => toast.success(t('remote.queue.added')) })}>
+                  <Button size="sm" variant="outline" disabled={adding || requestCooldown.blocked || isPreviousData} title={t('onlineSearch.instrumentalHint')}
+                    onClick={() => queueSong(song, true)}>
                     {t('onlineSearch.instrumental')}
                   </Button>
                 </li>

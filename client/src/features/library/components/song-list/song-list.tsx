@@ -1,9 +1,11 @@
 import { useCallback, useMemo, useState, type RefObject } from 'react';
+import { toast } from 'sonner';
 
 import type { PlaybackPlayer } from '@/bridge/playback-session';
 import { useAnalysis } from '@/features/library/hooks/use-analysis';
 import { useDialog } from '@/features/menu/hooks/use-dialog';
 import { useAddPlaybackQueueEntry } from '@/features/playback-queue/use-playback-queue';
+import type { QueueRequestCooldown } from '@/features/playback-queue/use-queue-request-cooldown';
 import { MultiplayerSetupDialog } from '@/features/playback/components/dialogs/multiplayer-setup';
 import { usePlaybackLauncher } from '@/features/playback/hooks/use-playback-launcher';
 import { t } from '@/i18n';
@@ -28,6 +30,7 @@ type SongListProps = {
   setScrollContainer: (element: HTMLElement | null) => void;
   sentinelRef: RefObject<HTMLDivElement | null>;
   onSort: (column: SongSortColumn) => void;
+  requestCooldown: QueueRequestCooldown;
 };
 
 export const SongList = ({
@@ -41,8 +44,9 @@ export const SongList = ({
   setScrollContainer,
   sentinelRef,
   onSort,
+  requestCooldown,
 }: SongListProps) => {
-  const { mutate: addToQueue, isLoading: addingToQueue } = useAddPlaybackQueueEntry();
+  const { mutateAsync: addToQueue, isLoading: addingToQueue } = useAddPlaybackQueueEntry();
   const { enqueueOne } = useAnalysis();
   const { setMode } = useDialog();
   const { launch, reserveTarget } = usePlaybackLauncher();
@@ -59,15 +63,23 @@ export const SongList = ({
   );
   const actions = useMemo<SongListActions>(
     () => ({
-      addingToQueue,
-      onAddToQueue: (song, position) =>
-        addToQueue({ song, tempo: song.tempo, keyOffset: song.key_offset, position }),
+      addingToQueue: addingToQueue || requestCooldown.blocked,
+      onAddToQueue: (song, position) => {
+        if (!requestCooldown.begin()) return;
+        void addToQueue({ song, tempo: song.tempo, keyOffset: song.key_offset, position }).then(
+          () => {
+            requestCooldown.finish(true);
+            toast.success(t('remote.queue.added'));
+          },
+          () => requestCooldown.finish(false),
+        );
+      },
       onAnalyze: (song) => void enqueueOne(song.file_hash),
       onPlay: play,
       onPlayMultiplayer: setMultiplayerSong,
       onProvideLyrics: (song) => setMode({ mode: 'edit-lyrics', song }),
     }),
-    [addToQueue, addingToQueue, enqueueOne, play, setMode],
+    [addToQueue, addingToQueue, enqueueOne, play, setMode, requestCooldown],
   );
 
   if (songs.length === 0 && !loading) {

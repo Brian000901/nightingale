@@ -493,6 +493,7 @@
   "remote.background.applied": "Hintergrund ausgewählt",
   "remote.background.retry": "Hintergründe neu laden",
   "remote.queue.added": "Zur Warteschlange hinzugefügt",
+  "remote.queue.cooldown": "Nächster Songwunsch in {{seconds}} s",
   "remote.queue.more": "Weitere Titel",
   "remote.queue.addLabel": "{{value1}} zur Warteschlange hinzufügen",
   "remote.queue.clearSearch": "Suche löschen",

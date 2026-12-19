@@ -569,9 +569,7 @@ async fn dispatch_inner(state: CommandState, name: &str, payload: Value, owner: 
             }
             let args: Args = deserialize(payload)?;
             let _lifecycle = state.online_queue.lifecycle.lock().map_err(|_| ApiError::internal("online queue unavailable"))?;
-            let entries = state
-                .playback_queue
-                .add_with_mode(
+            let entries = state.online_queue.accept_request(owner, || state.playback_queue.add_with_mode(
                     &args.file_hash,
                     args.source_id.as_deref(),
                     args.tempo,
@@ -579,8 +577,7 @@ async fn dispatch_inner(state: CommandState, name: &str, payload: Value, owner: 
                     args.add_to_front,
                     owner,
                     args.instrumental,
-                )
-                .map_err(ApiError::bad_request)?;
+                ).map_err(ApiError::bad_request))?;
             events.emit("playback-queue-changed", &entries);
             Ok(serde_json::to_value(entries).map_err(serde_err)?)
         }
