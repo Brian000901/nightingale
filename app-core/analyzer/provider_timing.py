@@ -287,7 +287,7 @@ def native_youtube_captions(payload, expected_lines, duration, language_override
                 _reading(word)
         elif cjk.is_supported_lang(language):
             cjk.attach_reading(segment["words"], language, line=segment["text"])
-    print(f"[nightingale:LOG] Reusing native YouTube caption timestamps: {len(segments)} cues", flush=True)
+    print(f"[nightingale:LOG] Parsed native YouTube caption timestamps: {len(segments)} cues", flush=True)
     return {"language": language, "segments": segments, "source": "lyrics"}
 
 

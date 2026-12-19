@@ -113,9 +113,12 @@ fn title_contradicts_language(title: &str, tag: &str) -> bool {
         || (base.eq_ignore_ascii_case("ja") && has_hangul && !has_kana)
 }
 
-fn select_manual_track(metadata: &Value) -> Option<String> {
+fn select_manual_track(metadata: &Value, vocals_language: Option<&str>) -> Option<String> {
     let title = metadata.get("title").and_then(Value::as_str).unwrap_or_default();
     let manual = manual_tracks(metadata);
+    if let Some(language) = vocals_language {
+        return pick_language(&manual, Some(language));
+    }
     let original = manual.iter().find(|tag| tag.ends_with("-orig")).map(String::as_str)
         .or_else(|| metadata.get("language").and_then(Value::as_str)
             .filter(|tag| safe_language(tag) && !title_contradicts_language(title, tag)));
@@ -188,7 +191,7 @@ fn extract_track_title(metadata: &Value) -> Option<String> {
 }
 
 impl YoutubeCaptions {
-    pub(crate) fn probe(song: &Song) -> Option<Self> {
+    pub(crate) fn probe(song: &Song, vocals_language: Option<&str>) -> Option<Self> {
         let SongOrigin::OnlineVideo { platform: OnlineVideoPlatform::YouTube, source_url, .. } = &song.origin else {
             return None;
         };
@@ -212,7 +215,7 @@ impl YoutubeCaptions {
         if metadata.get("id").and_then(Value::as_str) != Some(video.video_id.as_str()) {
             return None;
         }
-        let manual = select_manual_track(&metadata);
+        let manual = select_manual_track(&metadata, vocals_language);
         let vocal_credits = metadata.get("description").and_then(Value::as_str).map(extract_vocal_credits).unwrap_or_default();
         let track_title = extract_track_title(&metadata);
         Some(Self { video, duration: checked.duration_secs, manual, vocal_credits, track_title })
@@ -565,7 +568,7 @@ mod online_search_tests {
             "subtitles":{"ja":original.clone(),"en":translated.clone(),"live_chat":original.clone()},
             "automatic_captions":{"ja-orig":original,"en":translated}
         });
-        assert_eq!(select_manual_track(&metadata), Some("ja".into()));
+        assert_eq!(select_manual_track(&metadata, None), Some("ja".into()));
     }
 
     #[test]
@@ -638,19 +641,19 @@ mod online_search_tests {
             "title": "TVアニメ「FX戦士くるみちゃん」スペシャルED「$・¥・€ 〜Death Hardcore Remix〜」",
             "automatic_captions": {"ko-orig": original.clone()}
         });
-        assert_eq!(select_manual_track(&ja_title_bad_ko), None);
+        assert_eq!(select_manual_track(&ja_title_bad_ko, None), None);
 
         let ja_title_good_ja = json!({
             "title": "TVアニメ「FX戦士くるみちゃん」スペシャルED",
             "automatic_captions": {"ja-orig": original.clone(), "ko-orig": original.clone()}
         });
-        assert_eq!(select_manual_track(&ja_title_good_ja), None);
+        assert_eq!(select_manual_track(&ja_title_good_ja, None), None);
 
         let ko_title_bad_ja = json!({
             "title": "한국어 노래 공식 뮤직비디오",
             "automatic_captions": {"ja-orig": original}
         });
-        assert_eq!(select_manual_track(&ko_title_bad_ja), None);
+        assert_eq!(select_manual_track(&ko_title_bad_ja, None), None);
     }
 
     #[test]
@@ -661,9 +664,22 @@ mod online_search_tests {
             "subtitles": {"ja": [{"ext":"json3", "url":"https://www.youtube.com/api/timedtext?lang=ja"}]},
             "automatic_captions": {"ko-orig": [{"ext":"json3", "url":"https://www.youtube.com/api/timedtext?lang=ko"}]}
         });
-        assert_eq!(select_manual_track(&metadata), Some("ja".into()));
+        assert_eq!(select_manual_track(&metadata, None), Some("ja".into()));
+        assert_eq!(select_manual_track(&metadata, Some("ja")), Some("ja".into()));
+        assert_eq!(select_manual_track(&metadata, Some("ko")), None);
         assert_eq!(extract_vocal_credits("歌:福賀くるみ(CV:鈴木愛奈)\n作曲：早田仁知\n歌:福賀くるみ(CV:鈴木愛奈)"),
             ["福賀くるみ", "鈴木愛奈", "福賀くるみ(CV:鈴木愛奈)"]);
+    }
+
+    #[test]
+    fn detected_vocals_language_filters_manual_translation_tracks() {
+        let ko = json!([{"ext":"json3", "url":"https://www.youtube.com/api/timedtext?lang=ko"}]);
+        let ja = json!([{"ext":"json3", "url":"https://www.youtube.com/api/timedtext?lang=ja"}]);
+        let translated_only = json!({"language":"ko", "subtitles":{"ko":ko.clone()}});
+        assert_eq!(select_manual_track(&translated_only, Some("ja")), None);
+        let multiple = json!({"language":"ko", "subtitles":{"ko":ko,"ja":ja}});
+        assert_eq!(select_manual_track(&multiple, Some("ja")), Some("ja".into()));
+        assert_eq!(select_manual_track(&multiple, Some("")), None);
     }
 
     #[test]

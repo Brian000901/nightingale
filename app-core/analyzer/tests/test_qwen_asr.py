@@ -506,7 +506,8 @@ class IntegrationTests(unittest.TestCase):
             "short_edit": types.SimpleNamespace(refine_timed_lines=Mock(return_value=native)),
         }
         with patch.dict(sys.modules, stubs), tempfile.TemporaryDirectory() as tmp, \
-             patch("audio.load_audio", return_value=np.zeros(40 * SR)):
+             patch("audio.load_audio", return_value=np.zeros(40 * SR)), \
+             patch.object(qwen_asr, "detect_language", return_value="en") as detect:
             import pipeline
             try:
                 path = Path(tmp) / "lyrics.json"
@@ -516,6 +517,7 @@ class IntegrationTests(unittest.TestCase):
                 result = pipeline.transcribe_or_align("vocals", "original", "cpu", lyrics_path=str(path))
                 self.assertEqual(result["segments"][0]["start"], 2.)
                 self.assertEqual(result["lyrics_provider"], "youtube_manual")
+                detect.assert_called_once()
                 stubs["short_edit"].refine_timed_lines.assert_called_once()
                 self.assertTrue(stubs["short_edit"].refine_timed_lines.call_args.kwargs["caption"])
                 stubs["align"].align_lyrics.assert_not_called()
@@ -538,6 +540,58 @@ class IntegrationTests(unittest.TestCase):
                 stubs["short_edit"].refine_timed_lines.assert_called_once()
                 stubs["provider_timing"].native_youtube_captions.assert_called_once()
                 stubs["align"].align_lyrics.assert_not_called()
+            finally:
+                sys.modules.pop("pipeline", None)
+
+    def test_translated_youtube_captions_trigger_alternate_lyrics(self):
+        korean = {"language": "ko", "segments": [{"text": "테스트", "start": 2., "end": 5.}]}
+        japanese = {"language": "ja", "segments": [{"text": "テスト", "start": 3., "end": 6.}]}
+        native = Mock(side_effect=[korean, japanese])
+        refine = Mock(side_effect=lambda result, *args, **kwargs: result)
+        transcribe = Mock(return_value={"language": "ja", "source": "generated"})
+        stubs = {
+            "gpu": types.SimpleNamespace(hard_free_gpu=Mock(), log_vram=Mock()),
+            "analyzer_compat": types.SimpleNamespace(progress=Mock()),
+            "key_detect": types.SimpleNamespace(detect_key=Mock()),
+            "stems": types.SimpleNamespace(separate_stems=Mock(), separate_stems_uvr=Mock()),
+            "transcribe": types.SimpleNamespace(transcribe_vocals=transcribe),
+            "align": types.SimpleNamespace(align_lyrics=Mock()),
+            "provider_timing": types.SimpleNamespace(native_youtube_captions=native),
+            "short_edit": types.SimpleNamespace(refine_timed_lines=refine),
+        }
+        with patch.dict(sys.modules, stubs), tempfile.TemporaryDirectory() as tmp, \
+             patch("audio.load_audio", return_value=np.zeros(40 * SR)), \
+             patch.object(qwen_asr, "detect_language", return_value="ja") as detect:
+            import pipeline
+            try:
+                paths = [Path(tmp) / f"{lang}.json" for lang in ("ko", "ja")]
+                for path, lang in zip(paths, ("ko", "ja")):
+                    path.write_text(json.dumps({"lines": ["test"], "lyrics_provider": "youtube_manual",
+                                                "timed_lyrics": {"language_hint": lang}}))
+                fallback = Mock(return_value={"lyrics": str(paths[1])})
+                result = pipeline.transcribe_or_align("vocals", "original", "cpu",
+                                                      lyrics_path=str(paths[0]), caption_fallback=fallback)
+                self.assertEqual(result["language"], "ja")
+                self.assertEqual(result["segments"][0]["start"], 3.)
+                fallback.assert_called_once_with("ja")
+                detect.assert_called_once()
+                refine.assert_called_once()
+                self.assertIs(refine.call_args.args[0], japanese)
+                transcribe.assert_not_called()
+
+                # An explicit vocal language must not relabel a translated cue.
+                native.side_effect = None
+                native.return_value = korean
+                fallback.reset_mock(return_value=True)
+                fallback.return_value = {}
+                result = pipeline.transcribe_or_align("vocals", "original", "cpu",
+                                                      lyrics_path=str(paths[0]), caption_fallback=fallback,
+                                                      language_override="ja")
+                self.assertEqual(result["source"], "generated")
+                fallback.assert_called_once_with("ja")
+                transcribe.assert_called_once()
+                detect.assert_called_once()
+                refine.assert_called_once()
             finally:
                 sys.modules.pop("pipeline", None)
 

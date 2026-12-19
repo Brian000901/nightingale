@@ -12,10 +12,12 @@ Wire protocol (NDJSON over TCP, one JSON object per line):
   Client -> server:
     {"type":"hello","token":"..."}
     {"type":"analyze","hash":"...","audio_path":"...","cache_path":"...", ...}
+    {"lyrics":"...", ...}  (response to a caption_fallback event)
     {"type":"quit"}
   Server -> client:
     {"type":"hello_ack"}
     {"type":"progress","pct":N,"msg":"..."}
+    {"type":"caption_fallback","language":"ja"}
     {"type":"done","hash":"..."}
     {"type":"error","kind":"oom"|"generic","msg":"..."}
 
@@ -43,7 +45,7 @@ from model_download import set_download_sink
 from pipeline import run_pipeline
 
 
-def process_song(cmd, device):
+def process_song(cmd, device, caption_fallback=None):
     audio_path = os.path.abspath(cmd["audio_path"])
     output_dir = os.path.abspath(cmd["cache_path"])
     file_hash = cmd["hash"]
@@ -73,6 +75,7 @@ def process_song(cmd, device):
             skip_transcription=skip_transcription,
             skip_separation=skip_separation,
             detect_instrumental=detect_instrumental,
+            caption_fallback=caption_fallback,
         )
     finally:
         end_of_song_cleanup()
@@ -185,7 +188,14 @@ def main():
                 break
             if ctype == "analyze":
                 try:
-                    process_song(cmd, device)
+                    def caption_fallback(language):
+                        _send(wfile, {"type": "caption_fallback", "language": language})
+                        response = rfile.readline()
+                        if not response:
+                            raise ConnectionError("Client disconnected during alternate lyric lookup")
+                        return json.loads(response)
+
+                    process_song(cmd, device, caption_fallback if cmd.get("caption_fallback") else None)
                     _send(wfile, {"type": "done", "hash": cmd.get("hash", "")})
                 except Exception as e:
                     traceback.print_exc(file=sys.stderr)

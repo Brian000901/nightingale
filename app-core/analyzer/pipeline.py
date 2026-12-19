@@ -105,6 +105,7 @@ def transcribe_or_align(
     song_title=None,
     short_edit_references=None, short_edit_lyrics_output=None,
     pre_align_cleanup=None, detect_instrumental=True,
+    caption_fallback=None, vocals_language=None,
 ):
     """Choose between lyrics alignment and full transcription."""
     if lyrics_path and os.path.isfile(lyrics_path):
@@ -143,16 +144,42 @@ def transcribe_or_align(
             from audio import load_audio, ALIGNMENT_SAMPLE_RATE
             from provider_timing import native_youtube_captions
             from short_edit import refine_timed_lines
+            import qwen_asr
 
             audio = load_audio(vocals_path)
+            if vocals_language is None:
+                vocals_language = qwen_asr.language_code(language_override)
+                if vocals_language is None:
+                    progress(58, "Checking vocal language before using YouTube captions...")
+                    try:
+                        vocals_language = qwen_asr.detect_language(audio, device)
+                    except qwen_asr.NoRecognizedLanguageError as error:
+                        print(f"[nightingale:LOG] Caption language check inconclusive: {error}", flush=True)
+            # Derive the caption language independently of the vocal language
+            # and user override, which would otherwise mask translated CC.
             result = native_youtube_captions(timing, lyrics_data.get("lines"),
-                                             len(audio) / ALIGNMENT_SAMPLE_RATE, language_override)
-            if result is not None:
+                                             len(audio) / ALIGNMENT_SAMPLE_RATE)
+            if result is not None and _caption_matches_vocals(result, timing, vocals_language):
+                print(f"[nightingale:LOG] Confirmed YouTube caption language: vocals={vocals_language}, captions={result['language']}", flush=True)
                 result = refine_timed_lines(result, audio, device, pre_align_cleanup, caption=True)
                 result["lyrics_provider"] = lyrics_data.get("lyrics_provider")
                 progress(90, "YouTube caption timing retained")
                 return result
-            print("[nightingale:LOG] YouTube captions lack usable native timing; checking actual vocals", flush=True)
+            caption_language = result["language"] if result else None
+            print(f"[nightingale:LOG] Rejecting YouTube captions: vocals={vocals_language}, captions={caption_language}; seeking alternate lyrics", flush=True)
+            if caption_fallback is not None:
+                fallback = caption_fallback(vocals_language)
+                if fallback.get("instrumental"):
+                    return {"language": "unknown", "source": "generated", "segments": [], "no_stems": True}
+                return transcribe_or_align(
+                    vocals_path, audio_path, device,
+                    lyrics_path=fallback.get("lyrics"),
+                    short_edit_references=fallback.get("short_edit_references"),
+                    short_edit_lyrics_output=fallback.get("short_edit_lyrics_output"),
+                    language_override=language_override, song_title=song_title,
+                    pre_align_cleanup=pre_align_cleanup, detect_instrumental=detect_instrumental,
+                    vocals_language=vocals_language or "",
+                )
             return transcribe_vocals(vocals_path, audio_path, device,
                                     language_override=language_override, song_title=song_title,
                                     pre_align_cleanup=pre_align_cleanup, detect_instrumental=detect_instrumental)
@@ -229,6 +256,26 @@ def transcribe_or_align(
     )
 
 
+def _caption_matches_vocals(result, timing, vocals_language):
+    if not vocals_language or vocals_language in ("unknown", "und"):
+        return False
+    from qwen_asr import language_code
+    hint = language_code(timing.get("language_hint"))
+    language = result["language"]
+    if language == vocals_language or {language, vocals_language} == {"zh", "yue"}:
+        return not hint or hint == vocals_language or {hint, vocals_language} == {"zh", "yue"}
+    if language != "mul":
+        return False
+    from multilingual import script_counts
+    # A genuinely multilingual caption can contain the detected singing
+    # language even when the uploader labels it with a different language.
+    counts = script_counts(" ".join(segment["text"] for segment in result["segments"]))
+    script = "zh" if vocals_language == "yue" else vocals_language
+    if script in ("ja", "ko", "zh"):
+        return counts[script] >= max(6, 0.2 * sum(counts.values()))
+    return hint == vocals_language
+
+
 def lyrics_failure(reason, error=None):
     if error is not None:
         reason = f"{reason} ({type(error).__name__}): {error}"
@@ -249,6 +296,7 @@ def run_pipeline(
     skip_transcription=False,
     skip_separation=False,
     detect_instrumental=True,
+    caption_fallback=None,
 ):
     """Full analysis pipeline: stem separation -> transcription -> save.
 
@@ -317,6 +365,7 @@ def run_pipeline(
                     song_title=song_title,
                     pre_align_cleanup=pre_align_cleanup,
                     detect_instrumental=detect_instrumental,
+                    caption_fallback=caption_fallback,
                 )
             except Exception as error:
                 transcript = lyrics_failure("Lyrics alignment or transcription failed", error)

@@ -1519,15 +1519,23 @@ impl ShortEditSearch {
         Some(PendingShortEdit { _dir: dir, path })
     }
 }
-pub(crate) fn fetch_automatic_lyrics(song: &Song, cache: &CacheDir) -> Option<AutomaticLyrics> {
+pub(crate) fn fetch_automatic_lyrics(song: &Song, cache: &CacheDir, vocals_language: Option<&str>) -> Option<AutomaticLyrics> {
     let existing = cache.lyrics_path(&song.file_hash);
+    let mut caption_language = vocals_language;
     if let Some(value) = std::fs::read(&existing).ok()
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
         && serde_json::from_value::<LyricsFile>(value.clone()).ok()
             .is_some_and(|lyrics| lyrics.lines.iter().any(|line| !line.trim().is_empty()))
     {
-        if value.get("lyrics_provider").and_then(|provider| provider.as_str()) == Some("youtube_auto") {
-            // Remove only the unsupported generated-caption sidecar that was
+        let provider = value.get("lyrics_provider").and_then(|provider| provider.as_str());
+        if provider == Some("youtube_auto") || (vocals_language.is_some() && provider == Some("youtube_manual")) {
+            let rejected_language = value.pointer("/timed_lyrics/language_hint").and_then(|v| v.as_str());
+            if provider == Some("youtube_manual") && rejected_language == vocals_language {
+                // The matching language label was already rejected (e.g.
+                // the actual caption text was translated or invalid).
+                caption_language = Some("");
+            }
+            // Remove only the rejected generated-caption sidecar that was
             // just inspected. Preserve any manual edit made in the meantime.
             let unchanged = std::fs::read(&existing).ok()
                 .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
@@ -1536,15 +1544,15 @@ pub(crate) fn fetch_automatic_lyrics(song: &Song, cache: &CacheDir) -> Option<Au
                 return Some(AutomaticLyrics::Lyrics(existing));
             }
             if let Err(error) = std::fs::remove_file(&existing) {
-                warn!("[lyrics] Could not remove legacy automatic caption cache: {error}");
+                warn!("[lyrics] Could not remove rejected caption cache: {error}");
             } else {
-                info!("[lyrics] Discarding cached YouTube automatic captions");
+                info!("[lyrics] Discarding rejected YouTube caption cache");
             }
         } else {
             return Some(AutomaticLyrics::Lyrics(existing));
         }
     }
-    let captions = crate::youtube_captions::YoutubeCaptions::probe(song);
+    let captions = crate::youtube_captions::YoutubeCaptions::probe(song, caption_language);
     let track = captions.as_ref().and_then(|c| c.track_title.as_deref());
     let hints = LyricsSearchHints::from_song(song).with_vocal_credits(
         captions.as_ref().map(|c| c.vocal_credits.as_slice()).unwrap_or_default())

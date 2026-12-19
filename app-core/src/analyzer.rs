@@ -971,7 +971,7 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
     } else {
         // Legacy progress values are phase markers, not a time estimate.
         update_queue_status(file_hash, QueuedStatus::Analyzing(1));
-        fetch_automatic_lyrics(&song, cache)
+        fetch_automatic_lyrics(&song, cache, None)
     };
 
     let mut pending_short_edit = None;
@@ -1005,6 +1005,7 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
         "align_backend": config.align_backend(),
         "vocal_detection_threshold_pct": config.vocal_detection_threshold_pct(),
         "detect_instrumental": !force_transcribe,
+        "caption_fallback": true,
     });
 
     if stems_only || instrumental {
@@ -1050,6 +1051,24 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
         }
     };
     let mut retried = false;
+    // Keep any alternate lyric reference directory alive until the worker
+    // finishes. A rejected CC track triggers this lookup only once per song.
+    let mut pending_caption_fallback = None;
+    let mut caption_fallback = |language: Option<&str>| {
+        info!(?language, "[analyzer] Searching lyrics after caption language mismatch");
+        match fetch_automatic_lyrics(&song, cache, Some(language.unwrap_or_default())) {
+            Some(AutomaticLyrics::Lyrics(path)) => serde_json::json!({"lyrics": path}),
+            Some(AutomaticLyrics::Instrumental) => serde_json::json!({"instrumental": true}),
+            Some(AutomaticLyrics::ShortEdit(search)) => {
+                pending_caption_fallback = search.start(cache);
+                pending_caption_fallback.as_ref().map(|pending| serde_json::json!({
+                    "short_edit_references": pending.path,
+                    "short_edit_lyrics_output": cache.lyrics_path(file_hash),
+                })).unwrap_or_else(|| serde_json::json!({}))
+            }
+            None => serde_json::json!({}),
+        }
+    };
 
     loop {
         update_queue_status(file_hash, QueuedStatus::Analyzing(2));
@@ -1075,7 +1094,7 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
             );
             return;
         };
-        match send_and_monitor(server, &json_str, Some(file_hash), Some(initial_hash)) {
+        match send_and_monitor(server, &json_str, Some(file_hash), Some(initial_hash), Some(&mut caption_fallback)) {
             Ok(SongResult::Done) => {
                 let mut state = lock_unpoisoned(&ANALYZER);
                 let cancelled =
@@ -1264,7 +1283,7 @@ fn run_key_pass(
             .as_mut()
             .ok_or_else(|| NightingaleError::Other("analyzer server unavailable".into()))?;
         // `None` progress hash keeps this off the status pipe (no queue rows).
-        match send_and_monitor(server, &json_str, None, None) {
+        match send_and_monitor(server, &json_str, None, None, None) {
             Ok(SongResult::Done) => return Ok(()),
             Ok(SongResult::Cancelled) => {
                 return Err(NightingaleError::Other("key detection cancelled".into()));
@@ -1388,6 +1407,9 @@ enum ServerEvent {
         #[serde(default)]
         msg: String,
     },
+    CaptionFallback {
+        language: Option<String>,
+    },
     Done,
     Error {
         #[serde(default)]
@@ -1404,6 +1426,7 @@ fn send_and_monitor(
     json_cmd: &str,
     progress_hash: Option<&str>,
     initial_hash: Option<&str>,
+    mut caption_fallback: Option<&mut dyn FnMut(Option<&str>) -> serde_json::Value>,
 ) -> Result<SongResult, NightingaleError> {
     let _clear_download = ClearModelDownloadOnExit;
     server.writer.write_all(json_cmd.as_bytes())?;
@@ -1460,6 +1483,14 @@ fn send_and_monitor(
             ServerEvent::ModelDownload { progress, active } => {
                 *lock_unpoisoned(&MODEL_DOWNLOAD_PROGRESS) = active.then_some(progress);
             }
+            ServerEvent::CaptionFallback { language } => {
+                let response = caption_fallback.take()
+                    .map(|lookup| lookup(language.as_deref()))
+                    .unwrap_or_else(|| serde_json::json!({}));
+                server.writer.write_all(serde_json::to_string(&response)?.as_bytes())?;
+                server.writer.write_all(b"\n")?;
+                server.writer.flush()?;
+            }
             ServerEvent::Done => return Ok(SongResult::Done),
             ServerEvent::Error { kind, msg } => {
                 let msg = if msg.is_empty() {
@@ -1479,6 +1510,15 @@ fn send_and_monitor(
     }
 }
 
+
+#[cfg(test)]
+#[test]
+fn caption_fallback_protocol_accepts_detected_or_unknown_language() {
+    let detected: ServerEvent = serde_json::from_str(r#"{"type":"caption_fallback","language":"ja"}"#).unwrap();
+    assert!(matches!(detected, ServerEvent::CaptionFallback { language: Some(lang) } if lang == "ja"));
+    let unknown: ServerEvent = serde_json::from_str(r#"{"type":"caption_fallback","language":null}"#).unwrap();
+    assert!(matches!(unknown, ServerEvent::CaptionFallback { language: None }));
+}
 
 #[cfg(test)]
 #[test]
