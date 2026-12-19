@@ -105,7 +105,9 @@ def _run(audio, chunks, device, language_override, *, language_only=False):
         for index, (start, end) in enumerate(chunks):
             text, code = _recognize(processor, model, audio[start:end], hint)
             if text and code:
-                votes[code] += max(1, len(text))
+                # Sample counts represent audio duration at the fixed sample rate,
+                # unlike text lengths, which vary by writing system.
+                votes[code] += end - start
             if text:
                 segments.append({
                     "text": text,

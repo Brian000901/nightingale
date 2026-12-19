@@ -86,6 +86,33 @@ class QwenChunkTests(unittest.TestCase):
             self.assertGreater(first[0], 3*SR)
             self.assertTrue(run.call_args.kwargs["language_only"])
 
+    def test_language_votes_use_total_audio_duration_not_text_length(self):
+        # Two shorter CJK chunks together outlast a single English chunk,
+        # even though the English transcription contains many more characters.
+        chunks = [(0, 8*SR), (10*SR, 22*SR), (24*SR, 32*SR), (34*SR, 48*SR)]
+        audio = np.zeros(48*SR, dtype=np.float32)
+        fake_torch = types.SimpleNamespace(float32="float32")
+        fake_transformers = types.SimpleNamespace(
+            AutoProcessor=Mock(), AutoModelForMultimodalLM=Mock(),
+        )
+        stubs = {
+            "torch": fake_torch,
+            "transformers": fake_transformers,
+            "gpu": types.SimpleNamespace(gpu_model=lambda _: contextlib.nullcontext([])),
+            "analyzer_compat": types.SimpleNamespace(progress=Mock()),
+            "model_download": types.SimpleNamespace(report_hf_downloads=lambda _: contextlib.nullcontext()),
+        }
+        for code, first, last in [("ja", "こんにちは", "ありがとう"), ("zh", "你好", "再見")]:
+            with self.subTest(language=code), patch.dict(sys.modules, stubs):
+                recognized = [(first, code), ("A much longer English transcription", "en"),
+                              (last, code), ("", "en")]
+                with patch.object(qwen_asr, "_recognize", side_effect=recognized) as recognize:
+                    segments, language = qwen_asr._run(audio, chunks, "cpu", None)
+                self.assertEqual(language, code)
+                self.assertEqual(recognize.call_count, len(chunks))
+                self.assertEqual([(s["start"], s["end"]) for s in segments],
+                                 [(0, 8), (10, 22), (24, 32)])
+
     def test_hf_inference_uses_generated_tokens_and_language(self):
         class Batch(dict):
             def to(self, *args):
