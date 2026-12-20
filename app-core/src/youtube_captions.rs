@@ -37,6 +37,7 @@ pub(crate) struct YoutubeCaptions {
     manual: Option<String>,
     pub(crate) vocal_credits: Vec<String>,
     pub(crate) track_title: Option<String>,
+    pub(crate) music_artists: Vec<String>,
 }
 
 fn command(video: &ParsedOnlineUrl) -> Option<Command> {
@@ -138,7 +139,7 @@ fn extract_vocal_credits(description: &str) -> Vec<String> {
             continue;
         }
         let value = value.trim().split("https://").next().unwrap_or_default();
-        let value = value.split(" / ").next().unwrap_or_default().trim();
+        let value = value.trim().trim_end_matches('/').trim();
         // Character songs often credit both the character and the actual singer.
         let mut names = vec![value];
         for (open, close) in [("(CV:", ')'), ("(CV：", ')'), ("（CV:", '）'), ("（CV：", '）')] {
@@ -190,6 +191,24 @@ fn extract_track_title(metadata: &Value) -> Option<String> {
     if titles.len() == 1 { titles.pop() } else { None }
 }
 
+// yt-dlp exposes structured music credits for some official uploads. Only
+// associate these artists with an actual structured track, not a publisher.
+fn extract_music_artists(metadata: &Value) -> Vec<String> {
+    if metadata.get("track").and_then(Value::as_str).is_none_or(|track| track.trim().is_empty()) {
+        return Vec::new();
+    }
+    let mut result = Vec::new();
+    for name in metadata.get("artists").and_then(Value::as_array).into_iter().flatten()
+        .filter_map(Value::as_str).chain(metadata.get("artist").and_then(Value::as_str))
+    {
+        let name = name.trim();
+        if !name.is_empty() && name.chars().count() <= 160 && !result.iter().any(|old| old == name) {
+            result.push(name.to_owned());
+        }
+    }
+    result
+}
+
 impl YoutubeCaptions {
     pub(crate) fn probe(song: &Song, vocals_language: Option<&str>) -> Option<Self> {
         let SongOrigin::OnlineVideo { platform: OnlineVideoPlatform::YouTube, source_url, .. } = &song.origin else {
@@ -218,7 +237,8 @@ impl YoutubeCaptions {
         let manual = select_manual_track(&metadata, vocals_language);
         let vocal_credits = metadata.get("description").and_then(Value::as_str).map(extract_vocal_credits).unwrap_or_default();
         let track_title = extract_track_title(&metadata);
-        Some(Self { video, duration: checked.duration_secs, manual, vocal_credits, track_title })
+        let music_artists = extract_music_artists(&metadata);
+        Some(Self { video, duration: checked.duration_secs, manual, vocal_credits, track_title, music_artists })
     }
 
     pub(crate) fn download_payload(&self, cache: &CacheDir) -> Option<Value> {
@@ -680,6 +700,15 @@ mod online_search_tests {
         let multiple = json!({"language":"ko", "subtitles":{"ko":ko,"ja":ja}});
         assert_eq!(select_manual_track(&multiple, Some("ja")), Some("ja".into()));
         assert_eq!(select_manual_track(&multiple, Some("")), None);
+    }
+
+    #[test]
+    fn structured_track_credits_and_multiple_vocalists_are_retained() {
+        let metadata = json!({"track":"Example Song","artist":"Singer A & Singer B","artists":["Singer A","Singer B"]});
+        assert_eq!(extract_music_artists(&metadata), ["Singer A", "Singer B", "Singer A & Singer B"]);
+        assert_eq!(extract_track_title(&metadata).as_deref(), Some("Example Song"));
+        assert!(extract_music_artists(&json!({"artist":"Video Uploader"})).is_empty());
+        assert_eq!(extract_vocal_credits("Vocal: Singer A / Singer B\nMusic: Composer"), ["Singer A / Singer B"]);
     }
 
     #[test]

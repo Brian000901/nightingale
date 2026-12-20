@@ -123,6 +123,7 @@ struct LyricsSearchHints {
     remix_fallback: bool,
     short_edit_fallback: bool,
     short_recording: bool,
+    version_reference: bool,
 }
 
 // OpenCC's first-candidate single-character mapping (Apache-2.0). Fold
@@ -146,19 +147,33 @@ fn match_key(text: &str) -> String {
 
 // Featured artists are credits, not a different recording/version. Remove
 // only credit suffixes, never arbitrary parenthesized text.
-fn strip_feature_credit(title: &str) -> &str {
+fn feature_credit(title: &str) -> Option<(&str, &str)> {
     let title = title.trim();
     for (open, close) in [('(', ')'), ('[', ']'), ('（', '）'), ('【', '】')] {
         if title.ends_with(close) && let Some(start) = title.rfind(open) {
-            let credit = title[start + open.len_utf8()..title.len() - close.len_utf8()].trim().to_ascii_lowercase();
-            if ["ft.", "feat.", "ft ", "feat ", "featuring "].iter().any(|prefix| credit.starts_with(*prefix))
-                && !version_label(&credit)
+            let credit = title[start + open.len_utf8()..title.len() - close.len_utf8()].trim();
+            let lower = credit.to_ascii_lowercase();
+            if let Some(prefix) = ["ft.", "feat.", "ft ", "feat ", "featuring "].iter().find(|prefix| lower.starts_with(**prefix))
+                && !version_label(credit) && !credit[prefix.len()..].trim().is_empty()
             {
-                return title[..start].trim();
+                return Some((title[..start].trim(), credit[prefix.len()..].trim()));
             }
         }
     }
-    title
+    let lower = title.to_ascii_lowercase();
+    for marker in [" featuring ", " feat.", " ft.", " feat ", " ft "] {
+        if let Some(index) = lower.rfind(marker) {
+            let credit = title[index + marker.len()..].trim();
+            if index > 0 && !credit.is_empty() && !version_label(credit) {
+                return Some((title[..index].trim(), credit));
+            }
+        }
+    }
+    None
+}
+
+fn strip_feature_credit(title: &str) -> &str {
+    feature_credit(title).map_or(title.trim(), |(base, _)| base)
 }
 
 fn track_key(text: &str) -> String {
@@ -247,6 +262,8 @@ fn short_edit_credit_pair(raw_title: &str) -> Option<(&str, &str)> {
     let mut tails: Vec<&str> = [" | ", "｜", " - ", " – ", " — ", "：", ":"].iter()
         .filter_map(|sep| raw_title.rsplit_once(*sep).map(|(_, tail)| tail))
         .collect();
+    tails.extend(["主題歌", "挿入歌", "主題曲", "オープニングテーマ", "エンディングテーマ", "♪", "♫"]
+        .iter().filter_map(|tag| raw_title.rsplit_once(*tag).map(|(_, tail)| tail)));
     tails.sort_by_key(|tail| tail.len());
     for tail in tails {
         for (open, close) in [('「', '」'), ('『', '』'), ('《', '》'), ('“', '”'), ('"', '"')] {
@@ -260,6 +277,31 @@ fn short_edit_credit_pair(raw_title: &str) -> Option<(&str, &str)> {
                     return Some((title, artist));
                 }
             }
+        }
+    }
+    None
+}
+
+fn media_credit_pair(title: &str) -> Option<(&str, &str)> {
+    let lower = title.to_ascii_lowercase();
+    let media = short_edit_context(title)
+        || ["主題歌", "挿入歌", "主題曲", "テーマソング", "opening movie", "opening theme",
+            "ending theme", "theme song", "official trailer", "anime trailer", "pv第"].iter()
+            .any(|tag| lower.contains(*tag));
+    if !media { return None; }
+    if let Some(pair) = short_edit_credit_pair(title) { return Some(pair); }
+    for sep in [" | ", "｜", " - ", " – ", " — ", "：", "♪", "♫"] {
+        if let Some((_, tail)) = title.rsplit_once(sep)
+            && let Some((artist, song, _)) = flexible_title_pair(tail.trim(), |_| false)
+            && tail.to_ascii_lowercase().contains(" by ")
+        {
+            return Some((song, artist));
+        }
+        if let Some((_, tail)) = title.split_once(sep)
+            && let Some((artist, song)) = split_artist_title(tail.trim())
+            && !version_label(artist) && !short_edit_context(artist)
+        {
+            return Some((unquote_title(song), artist));
         }
     }
     None
@@ -318,7 +360,7 @@ fn video_decoration(text: &str) -> bool {
     // Exact known labels, optionally followed by a quality indicator. Avoid
     // substring matching (a track named "Officially Missing You" is a title).
     let mut label = key.as_str();
-    while let Some(shorter) = ["4k", "1080p", "720p", "hd", "60fps"].iter()
+    while let Some(shorter) = ["4k", "2160p", "1080p", "720p", "hq", "hd", "60fps", "320kbps"].iter()
         .find_map(|quality| label.strip_suffix(*quality))
     {
         label = shorter;
@@ -326,11 +368,18 @@ fn video_decoration(text: &str) -> bool {
     matches!(label,
         "official" | "officialmusicvideo" | "officialvideo" | "officialmv" | "officialpv"
         | "officialaudio" | "officiallyricvideo" | "musicvideo" | "lyricvideo" | "lyrics"
-        | "mv" | "pv" | "visualizer" | "完整版" | "官方" | "官方mv" | "官方完整版"
+        | "mv" | "pv" | "visualizer" | "audio" | "fullaudio" | "performancevideo"
+        | "amv" | "mad" | "fanmadevideo" | "reupload" | "archive" | "hqaudio" | "320kbps"
+        | "完整版" | "官方" | "官方mv" | "官方完整版"
         | "mv完整版" | "pv完整版" | "歌詞" | "歌词" | "歌詞版" | "歌词版" | "字幕"
         | "中文字幕" | "中日字幕" | "中英字幕" | "雙語字幕" | "双语字幕" | "影像版"
         | "公式mv" | "公式musicvideo")
-        || matches!(key.as_str(), "4k" | "1080p" | "720p" | "hd" | "60fps" | "4k60fps")
+        || matches!(key.as_str(), "4k" | "2160p" | "1080p" | "720p" | "hq" | "hd" | "60fps" | "4k60fps" | "320kbps")
+}
+
+fn release_year(text: &str) -> bool {
+    let normalized: String = text.trim().nfkc().collect();
+    normalized.len() == 4 && normalized.parse::<u16>().is_ok_and(|year| (1900..=2099).contains(&year))
 }
 
 // Remove a separator only as part of removing a confirmed video tag, never
@@ -359,7 +408,7 @@ fn clean_video_title(input: &str) -> String {
         for (open, close) in [('(', ')'), ('[', ']'), ('【', '】'), ('（', '）'), ('［', '］')] {
             if let Some(rest) = title.strip_prefix(open)
                 && let Some((tag, tail)) = rest.split_once(close)
-                && video_decoration(tag)
+                && (video_decoration(tag) || (release_year(tag) && split_artist_title(tail).is_some()))
                 && !trim_tag_separator(tail, true).is_empty()
             {
                 next = Some(trim_tag_separator(tail, true));
@@ -375,11 +424,22 @@ fn clean_video_title(input: &str) -> String {
             }
         }
         if next.is_none() {
+            if let Some((base, tag)) = title.rsplit_once(char::is_whitespace)
+                && tag.starts_with('#')
+                && matches!(match_key(tag).as_str(), "music" | "mv" | "officialmv" | "lyrics" | "amv")
+                && split_artist_title(base).is_some()
+            {
+                next = Some(base.trim());
+            }
+        }
+        if next.is_none() {
             // Tags with an explicit separator can be unbracketed, including
             // the legacy Chinese "song-PV完整版" form.
             for sep in [" - ", " – ", " — ", " | ", "｜", "-"] {
                 if let Some((base, tag)) = title.rsplit_once(sep)
                     && !base.trim().is_empty() && video_decoration(tag)
+                    && (!matches!(match_key(tag).as_str(), "mad" | "amv" | "archive" | "audio")
+                        || split_artist_title(base).is_some())
                     && (sep != "-" || contains_cjk(tag))
                 {
                     next = Some(base.trim());
@@ -393,9 +453,11 @@ fn clean_video_title(input: &str) -> String {
             let lower = title.to_ascii_lowercase();
             for suffix in [" official music video", " official lyric video", " official video",
                 " official mv", " official pv", " lyric video", " official audio",
-                " music video", " visualizer", " 官方完整版", " 官方mv", " pv完整版",
+                " music video", " visualizer", " performance video", " full audio",
+                " fanmade video", " reupload", " hq audio", " 320kbps",
+                " 官方完整版", " 官方mv", " pv完整版",
                 " mv完整版", " mv", " pv", " 中文字幕", " 中日字幕", " 中英字幕",
-                " 4k60fps", " 4k", " 1080p", " 720p", " 60fps", " hd"]
+                " 4k60fps", " 4k", " 2160p", " 1080p", " 720p", " 60fps", " hd", " hq"]
             {
                 if lower.ends_with(suffix)
                     && !trim_tag_separator(&title[..title.len() - suffix.len()], false).is_empty()
@@ -420,12 +482,14 @@ fn version_label(text: &str) -> bool {
     let key = match_key(text);
     // Word boundaries matter: "Alive", "Uncover" and "Olive" are not versions.
     words.iter().any(|word| matches!(*word,
-        "live" | "remix" | "acoustic" | "cover" | "instrumental" | "remaster"
-        | "remastered" | "version" | "vip" | "bootleg" | "karaoke" | "nightcore"
-        | "slowed" | "rework" | "edit" | "remake" | "medley" | "mashup"))
+        "live" | "remix" | "acoustic" | "unplugged" | "cover" | "covered" | "instrumental" | "remaster"
+        | "remastered" | "version" | "vip" | "bootleg" | "karaoke" | "nightcore" | "daycore"
+        | "slowed" | "rework" | "edit" | "remake" | "medley" | "mashup" | "demo" | "unreleased"))
         || ["tvsize", "fullversion", "shortversion", "shortver", "extendedmix", "radiomix",
-            "radioedit", "spedup", "offvocal", "onvocal", "pianover", "orchestralver",
-            "現場", "现场", "翻唱", "伴奏", "混音", "純音樂", "纯音乐", "完整版音源"]
+            "radioedit", "originalmix", "clubmix", "spedup", "bassboosted", "8daudio",
+            "offvocal", "onvocal", "pianover", "orchestralver",
+            "現場", "现场", "翻唱", "伴奏", "混音", "純音樂", "纯音乐", "完整版音源",
+            "歌ってみた", "歌いました", "カバー", "弾き語り", "インスト", "カラオケ"]
             .iter().any(|tag| key == *tag || key.ends_with(*tag))
         || matches!(key.as_str(), "完整版" | "完整版本")
 }
@@ -440,40 +504,121 @@ fn remix_label(text: &str) -> bool {
     let normalized: String = text.nfkc().flat_map(char::to_lowercase).collect();
     let words: Vec<_> = normalized.split(|c: char| !c.is_alphanumeric())
         .filter(|word| !word.is_empty()).collect();
-    words.last() == Some(&"remix")
-        && !words.iter().any(|w| matches!(*w, "cover" | "instrumental" | "karaoke" | "live" | "medley" | "mashup"))
+    !words.iter().any(|w| matches!(*w, "cover" | "instrumental" | "karaoke" | "live" | "medley" | "mashup"))
+        && (words.last().is_some_and(|word| matches!(*word,
+            "remix" | "bootleg" | "rework" | "vip" | "edit" | "nightcore" | "daycore" | "remake" | "remaster" | "remastered"))
+            || words.iter().any(|word| matches!(*word, "slowed" | "nightcore" | "daycore"))
+            || words.windows(2).any(|words| matches!(words, ["sped", "up"] | ["remix", "by"] | ["bootleg", "by"] | ["rework", "by"]))
+            || ["spedup", "extendedmix", "radiomix", "clubmix", "originalmix", "vipmix", "bassboosted", "8daudio", "混音"]
+                .iter().any(|tag| match_key(text) == match_key(tag)))
 }
 
-fn remix_base_title(title: &str) -> Option<&str> {
+fn performance_label(text: &str) -> bool {
+    let words = artist_words(text);
+    let key = match_key(text);
+    !words.iter().any(|word| matches!(word.as_str(), "instrumental" | "karaoke" | "medley" | "mashup"))
+        && (words.iter().any(|word| matches!(word.as_str(), "cover" | "covered" | "live" | "acoustic" | "unplugged" | "demo" | "unreleased"))
+            || ["pianoversion", "pianover", "studioversion", "翻唱", "歌ってみた", "歌いました", "カバー", "弾き語り", "現場", "现场"]
+                .iter().any(|tag| key == match_key(tag)))
+}
+
+fn instrumental_video_title(title: &str) -> bool {
+    let words = artist_words(title);
+    let key = match_key(title);
+    words.iter().any(|word| word == "instrumental")
+        || words.windows(2).any(|words| matches!((words[0].as_str(), words[1].as_str()),
+            ("off", "vocal") | ("no", "vocals") | ("backing", "track")))
+        || ["offvocal", "純音樂", "纯音乐", "純音樂版", "伴奏", "伴奏版", "インスト", "カラオケ"]
+            .iter().map(|tag| match_key(tag)).any(|tag| key.starts_with(&tag) || key.ends_with(&tag))
+}
+
+fn recording_base_title(title: &str, qualifier: fn(&str) -> bool) -> Option<&str> {
     let title = title.trim();
     let base = [('(', ')'), ('[', ']'), ('（', '）'), ('【', '】'), ('［', '］'),
         ('~', '~'), ('〜', '〜'), ('～', '～')]
         .iter().find_map(|&(open, close)| {
             let inner = title.strip_suffix(close)?;
             let (base, label) = inner.rsplit_once(open)?;
-            remix_label(label).then_some(base)
+            qualifier(label).then_some(base)
         })
         .or_else(|| [" - ", " – ", " — ", " − "].iter().find_map(|&sep| {
             let (base, label) = title.rsplit_once(sep)?;
-            remix_label(label).then_some(base)
-        }))?.trim();
+            qualifier(label).then_some(base)
+        }))
+        .or_else(|| leading_version_tag(title).and_then(|(label, rest)| qualifier(label).then_some(rest)))?.trim();
     let base = [('「', '」'), ('『', '』'), ('《', '》'), ('“', '”'), ('"', '"')]
         .iter().find_map(|&(open, close)| base.strip_prefix(open)?.strip_suffix(close))
         .unwrap_or(base).trim();
     (!base.is_empty() && !version_label(base)).then_some(base)
 }
 
+fn remix_base_title(title: &str) -> Option<&str> {
+    recording_base_title(title, remix_label)
+}
+
+fn bare_version_base(title: &str) -> Option<&str> {
+    let lower = title.to_ascii_lowercase();
+    let base = [" cover by ", " covered by ", " remix by ", " bootleg by "].iter()
+        .find_map(|tag| lower.rsplit_once(tag).map(|(base, _)| &title[..base.len()]))
+        .or_else(|| [" cover", " live", " acoustic", " bootleg", " remix", " nightcore",
+            " sped up", " slowed", " daycore", " bass boosted", " 8d audio", "歌ってみた", "歌いました", "翻唱"].iter()
+            .find_map(|suffix| lower.strip_suffix(suffix).map(|base| &title[..base.len()])))?.trim();
+    (!base.is_empty() && !version_label(base)).then_some(base)
+}
+
+fn leading_version_tag(title: &str) -> Option<(&str, &str)> {
+    for (open, close) in [('(', ')'), ('[', ']'), ('（', '）'), ('【', '】'), ('［', '］')] {
+        if let Some((label, rest)) = title.strip_prefix(open).and_then(|s| s.split_once(close))
+            && (remix_label(label) || performance_label(label) || standalone_version_segment(label))
+            && !rest.trim().is_empty()
+        {
+            return Some((label.trim(), rest.trim()));
+        }
+    }
+    for sep in [" - ", " – ", " — ", " | ", "｜", ": ", "："] {
+        if let Some((label, rest)) = title.split_once(sep)
+            && standalone_version_segment(label) && !rest.trim().is_empty()
+        {
+            return Some((label.trim(), rest.trim()));
+        }
+    }
+    let lower = title.to_ascii_lowercase();
+    for label in ["nightcore ", "daycore ", "sped up ", "slowed "] {
+        if lower.starts_with(label) && !title[label.len()..].trim().is_empty() {
+            return Some((title[..label.len()].trim(), title[label.len()..].trim()));
+        }
+    }
+    None
+}
+
 fn standalone_version_segment(text: &str) -> bool {
     matches!(match_key(text).as_str(),
         "live" | "remix" | "acoustic" | "cover" | "instrumental" | "remaster"
-        | "remastered" | "version" | "vip" | "bootleg" | "karaoke" | "nightcore"
+        | "remastered" | "version" | "vip" | "bootleg" | "karaoke" | "nightcore" | "daycore"
         | "slowed" | "spedup" | "tvsize" | "fullversion" | "shortversion" | "shortver"
-        | "extendedmix" | "radiomix" | "radioedit" | "offvocal" | "onvocal"
+        | "extendedmix" | "radiomix" | "radioedit" | "offvocal" | "onvocal" | "clubmix"
         | "現場" | "现场" | "翻唱" | "伴奏" | "混音" | "純音樂" | "纯音乐" | "完整版" | "完整版本")
 }
 
 fn contains_cjk(text: &str) -> bool {
     text.chars().any(|c| matches!(c, '\u{3400}'..='\u{9fff}' | '\u{3040}'..='\u{30ff}' | '\u{ac00}'..='\u{d7af}'))
+}
+
+fn title_script(text: &str) -> Option<&'static str> {
+    let text: String = text.nfkc().collect();
+    if text.chars().any(|c| ('\u{3040}'..='\u{30ff}').contains(&c)) {
+        Some("kana")
+    } else if text.chars().any(|c| ('\u{ac00}'..='\u{d7af}').contains(&c)) {
+        Some("hangul")
+    } else if text.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)) {
+        Some("han")
+    } else if text.chars().any(|c| ('\u{0400}'..='\u{052f}').contains(&c)) {
+        Some("cyrillic")
+    } else if text.chars().any(|c| ('\u{0600}'..='\u{06ff}').contains(&c)) {
+        Some("arabic")
+    } else if text.chars().any(|c| c.is_alphabetic()) {
+        Some("alphabetic")
+    } else { None }
 }
 
 // A spaced artist separator is structural; keep the rest of the title byte
@@ -515,39 +660,119 @@ fn split_artist_title(title: &str) -> Option<(&str, &str)> {
     None
 }
 
+fn unquote_title(value: &str) -> &str {
+    let value = value.trim();
+    [('「', '」'), ('『', '』'), ('《', '》'), ('“', '”'), ('"', '"'), ('‘', '’')]
+        .iter().find_map(|&(open, close)| value.strip_prefix(open)?.strip_suffix(close))
+        .unwrap_or(value).trim()
+}
+
+// The boolean marks structures which could equally be a literal song
+// title; their alternate interpretation needs an actual provider artist.
+fn flexible_title_pair<'a>(title: &'a str, known_artist: impl Fn(&str) -> bool)
+    -> Option<(&'a str, &'a str, bool)>
+{
+    let lower = title.to_ascii_lowercase();
+    if let Some((base, _)) = lower.rsplit_once(" by ") {
+        let song = unquote_title(&title[..base.len()]);
+        let artist = title[base.len() + 4..].trim();
+        if !song.is_empty() && !artist.is_empty() && !version_label(artist) {
+            return Some((artist, song, !known_artist(artist)));
+        }
+    }
+    for sep in [" / ", " ／ ", ": ", "："] {
+        if let Some((left, right)) = title.split_once(sep) {
+            let (left, right) = (left.trim(), right.trim());
+            if left.is_empty() || right.is_empty() || version_label(left) || version_label(right) { continue; }
+            if known_artist(left) || known_artist(right) {
+                return Some((left, right, false));
+            }
+            // A cross-script slash is also a common bilingual track title.
+            // Retain both interpretations and require artist corroboration.
+            return Some((left, right, true));
+        }
+    }
+    for (open, close) in [('(', ')'), ('（', '）'), ('[', ']'), ('【', '】')] {
+        if let Some((inner, rest)) = title.strip_prefix(open).and_then(|s| s.split_once(close)) {
+            let (inner, rest) = (inner.trim(), rest.trim());
+            if !inner.is_empty() && !rest.is_empty() && !video_decoration(inner) && !version_label(inner) {
+                return Some((inner, unquote_title(rest), !known_artist(inner)));
+            }
+        }
+        if let Some((outer, inner)) = title.strip_suffix(close).and_then(|s| s.rsplit_once(open)) {
+            let (outer, inner) = (outer.trim(), inner.trim());
+            if outer.is_empty() || inner.is_empty() || video_decoration(inner) || version_label(inner) { continue; }
+            if known_artist(outer) { return Some((outer, inner, false)); }
+            if known_artist(inner) { return Some((inner, outer, false)); }
+            if outer.chars().count() >= 3 && inner.chars().count() >= 2 {
+                return Some((outer, inner, true));
+            }
+        }
+    }
+    None
+}
+
 // A slash often joins translated titles, but can also be a real part of a
 // track name or a medley. Only generate alternate spellings for a clearly
 // different script; retain the entire spelling as well.
 fn push_song_title(titles: &mut Vec<String>, translated_titles: &mut Vec<String>, title: &str) {
     push_title(titles, title);
     if version_label(title) { return; }
-    if let Some((left, right)) = title.split_once(" / ").or_else(|| title.split_once(" ／ ")) {
+    let parts = title.split_once(" / ").or_else(|| title.split_once(" ／ "))
+        .or_else(|| title.split_once(" | ").or_else(|| title.split_once("｜")))
+        .or_else(|| [('(', ')'), ('（', '）'), ('[', ']'), ('【', '】')].iter().find_map(|&(open, close)| {
+            title.strip_suffix(close)?.rsplit_once(open)
+        }));
+    if let Some((left, right)) = parts {
         let left = left.trim();
         let right = right.trim();
-        if !left.is_empty() && !right.is_empty() && !right.contains(" / ")
-            && contains_cjk(left) != contains_cjk(right)
-            && (if contains_cjk(left) { right.chars().any(|c| c.is_ascii_alphabetic()) }
-                else { left.chars().any(|c| c.is_ascii_alphabetic()) })
+        if !left.is_empty() && !right.is_empty() && !right.contains(" / ") && !video_decoration(right)
+            && title_script(left).is_some() && title_script(right).is_some()
+            && title_script(left) != title_script(right)
         {
             push_title(titles, left);
             push_title(titles, right);
             push_title(translated_titles, left);
             push_title(translated_titles, right);
+        } else if !left.is_empty() && release_year(right) {
+            push_title(titles, left);
+            push_title(translated_titles, left);
         }
     }
 }
 
+fn clean_channel_name(artist: &str) -> &str {
+    let artist = artist.trim();
+    let lower = artist.to_ascii_lowercase();
+    for suffix in [" - topic", " official artist channel", " official channel"] {
+        if lower.ends_with(suffix) && artist.len() > suffix.len() {
+            return artist[..artist.len() - suffix.len()].trim();
+        }
+    }
+    for (open, close) in [('【', '】'), ('[', ']'), ('(', ')'), ('（', '）')] {
+        if let Some((base, label)) = artist.strip_suffix(close).and_then(|s| s.rsplit_once(open))
+            && !base.trim().is_empty()
+            && ["活動終了", "活動休止", "公式", "公式チャンネル", "official", "officialchannel",
+                "officialartistchannel", "topic"].iter().any(|tag| match_key(label) == match_key(tag))
+        {
+            return base.trim();
+        }
+    }
+    artist
+}
+
 fn artist_parts(artist: &str) -> Vec<String> {
-    let stripped = artist.trim().strip_suffix(" - Topic").unwrap_or(artist.trim());
+    let stripped = clean_channel_name(artist);
     if stripped.is_empty() || stripped.eq_ignore_ascii_case("Unknown Artist") {
         return Vec::new();
     }
-    let separated = stripped.replace(" feat. ", "+").replace(" ft. ", "+").replace(" featuring ", "+")
-        .replace(" Feat. ", "+").replace(" Ft. ", "+").replace(" vs. ", "+")
+    let separated = stripped.replace(" feat.", "+").replace(" ft.", "+").replace(" featuring ", "+")
+        .replace(" Feat.", "+").replace(" Ft.", "+").replace(" FEAT.", "+").replace(" FT.", "+")
+        .replace(" Featuring ", "+").replace(" with ", "+").replace(" With ", "+").replace(" vs. ", "+")
         .replace(" vs ", "+").replace(" x ", "+").replace(" X ", "+")
-        .replace("  ", "+");
+        .replace(" / ", "+").replace(" ／ ", "+").replace("  ", "+");
     let mut parts = vec![stripped.to_owned()];
-    for part in separated.split(['+', '&', '×', '、', ',']) {
+    for part in separated.split(['+', '＋', '&', '＆', '×', '、', ',', '，', '／']) {
         let part = part.trim();
         if !part.is_empty() && !parts.iter().any(|old| match_key(old) == match_key(part)) {
             parts.push(part.to_owned());
@@ -571,7 +796,7 @@ fn artist_abbreviation(short: &str, full: &str, uploader: &str, credited: bool) 
     let channel = if uploader.eq_ignore_ascii_case("Unknown Artist") {
         Vec::new()
     } else {
-        artist_words(uploader.trim().strip_suffix(" - Topic").unwrap_or(uploader.trim()))
+        artist_words(clean_channel_name(uploader))
     };
     if short.is_empty() || short.iter().any(|word| word.len() < 3
         || !word.chars().all(|c| c.is_ascii_alphabetic()))
@@ -593,10 +818,21 @@ impl LyricsSearchHints {
         let mut reverse_pair = None;
         if online {
             let cleaned = clean_video_title(title);
+            let featured = feature_credit(&cleaned).map(|(_, credit)| artist_parts(credit)).unwrap_or_default();
             let cleaned = strip_feature_credit(&cleaned).to_owned();
+            if let Some((song, artist)) = media_credit_pair(&cleaned) {
+                push_song_title(&mut titles, &mut translated_titles, song);
+                primary_pair = Some((song.to_owned(), artist.to_owned()));
+                for name in artist_parts(artist) {
+                    if !artists.iter().any(|old| match_key(old) == match_key(&name)) {
+                        artists.push(name);
+                    }
+                }
+            }
             // Publisher titles can quote the anime name before naming its ED/OP.
             // The actual track is the quote directly after the theme marker.
             for (open, close) in [('「', '」'), ('『', '』'), ('《', '》'), ('“', '”')] {
+                if !titles.is_empty() { break; }
                 if let Some((prefix, tail)) = cleaned.rsplit_once(open)
                     && let Some((name, suffix)) = tail.split_once(close)
                     && suffix.trim().is_empty()
@@ -621,25 +857,37 @@ impl LyricsSearchHints {
                 }
             }
             let mut untagged = cleaned.as_str();
+            let mut prefix_version = None;
+            if let Some((label, rest)) = leading_version_tag(untagged) {
+                prefix_version = Some(label);
+                untagged = rest;
+            }
             // Retain the existing series/category syntax for 【series】 titles,
             // with the unmodified title still available as a fallback.
+            let matches_artist = |part: &str| artist_parts(part).iter()
+                .any(|piece| artists.iter().any(|a| match_key(a) == match_key(piece)));
             if untagged.starts_with('【')
                 && let Some((_, rest)) = untagged.split_once('】')
                 && !rest.trim().is_empty()
+                && (titles.len() > 0 || flexible_title_pair(untagged, matches_artist).is_none())
             {
                 untagged = rest.trim();
             }
-            if let Some((left, right)) = split_artist_title(untagged) {
+            // Slash and colon are common alternative separators, but are
+            // also part of real titles. Only split them with artist evidence.
+            let paired = split_artist_title(untagged).map(|(left, right)| (left, right, false))
+                .or_else(|| flexible_title_pair(untagged, matches_artist));
+            if let Some((left, right, ambiguous)) = paired {
+                let may_pair = titles.is_empty();
+                if ambiguous { push_song_title(&mut titles, &mut translated_titles, untagged); }
                 let left = clean_video_title(left);
                 let right = clean_video_title(right);
-                let matches_artist = |part: &str| artist_parts(part).iter()
-                    .any(|piece| artists.iter().any(|a| match_key(a) == match_key(piece)));
                 let left_known = matches_artist(&left);
                 let right_known = matches_artist(&right);
                 let reversed = right_known && !left_known;
                 // Be conservative around version qualifiers, bilingual titles,
                 // multi-segment titles, and explicit quoted song names.
-                let simple_pair = titles.is_empty()
+                let simple_pair = may_pair
                     && !version_label(&left) && !version_label(&right)
                     && !left.contains(" / ") && !right.contains(" / ")
                     && !left.contains(" ／ ") && !right.contains(" ／ ")
@@ -649,18 +897,22 @@ impl LyricsSearchHints {
                 if reversed {
                     if simple_pair { primary_pair = Some((left.clone(), right.clone())); }
                     push_song_title(&mut titles, &mut translated_titles, &left);
-                } else if standalone_version_segment(&right) || (remix_label(&right) && remix_base_title(&right).is_none() && !left_known) {
+                } else if standalone_version_segment(&right)
+                    || ((remix_label(&right) && remix_base_title(&right).is_none()
+                        || performance_label(&right) && recording_base_title(&right, performance_label).is_none())
+                        && !left_known) {
                     // Ambiguous "song - Live / TV Size / Remix" is a version,
                     // not a singer named "song" and a track named "Live".
                     push_song_title(&mut titles, &mut translated_titles, untagged);
                 } else {
                     if simple_pair {
                         primary_pair = Some((right.clone(), left.clone()));
-                        if !left_known && !right_known {
+                        if !left_known && !right_known && !untagged.to_ascii_lowercase().contains(" by ") {
                             reverse_pair = Some((left.clone(), right.clone()));
                         }
                     }
                     push_song_title(&mut titles, &mut translated_titles, &right);
+                    if ambiguous { push_title(&mut translated_titles, &right); }
                     for a in artist_parts(&left) {
                         if !artists.iter().any(|old| match_key(old) == match_key(&a)) {
                             artists.push(a);
@@ -670,12 +922,26 @@ impl LyricsSearchHints {
             } else {
                 push_song_title(&mut titles, &mut translated_titles, untagged);
             }
-            push_title(&mut titles, untagged);
+            if let Some(label) = prefix_version {
+                // A leading [Cover] or [Nightcore] tag belongs to the
+                // recording even when it precedes the artist name.
+                titles = titles.iter().map(|name| format!("{name} ({label})")).collect();
+                translated_titles.clear();
+                primary_pair = None;
+                reverse_pair = None;
+            } else {
+                push_title(&mut titles, untagged);
+            }
             push_title(&mut titles, &cleaned);
+            for artist in featured {
+                if !artists.iter().any(|old| match_key(old) == match_key(&artist)) {
+                    artists.push(artist);
+                }
+            }
         }
         push_title(&mut titles, title);
         Self { titles, translated_titles, artists, primary_pair, reverse_pair, uploader: artist.to_owned(),
-            vocal_credits: Vec::new(), album: album.to_owned(), duration, online, remix_fallback: false, short_edit_fallback: false, short_recording: false }
+            vocal_credits: Vec::new(), album: album.to_owned(), duration, online, remix_fallback: false, short_edit_fallback: false, short_recording: false, version_reference: false }
     }
 
     fn from_song(song: &Song) -> Self {
@@ -683,8 +949,47 @@ impl LyricsSearchHints {
             matches!(&song.origin, SongOrigin::OnlineVideo { .. }))
     }
 
+    fn with_recording_metadata(mut self, raw_title: &str, track: Option<&str>, artists: &[String]) -> Self {
+        let Some(track) = track else { return self; };
+        // A structured release title/artist is particularly useful for videos
+        // with promotional titles. Don't use studio metadata to erase an
+        // explicit cover, remix, live, or short-version qualifier.
+        if artists.is_empty() || version_label(raw_title) || short_edit_context(raw_title) {
+            return self;
+        }
+        let mut titles = Vec::new();
+        push_song_title(&mut titles, &mut self.translated_titles, track);
+        for old in &self.titles { push_title(&mut titles, old); }
+        self.titles = titles;
+        let mut credited: Vec<_> = artists.iter().flat_map(|artist| artist_parts(artist)).collect();
+        if let Some(artist) = credited.first() {
+            self.primary_pair = Some((track.to_owned(), artist.clone()));
+            self.reverse_pair = None;
+        }
+        for old in &self.artists {
+            if !credited.iter().any(|artist| match_key(artist) == match_key(old)) {
+                credited.push(old.clone());
+            }
+        }
+        self.artists = credited;
+        self
+    }
+
     fn with_vocal_credits(mut self, credits: &[String]) -> Self {
-        self.vocal_credits = credits.iter().flat_map(|a| artist_parts(a)).collect();
+        for credit in credits.iter().flat_map(|a| artist_parts(a)) {
+            // A description may append a group, former stage name or handle
+            // in parentheses. The base performer is an alias only if the
+            // video title or channel independently corroborates it.
+            for (open, close) in [('(', ')'), ('（', '）')] {
+                if let Some((base, _)) = credit.strip_suffix(close).and_then(|s| s.rsplit_once(open))
+                    && self.artists.iter().any(|artist| match_key(artist) == match_key(base))
+                {
+                    push_title(&mut self.vocal_credits, base);
+                    break;
+                }
+            }
+            push_title(&mut self.vocal_credits, &credit);
+        }
         self
     }
 
@@ -695,6 +1000,28 @@ impl LyricsSearchHints {
         hints.vocal_credits.clone_from(&self.vocal_credits);
         if hints.artists.is_empty() && hints.vocal_credits.is_empty() { return None; }
         hints.remix_fallback = true;
+        Some(hints)
+    }
+
+    fn version_reference_hints(&self, raw_title: &str) -> Option<Self> {
+        if !self.online || instrumental_video_title(raw_title)
+            || artist_words(raw_title).iter().any(|word| matches!(word.as_str(), "medley" | "mashup"))
+        {
+            return None;
+        }
+        let base = self.titles.iter().find_map(|title|
+            recording_base_title(title, performance_label).or_else(|| remix_base_title(title))
+                .or_else(|| bare_version_base(title)))?;
+        let mut hints = Self::new(base, &self.uploader, "", self.duration, true);
+        // The person singing a cover is often different from the database
+        // artist. Keep singer names as ranking evidence, but authenticate
+        // the selected original lyrics independently against the recording.
+        for artist in self.artists.iter().chain(self.vocal_credits.iter()) {
+            if !hints.artists.iter().any(|old| match_key(old) == match_key(artist)) {
+                hints.artists.push(artist.clone());
+            }
+        }
+        hints.version_reference = true;
         Some(hints)
     }
 
@@ -818,7 +1145,7 @@ impl LyricsSearchHints {
 
     fn pair_matches(&self, result: &LrclibCandidate, pair: &(String, String)) -> bool {
         let (title, artist) = pair;
-        if self.remix_fallback || self.short_edit_fallback || result.instrumental
+        if self.remix_fallback || self.short_edit_fallback || self.version_reference || result.instrumental
             || track_key(title) != track_key(&result.track_name)
             || !self.duration.is_finite() || self.duration <= 0.0
             || (!result.duration_unknown && (
@@ -882,6 +1209,11 @@ impl LyricsSearchHints {
         if !self.primary_title_matches(&result.track_name) { return false; }
         let delta = (self.duration - result.duration_secs).abs();
         let artist = self.artist_matches(&result.artist_name);
+        if self.version_reference {
+            let title = &result.track_name;
+            let distinctive = track_key(title).chars().count() >= if contains_cjk(title) { 3 } else { 5 };
+            return !result.instrumental && !version_label(title) && (artist || distinctive);
+        }
         if self.short_edit_fallback {
             // A longer recording is only a reference for independent ASR
             // verification. Never mark the shorter recording instrumental.
@@ -948,6 +1280,7 @@ impl LyricsSearchHints {
             && results.iter().any(|r| self.pair_matches(r, reverse))
         { return None; }
         let best = results.iter().filter(|r| self.acceptable(r)).max_by_key(|r| self.score(r))?;
+        if self.version_reference { return Some(best); }
         // Contradictory exact records must not silently suppress lyrics.
         if best.instrumental && results.iter().any(|r| !r.instrumental && self.acceptable(r)) {
             return results.iter().filter(|r| !r.instrumental && self.acceptable(r)).max_by_key(|r| self.score(r));
@@ -981,7 +1314,15 @@ impl LyricsSearchHints {
                 add(SearchQuery::Keyword(reverse_title.clone()));
                 add(SearchQuery::Track(reverse_title.clone(), Some(reverse_artist.clone())));
             }
-            let artist = self.vocal_credits.first().or(self.artists.get(1)).or(self.artists.first());
+            if let Some((paired_title, paired_artist)) = &self.primary_pair
+                && track_key(paired_title) != track_key(title)
+            {
+                add(SearchQuery::Keyword(paired_title.clone()));
+                add(SearchQuery::Track(paired_title.clone(), Some(paired_artist.clone())));
+            }
+            let artist = self.vocal_credits.first()
+                .or(self.primary_pair.as_ref().map(|(_, artist)| artist))
+                .or(self.artists.get(1)).or(self.artists.first());
             if let Some(artist) = artist {
                 add(SearchQuery::Track(title.clone(), Some(artist.clone())));
             }
@@ -990,18 +1331,38 @@ impl LyricsSearchHints {
             }
             add(SearchQuery::Track(title.clone(), None));
             if !raw_title.is_empty() { add(SearchQuery::Keyword(raw_title.into())); }
+            for alias in self.translated_titles.iter().take(2) {
+                add(SearchQuery::Keyword(alias.clone()));
+            }
+            // Some databases index punctuation inside a CJK title as a word
+            // boundary. Make a distinctive prefix query before the bounded
+            // query budget is consumed by alternate video-title spellings.
+            if title.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c))
+                && !title.chars().any(|c| c.is_ascii_alphabetic())
+            {
+                let chars: Vec<_> = title.chars().filter(|c| c.is_alphanumeric()).collect();
+                if chars.len() >= 4 {
+                    let keyword: String = chars.iter().take(chars.len().div_ceil(2).max(3)).copied().collect();
+                    add(SearchQuery::Keyword(keyword));
+                }
+            }
             let folded = simplified(title);
+            let normalized: String = title.nfkc().collect();
+            if normalized != *title {
+                add(SearchQuery::Keyword(normalized));
+            }
             if folded != *title {
                 add(SearchQuery::Track(folded, None));
             }
             for next in self.titles.iter().skip(1).filter(|next| next.as_str() != raw_title).take(2) {
                 add(SearchQuery::Keyword(next.clone()));
             }
-            // Only broaden the query, never the acceptance criteria.
-            if title.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)) {
-                let chars: Vec<_> = title.chars().filter(|c| c.is_alphanumeric()).collect();
-                let keyword: String = chars.iter().take(chars.len().div_ceil(2).max(2)).copied().collect();
-                if !keyword.is_empty() { add(SearchQuery::Keyword(keyword)); }
+            // Search punctuation-separated spellings as a final discovery
+            // query; matching still requires the exact normalized title.
+            let spaced = title.split(|c: char| !c.is_alphanumeric())
+                .filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
+            if !spaced.is_empty() && spaced != *title {
+                add(SearchQuery::Keyword(spaced));
             }
             if let Some(next) = self.titles.get(1) {
                 add(SearchQuery::Track(next.clone(), None));
@@ -1022,7 +1383,7 @@ impl LyricsSearchHints {
 
     fn confident(&self, candidate: &LrclibCandidate) -> bool {
         !candidate.instrumental && self.candidate_artist_matches(candidate)
-            && (self.remix_fallback || self.short_edit_fallback || candidate.duration_unknown
+            && (self.remix_fallback || self.short_edit_fallback || self.version_reference || candidate.duration_unknown
                 || (self.duration - candidate.duration_secs).abs() <= 8.0)
     }
 
@@ -1096,8 +1457,11 @@ pub(crate) fn lrclib_candidates(song: &Song) -> Vec<LrclibCandidate> {
     let queries = hints.search_queries(&song.title, &song.artist);
     let cancel = AtomicBool::new(false);
     let agent = lyrics_agent();
-    search_provider(LyricsProvider::Lrclib, &agent, &hints, &queries, &cancel, Instant::now())
-        .into_iter().map(|r| r.candidate).collect()
+    let (mut records, mut references) =
+        search_provider(LyricsProvider::Lrclib, &agent, &hints, &queries, &cancel, Instant::now());
+    records.append(&mut references);
+    records.sort_by_key(|record| std::cmp::Reverse(hints.score(&record.candidate)));
+    records.into_iter().map(|r| r.candidate).collect()
 }
 
 // A rejected query or timed-out request is not evidence that the other
@@ -1485,10 +1849,13 @@ impl ShortEditSearch {
         let _worker = std::thread::Builder::new().name("short-edit-lyrics".into()).spawn(move || {
             let cancel = AtomicBool::new(false);
             let ShortEditSearch { hints, queries, prepared } = self;
+            let variant = if hints.version_reference { "remix_original" } else { "short_edit" };
             let candidates = if let Some((provider, found)) = prepared {
                 let mut candidate = serde_json::json!({"provider": provider.provenance(), "lines": found.lines,
-                    "variant": "short_edit", "same_recording": true, "timing": found.timing});
-                if let Some(path) = fetch_reference_audio(provider, &found.record_id, worker_dir.path()) {
+                    "variant": variant, "same_recording": true, "timing": found.timing});
+                if found.timing.is_some()
+                    && let Some(path) = fetch_reference_audio(provider, &found.record_id, worker_dir.path())
+                {
                     candidate["reference_audio"] = serde_json::json!(path);
                 } else {
                     info!(?provider, "[lyrics] Reference audio unavailable; retaining text-only verification");
@@ -1500,14 +1867,18 @@ impl ShortEditSearch {
                 let cancel = &cancel;
                 [LyricsProvider::Netease, LyricsProvider::Lrclib, LyricsProvider::Utaten]
                     .into_iter()
-                    .map(|provider| (provider, scope.spawn(move || fetch_provider(provider, hints, queries, cancel))))
-                    .collect::<Vec<_>>().into_iter().filter_map(|(provider, worker)| {
-                        match worker.join() {
-                            Ok(Some(FoundLyrics::Lines(FetchedLyrics { lines, .. }))) =>
-                                Some(serde_json::json!({"provider": provider.provenance(), "lines": lines,
-                                    "variant": "short_edit"})),
-                            _ => None,
+                    .map(|provider| (provider, scope.spawn(move || {
+                        if hints.version_reference && provider == LyricsProvider::Lrclib {
+                            return lrclib_version_references(hints, queries, cancel);
                         }
+                        match fetch_provider(provider, hints, queries, cancel) {
+                            Some(FoundLyrics::Lines(FetchedLyrics { lines, .. })) => vec![lines],
+                            _ => Vec::new(),
+                        }
+                    })))
+                    .collect::<Vec<_>>().into_iter().flat_map(|(provider, worker)| {
+                        worker.join().unwrap_or_default().into_iter().map(move |lines|
+                            serde_json::json!({"provider": provider.provenance(), "lines": lines, "variant": variant}))
                     }).collect::<Vec<_>>()
             }) };
             let tmp = worker_dir.path().join("references.tmp");
@@ -1521,6 +1892,8 @@ impl ShortEditSearch {
 }
 pub(crate) fn fetch_automatic_lyrics(song: &Song, cache: &CacheDir, vocals_language: Option<&str>) -> Option<AutomaticLyrics> {
     let existing = cache.lyrics_path(&song.file_hash);
+    let explicit_instrumental = matches!(&song.origin, SongOrigin::OnlineVideo { .. })
+        && instrumental_video_title(&song.title);
     let mut caption_language = vocals_language;
     if let Some(value) = std::fs::read(&existing).ok()
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
@@ -1528,6 +1901,10 @@ pub(crate) fn fetch_automatic_lyrics(song: &Song, cache: &CacheDir, vocals_langu
             .is_some_and(|lyrics| lyrics.lines.iter().any(|line| !line.trim().is_empty()))
     {
         let provider = value.get("lyrics_provider").and_then(|provider| provider.as_str());
+        if explicit_instrumental && provider.is_some_and(|provider| provider != "provided") {
+            info!("[lyrics] Instrumental recording explicitly labeled in video title");
+            return Some(AutomaticLyrics::Instrumental);
+        }
         if provider == Some("youtube_auto") || (vocals_language.is_some() && provider == Some("youtube_manual")) {
             let rejected_language = value.pointer("/timed_lyrics/language_hint").and_then(|v| v.as_str());
             if provider == Some("youtube_manual") && rejected_language == vocals_language {
@@ -1552,10 +1929,18 @@ pub(crate) fn fetch_automatic_lyrics(song: &Song, cache: &CacheDir, vocals_langu
             return Some(AutomaticLyrics::Lyrics(existing));
         }
     }
+    if explicit_instrumental {
+        info!("[lyrics] Instrumental recording explicitly labeled in video title");
+        return Some(AutomaticLyrics::Instrumental);
+    }
     let captions = crate::youtube_captions::YoutubeCaptions::probe(song, caption_language);
     let track = captions.as_ref().and_then(|c| c.track_title.as_deref());
-    let hints = LyricsSearchHints::from_song(song).with_vocal_credits(
-        captions.as_ref().map(|c| c.vocal_credits.as_slice()).unwrap_or_default())
+    let credits = captions.as_ref().map(|c| c.vocal_credits.as_slice()).unwrap_or_default();
+    let recording_artists = captions.as_ref().map(|c| c.music_artists.as_slice()).unwrap_or_default();
+    let hints = LyricsSearchHints::from_song(song)
+        .with_recording_metadata(&song.title, track,
+            if recording_artists.is_empty() { credits } else { recording_artists })
+        .with_vocal_credits(credits)
         .with_short_edit_track(&song.title, track);
     if let Some(payload) = captions.as_ref().and_then(|captions| captions.download_payload(cache)) {
         let path = cache.lyrics_path(&song.file_hash);
@@ -1564,10 +1949,19 @@ pub(crate) fn fetch_automatic_lyrics(song: &Song, cache: &CacheDir, vocals_langu
         }
     }
     let queries = hints.search_queries(&song.title, &song.artist);
-    if let Some((provider, found)) = parallel_lyrics(&hints, &queries)
-        && let Some(result) = cache_provider_lyrics(song, cache, provider, found, false)
-    {
-        return Some(result);
+    if let Some((provider, found)) = parallel_lyrics(&hints, &queries) {
+        match found {
+            FoundLyrics::Reference(found) => {
+                return Some(AutomaticLyrics::ShortEdit(ShortEditSearch {
+                    hints, queries, prepared: Some((provider, found)),
+                }));
+            }
+            found => {
+                if let Some(result) = cache_provider_lyrics(song, cache, provider, found, false) {
+                    return Some(result);
+                }
+            }
+        }
     }
     if let Some(longer) = hints.longer_remix_hints() {
         let queries = longer.search_queries(longer.titles.first()?, "");
@@ -1587,7 +1981,8 @@ pub(crate) fn fetch_automatic_lyrics(song: &Song, cache: &CacheDir, vocals_langu
             }
         }
     }
-    let hints = hints.short_edit_hints(&song.title, &song.artist, track)?;
+    let hints = hints.short_edit_hints(&song.title, &song.artist, track)
+        .or_else(|| hints.version_reference_hints(&song.title))?;
     let queries = hints.search_queries(hints.titles.first()?, &song.artist);
     Some(AutomaticLyrics::ShortEdit(ShortEditSearch { hints, queries, prepared: None }))
 }
@@ -1983,6 +2378,7 @@ fn fetch_reference_audio(provider: LyricsProvider, id: &str, directory: &Path) -
 enum FoundLyrics {
     Lines(FetchedLyrics),
     Instrumental,
+    Reference(FetchedLyrics),
 }
 
 fn lyrics_agent() -> ureq::Agent {
@@ -2038,6 +2434,13 @@ fn lyric_timing_fits(candidate: &LrclibCandidate, duration: f64) -> bool {
         .is_none_or(|last| last <= duration + 4.0)
 }
 
+fn lrclib_needs_reference(candidate: &LrclibCandidate, hints: &LyricsSearchHints) -> bool {
+    !lyric_timing_fits(candidate, hints.duration)
+        || (hints.online && !candidate.duration_unknown
+            && (hints.duration - candidate.duration_secs).abs() > 8.0
+            && !hints.candidate_artist_matches(candidate))
+}
+
 fn search_records(provider: LyricsProvider, value: serde_json::Value) -> Vec<SearchRecord> {
     match provider {
         LyricsProvider::Netease => netease_search_records(&value).into_iter().map(|(id, candidate)|
@@ -2052,9 +2455,10 @@ fn search_records(provider: LyricsProvider, value: serde_json::Value) -> Vec<Sea
 }
 
 fn search_provider(provider: LyricsProvider, agent: &ureq::Agent, hints: &LyricsSearchHints,
-    queries: &[SearchQuery], cancel: &AtomicBool, started: Instant) -> Vec<SearchRecord>
+    queries: &[SearchQuery], cancel: &AtomicBool, started: Instant) -> (Vec<SearchRecord>, Vec<SearchRecord>)
 {
     let mut results: Vec<SearchRecord> = Vec::new();
+    let mut references: Vec<SearchRecord> = Vec::new();
     let mut seen = Vec::new();
     // The reverse keyword and structured query precede the primary structured
     // query; do not accept an early hit before checking both orientations.
@@ -2086,12 +2490,14 @@ fn search_provider(provider: LyricsProvider, agent: &ureq::Agent, hints: &Lyrics
             }
         };
         for record in fetched_records {
-            let reference = hints.short_edit_fallback || hints.remix_fallback;
-            if !reference && provider == LyricsProvider::Lrclib && !lyric_timing_fits(&record.candidate, hints.duration) {
-                info!(track=%record.candidate.track_name, "[lyrics] Reject mismatched timed recording; may verify as reference");
-                continue;
-            }
-            if !results.iter().any(|old| {
+            let reference = hints.short_edit_fallback || hints.remix_fallback || hints.version_reference;
+            let target = if !reference && provider == LyricsProvider::Lrclib && lrclib_needs_reference(&record.candidate, hints) {
+                if !hints.acceptable(&record.candidate) { continue; }
+                info!(track=%record.candidate.track_name, duration=record.candidate.duration_secs,
+                    expected=hints.duration, "[lyrics] Retaining alternate recording for vocal verification");
+                &mut references
+            } else { &mut results };
+            if !target.iter().any(|old| {
                 if !record.id.is_empty() { old.id == record.id }
                 else {
                     let a = &old.candidate;
@@ -2100,14 +2506,52 @@ fn search_provider(provider: LyricsProvider, agent: &ureq::Agent, hints: &Lyrics
                         && a.album_name == b.album_name && a.duration_secs == b.duration_secs
                         && a.lines == b.lines && a.synced_lyrics == b.synced_lyrics && a.instrumental == b.instrumental
                 }
-            }) { results.push(record); }
+            }) { target.push(record); }
         }
         let candidates: Vec<_> = results.iter().map(|r| r.candidate.clone()).collect();
         if index + 1 >= orientation_queries
             && hints.best(&candidates).is_some_and(|r| hints.confident(r)) { break; }
     }
     results.sort_by_key(|r| std::cmp::Reverse(hints.score(&r.candidate)));
-    results
+    references.sort_by_key(|r| std::cmp::Reverse(hints.score(&r.candidate)));
+    (results, references)
+}
+
+fn lrclib_lines(candidate: &LrclibCandidate) -> Option<Vec<String>> {
+    if candidate.lines.is_empty() {
+        candidate.synced_lyrics.as_deref().and_then(|text| lrc::parse_lrc(text).ok())
+            .map(|parsed| parsed.segments.into_iter().map(|segment| segment.text)
+                .filter(|line| !line.trim().is_empty()).collect())
+    } else { Some(candidate.lines.clone()) }
+}
+
+fn lrclib_reference(hints: &LyricsSearchHints, records: &[SearchRecord]) -> Option<FoundLyrics> {
+    let candidates: Vec<_> = records.iter().map(|record| record.candidate.clone()).collect();
+    let best = hints.best(&candidates)?;
+    let record = records.iter().find(|record| record.candidate.track_name == best.track_name
+        && record.candidate.artist_name == best.artist_name && record.candidate.duration_secs == best.duration_secs)?;
+    let lines = lrclib_lines(&record.candidate).filter(|lines| !lines.is_empty())?;
+    Some(FoundLyrics::Reference(FetchedLyrics { lines, timing: None, record_id: record.id.clone() }))
+}
+
+fn lrclib_version_references(hints: &LyricsSearchHints, queries: &[SearchQuery], cancel: &AtomicBool)
+    -> Vec<Vec<String>>
+{
+    let agent = lyrics_agent();
+    let (records, _) = search_provider(LyricsProvider::Lrclib, &agent, hints, queries, cancel, Instant::now());
+    let mut result = Vec::new();
+    // Covers often use a channel or performer different from the original
+    // credit. Keep a small set of distinct exact-title hits from the same
+    // response for the existing ASR text verification.
+    for record in records.iter().filter(|record| hints.acceptable(&record.candidate)) {
+        if let Some(lines) = lrclib_lines(&record.candidate)
+            && !lines.is_empty() && !result.contains(&lines)
+        {
+            result.push(lines);
+            if result.len() == 3 { break; }
+        }
+    }
+    result
 }
 
 fn fetch_provider(provider: LyricsProvider, hints: &LyricsSearchHints, queries: &[SearchQuery],
@@ -2115,9 +2559,17 @@ fn fetch_provider(provider: LyricsProvider, hints: &LyricsSearchHints, queries: 
 {
     let started = Instant::now();
     let agent = provider_agent(provider);
-    let records = search_provider(provider, &agent, hints, queries, cancel, started);
+    let (records, references) = search_provider(provider, &agent, hints, queries, cancel, started);
     let candidates: Vec<_> = records.iter().map(|r| r.candidate.clone()).collect();
-    let best = hints.best(&candidates)?;
+    let Some(best) = hints.best(&candidates) else {
+        for candidate in candidates.iter().filter(|candidate| hints.primary_title_matches(&candidate.track_name)).take(3) {
+            info!(?provider, track=%candidate.track_name, artist=%candidate.artist_name,
+                duration=candidate.duration_secs, expected=hints.duration,
+                artist_match=hints.candidate_artist_matches(candidate),
+                acceptable=hints.acceptable(candidate), "[lyrics] Exact-title candidate not selected");
+        }
+        return lrclib_reference(hints, &references);
+    };
     if best.instrumental { return Some(FoundLyrics::Instrumental); }
     // Keep the existing singer/recording matching guard for alternate albums.
     let eligible = records.iter().filter(|r| {
@@ -2127,18 +2579,13 @@ fn fetch_provider(provider: LyricsProvider, hints: &LyricsSearchHints, queries: 
             && (artist_parts(&c.artist_name).iter().any(|a| artist_parts(&best.artist_name).iter().any(|b| match_key(a) == match_key(b)))
                 || (c.artist_name == best.artist_name && c.duration_secs == best.duration_secs))
     });
+    let mut timed_reference = None;
     for record in eligible.take(2) {
         if cancel.load(Ordering::Relaxed) { break; }
         let candidate = &record.candidate;
         let mut timing = record.timing.clone();
         let lines = match provider {
-            LyricsProvider::Lrclib => {
-                if candidate.lines.is_empty() {
-                    candidate.synced_lyrics.as_deref().and_then(|lrc| lrc::parse_lrc(lrc).ok())
-                        .map(|parsed| parsed.segments.into_iter().map(|segment| segment.text)
-                            .filter(|line| !line.trim().is_empty()).collect())
-                } else { Some(candidate.lines.clone()) }
-            }
+            LyricsProvider::Lrclib => lrclib_lines(candidate),
             LyricsProvider::Netease => {
                 if started.elapsed() >= Duration::from_secs(22) { break; }
                 let url = format!("https://music.163.com/api/song/lyric?id={}&lv=1&yv=1", record.id);
@@ -2154,13 +2601,22 @@ fn fetch_provider(provider: LyricsProvider, hints: &LyricsSearchHints, queries: 
                     .filter(|v| !v.trim().is_empty() && v.len() <= 1024 * 1024)
                     .map(|v| serde_json::json!({"format": "yrc", "data": v}))
                     .or_else(|| netease_line_timing(&value));
-                if !hints.short_edit_fallback && !hints.remix_fallback
+                let lines = netease_original_lines(&value);
+                if !hints.short_edit_fallback && !hints.remix_fallback && !hints.version_reference
                     && value.pointer("/lrc/lyric").and_then(|v| v.as_str())
                         .and_then(|v| lrc::parse_lrc(v).ok())
                         .and_then(|v| v.segments.last().map(|seg| seg.start))
                         .is_some_and(|last| last > hints.duration + 4.0) {
+                    if timed_reference.is_none()
+                        && let Some(lines) = lines.filter(|lines| !lines.is_empty())
+                    {
+                        info!(?provider, track=%candidate.track_name, "[lyrics] Retaining mismatched timed recording for vocal verification");
+                        timed_reference = Some(FoundLyrics::Reference(FetchedLyrics {
+                            lines, timing: None, record_id: record.id.clone(),
+                        }));
+                    }
                     None
-                } else { netease_original_lines(&value) }
+                } else { lines }
             }
             LyricsProvider::Utaten => {
                 if started.elapsed() >= Duration::from_secs(22) { break; }
@@ -2184,14 +2640,14 @@ fn fetch_provider(provider: LyricsProvider, hints: &LyricsSearchHints, queries: 
             return Some(FoundLyrics::Lines(FetchedLyrics { lines, timing, record_id: record.id.clone() }));
         }
     }
-    None
+    timed_reference.or_else(|| lrclib_reference(hints, &references))
 }
 
 // Start all providers before waiting for any of them. Return the first
 // usable result in priority order, not the first response to arrive.
 // Workers only return data; the coordinator alone is allowed to write cache.
 fn parallel_providers<T: Send, F: Fn(LyricsProvider, &AtomicBool) -> Option<T> + Sync>(
-    fetch: F,
+    fetch: F, is_reference: fn(&T) -> bool,
 ) -> Option<(LyricsProvider, T)> {
     let cancel = AtomicBool::new(false);
     std::thread::scope(|scope| {
@@ -2200,8 +2656,12 @@ fn parallel_providers<T: Send, F: Fn(LyricsProvider, &AtomicBool) -> Option<T> +
         let workers = [LyricsProvider::Netease, LyricsProvider::Lrclib, LyricsProvider::Utaten]
             .map(|provider| (provider, scope.spawn(move || fetch(provider, cancel))));
         let mut selected = None;
+        let mut reference = None;
         for (provider, worker) in workers {
             match worker.join() {
+                Ok(Some(found)) if is_reference(&found) => {
+                    if reference.is_none() { reference = Some((provider, found)); }
+                }
                 Ok(Some(found)) if selected.is_none() => {
                     selected = Some((provider, found));
                     cancel.store(true, Ordering::Relaxed);
@@ -2210,12 +2670,13 @@ fn parallel_providers<T: Send, F: Fn(LyricsProvider, &AtomicBool) -> Option<T> +
                 _ => {}
             }
         }
-        selected
+        selected.or(reference)
     })
 }
 
 fn parallel_lyrics(hints: &LyricsSearchHints, queries: &[SearchQuery]) -> Option<(LyricsProvider, FoundLyrics)> {
-    parallel_providers(|provider, cancel| fetch_provider(provider, hints, queries, cancel))
+    parallel_providers(|provider, cancel| fetch_provider(provider, hints, queries, cancel),
+        |found| matches!(found, FoundLyrics::Reference(_)))
 }
 
 fn cache_provider_lyrics(song: &Song, cache: &CacheDir, provider: LyricsProvider, found: FoundLyrics,
@@ -2224,6 +2685,7 @@ fn cache_provider_lyrics(song: &Song, cache: &CacheDir, provider: LyricsProvider
     match found {
         FoundLyrics::Instrumental if !remix => Some(AutomaticLyrics::Instrumental),
         FoundLyrics::Instrumental => None,
+        FoundLyrics::Reference(_) => None,
         FoundLyrics::Lines(FetchedLyrics { lines, timing, .. }) => {
             let path = cache.lyrics_path(&song.file_hash);
             // A remix's original lyrics are a hypothesis, not authoritative.
@@ -2378,6 +2840,140 @@ mod lrclib_search_tests {
     }
 
     #[test]
+    fn corroborated_vocal_alias_and_collaboration_artists_match_lrclib() {
+        let raw = "【official MV】小花依ある - サンダーソニア";
+        let uploader = "小花依ある【活動終了】";
+        let hints = LyricsSearchHints::new(raw, uploader, "YouTube", 172.0, true)
+            .with_vocal_credits(&["小花依ある(omy)".into()]);
+        assert_eq!(hints.vocal_credits, ["小花依ある", "小花依ある(omy)"]);
+        assert!(hints.confident(&candidate("サンダーソニア", "PIKASONIC, iMeiden & 小花依ある", 172.0)));
+        assert!(hints.confident(&candidate("サンダーソニア", "PIKASONIC ＆ 小花依ある", 172.0)));
+        assert!(!hints.acceptable(&candidate("サンダーソニア", "Unrelated Vocalist", 172.0)));
+        assert!(!LyricsSearchHints::new("Artist - Example Song", "Publisher", "", 172.0, true)
+            .with_vocal_credits(&["Different Artist (omy)".into()])
+            .acceptable(&candidate("Example Song", "Artist", 172.0)));
+    }
+
+    #[test]
+    fn cjk_prefix_query_and_mismatched_duration_reference_are_retained() {
+        let raw = "高捷少女之歌-下一站與你-PV完整版";
+        let hints = LyricsSearchHints::new(raw, "高雄捷運", "YouTube", 210.0, true);
+        assert!(hints.search_queries(raw, "高雄捷運").contains(&SearchQuery::Keyword("下一站".into())));
+        let mut candidate = candidate("下一站．與你", "KSP + 薛南", 235.0);
+        candidate.synced_lyrics = Some("[00:01.45]Test start\n[03:51.52]Test end".into());
+        assert!(hints.acceptable(&candidate));
+        assert!(!lyric_timing_fits(&candidate, hints.duration));
+        assert!(lrclib_needs_reference(&candidate, &hints));
+        candidate.synced_lyrics = Some("[00:01.45]Test start\n[03:25.00]Test end".into());
+        assert!(lyric_timing_fits(&candidate, hints.duration));
+        assert!(lrclib_needs_reference(&candidate, &hints));
+        let records = [SearchRecord { id: "test".into(), candidate, timing: None }];
+        let Some(FoundLyrics::Reference(reference)) = lrclib_reference(&hints, &records) else {
+            panic!("Expected independent vocal verification for mismatched recording");
+        };
+        assert!(!reference.lines.is_empty());
+        assert!(reference.timing.is_none());
+    }
+
+    #[test]
+    fn structured_metadata_and_corroborated_title_separators() {
+        for raw in ["Singer: Example Song", "Example Song / Singer", "Singer：Example Song"] {
+            let hints = LyricsSearchHints::new(raw, "Singer (Official Channel)", "", 180.0, true);
+            assert_eq!(hints.titles.first().map(String::as_str), Some("Example Song"), "{raw}");
+            assert!(hints.confident(&candidate("Example Song", "Singer", 180.0)));
+        }
+        let hints = LyricsSearchHints::new("New release announcement", "Publisher", "", 180.0, true)
+            .with_recording_metadata("New release announcement", Some("Example Song"), &["Singer".into()]);
+        assert_eq!(hints.titles.first().map(String::as_str), Some("Example Song"));
+        assert!(hints.confident(&candidate("Example Song", "Singer", 180.0)));
+        let cover = LyricsSearchHints::new("Example Song (Cover)", "Performer", "", 180.0, true)
+            .with_recording_metadata("Example Song (Cover)", Some("Example Song"), &["Original Singer".into()]);
+        assert!(!cover.acceptable(&candidate("Example Song", "Original Singer", 180.0)));
+    }
+
+    #[test]
+    fn flexible_title_fields_preserve_literal_titles_and_feature_credits() {
+        for raw in ["Example Song by Singer", "“Example Song” by Singer", "Singer (Example Song)",
+            "[Singer] Example Song", "Example Song (Singer)", "【Singer】Example Song",
+            "Singer / Example Song", "Singer: Example Song", "Singer｜Example Song"] {
+            let hints = LyricsSearchHints::new(raw, "Singer", "", 180.0, true);
+            assert!(hints.confident(&candidate("Example Song", "Singer", 180.0)), "{raw}: {:?}", hints.titles);
+            assert!(hints.titles.iter().any(|title| title == raw));
+        }
+        let ambiguous = LyricsSearchHints::new("Example Song (Singer)", "Video Publisher", "", 180.0, true);
+        assert!(ambiguous.confident(&candidate("Example Song", "Singer", 180.0)));
+        assert!(!ambiguous.acceptable(&candidate("Singer", "Unknown", 180.0)));
+        let raw = "*Luna - イグニッション (Ignition) feat.ゆある&ねんね";
+        let hints = LyricsSearchHints::new(raw, "*Luna", "", 220.0, true);
+        for name in ["イグニッション (Ignition)", "イグニッション", "Ignition"] {
+            assert!(hints.titles.iter().any(|title| title == name), "{name}");
+            assert!(hints.search_queries(raw, "*Luna").contains(&SearchQuery::Keyword(name.into())), "{name}");
+        }
+        assert!(hints.artist_matches("ゆある ＆ ねんね"));
+        assert!(hints.acceptable(&candidate("Ignition", "*Luna & ゆある", 220.0)));
+        assert!(!hints.acceptable(&candidate("Ignition", "Different Artist", 220.0)));
+        let bilingual = LyricsSearchHints::new("Singer - いつか (某一天)", "Singer", "", 220.0, true);
+        assert!(bilingual.acceptable(&candidate("某一天", "Singer", 220.0)));
+        assert!(!bilingual.acceptable(&candidate("某一天", "Different Artist", 220.0)));
+        let subtitle = LyricsSearchHints::new("Artist - Song (A - B)", "Artist", "", 180.0, true);
+        assert_eq!(subtitle.titles.first().map(String::as_str), Some("Song (A - B)"));
+        assert!(!subtitle.acceptable(&candidate("Song", "Artist", 180.0)));
+    }
+
+    #[test]
+    fn media_titles_extract_embedded_track_and_artist() {
+        for raw in [
+            "映画『作品名』主題歌 Singer「Example Song」",
+            "『作品名』Official Trailer - Example Song by Singer",
+            "Game Title Opening Movie | Singer - Example Song",
+            "作品名 PV第2弾 ♪Singer「Example Song」",
+        ] {
+            let hints = LyricsSearchHints::new(raw, "Publisher", "", 180.0, true);
+            assert_eq!(hints.titles.first().map(String::as_str), Some("Example Song"), "{raw}: {:?}", hints.titles);
+            assert!(hints.confident(&candidate("Example Song", "Singer", 180.0)), "{raw}");
+        }
+    }
+
+    #[test]
+    fn alternate_recordings_use_verified_original_text_without_reusing_studio_times() {
+        for (raw, uploader) in [
+            ("Artist - Example Song (Festival Bootleg)", "Artist"),
+            ("Example Song - Club Bootleg", "DJ"),
+            ("[Nightcore] Artist - Example Song", "DJ"),
+            ("Nightcore - Artist - Example Song", "DJ"),
+            ("Artist - [Bootleg] Example Song", "DJ"),
+            ("Artist - Example Song (Sped Up)", "DJ"),
+            ("Example Song (Cover by Performer)", "Performer"),
+            ("【翻唱】Example Song / Performer", "Performer"),
+            ("Example Song covered by Performer", "Performer"),
+            ("Artist - Example Song (Acoustic)", "Artist"),
+        ] {
+            let normal = LyricsSearchHints::new(raw, uploader, "YouTube", 180.0, true);
+            let original = candidate("Example Song", "Original Singer", 240.0);
+            assert!(!normal.acceptable(&original), "{raw}");
+            let reference = normal.version_reference_hints(raw).expect(raw);
+            assert!(reference.acceptable(&original), "{raw}: {:?}", reference.titles);
+            assert!(!reference.acceptable(&candidate("Example Song (Instrumental)", "Original Singer", 240.0)), "{raw}");
+            assert!(!reference.acceptable(&candidate("Unrelated Song", "Original Singer", 180.0)));
+        }
+        for raw in ["Example Song (Medley)", "Example Song (Mashup)", "Example Song (Instrumental)"] {
+            let normal = LyricsSearchHints::new(raw, "Performer", "", 180.0, true);
+            assert!(normal.version_reference_hints(raw).is_none(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn instrumental_title_keywords_are_explicit() {
+        for raw in ["Artist - Song (Instrumental)", "[INSTRUMENTAL] Song", "Song - Off Vocal",
+            "Song (No Vocals)", "曲名【伴奏版】", "【純音樂】曲名"] {
+            assert!(instrumental_video_title(raw), "{raw}");
+        }
+        for raw in ["Artist - Instrumentality", "Song (Cover)", "Song (Vocal Ver.)", "Song (Remix)"] {
+            assert!(!instrumental_video_title(raw), "{raw}");
+        }
+    }
+
+    #[test]
     fn unknown_artist_still_searches_and_ambiguous_versions_do_not_auto_match() {
         let hints = LyricsSearchHints::new("Example Song", "Unknown Artist", "", 180.0, true);
         assert!(!hints.queries("Example Song", "Unknown Artist").is_empty());
@@ -2428,6 +3024,10 @@ mod lrclib_search_tests {
             ("Artist - Song (A - B)", "Artist", "Song (A - B)"),
             ("Artist - Song (me)", "Artist", "Song (me)"),
             ("Artist - A-MV", "Artist", "A-MV"),
+            ("[2026] Artist - Example Song [HQ Audio]", "Artist", "Example Song"),
+            ("Artist - Example Song (320kbps)", "Artist", "Example Song"),
+            ("Artist - Example Song #Music", "Artist", "Example Song"),
+            ("Artist - Mad", "Artist", "Mad"),
         ] {
             let hints = LyricsSearchHints::new(raw, artist, "", 210.0, true);
             assert_eq!(hints.titles.first().map(String::as_str), Some(expected), "{raw}");
@@ -2749,20 +3349,26 @@ mod lrclib_search_tests {
                 }
                 _ => Some("faster response"),
             }
-        });
+        }, |_| false);
         assert_eq!(selected, Some((LyricsProvider::Netease, "first priority")));
         let selected = parallel_providers(|provider, _| match provider {
             LyricsProvider::Netease => None,
             LyricsProvider::Lrclib => Some(2),
             LyricsProvider::Utaten => Some(3),
-        });
+        }, |_| false);
         assert_eq!(selected, Some((LyricsProvider::Lrclib, 2)));
         let selected = parallel_providers(|provider, _| match provider {
             LyricsProvider::Netease | LyricsProvider::Lrclib => None,
             LyricsProvider::Utaten => Some(3),
-        });
+        }, |_| false);
         assert_eq!(selected, Some((LyricsProvider::Utaten, 3)));
-        assert_eq!(parallel_providers::<u8, _>(|_, _| None), None);
+        assert_eq!(parallel_providers::<u8, _>(|_, _| None, |_| false), None);
+        let selected = parallel_providers(|provider, _| match provider {
+            LyricsProvider::Netease => Some("reference"),
+            LyricsProvider::Lrclib => Some("exact"),
+            LyricsProvider::Utaten => None,
+        }, |found| *found == "reference");
+        assert_eq!(selected, Some((LyricsProvider::Lrclib, "exact")));
     }
 
     #[test]
