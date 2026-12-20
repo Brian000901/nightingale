@@ -2,6 +2,7 @@
 
 import importlib
 import os
+import time
 
 import numpy as np
 import soundfile as sf
@@ -58,6 +59,7 @@ def separate_stems(audio_path: str, work_dir: str, device: str) -> tuple[str, st
     vocals_path = os.path.join(work_dir, "vocals.wav")
     instrumental_path = os.path.join(work_dir, "instrumental.wav")
     actual_device = torch.device(device if device != "mps" else "cpu")
+    started = time.perf_counter()
 
     with gpu_model("demucs") as held:
         progress(5, "Loading Demucs model...")
@@ -69,6 +71,7 @@ def separate_stems(audio_path: str, work_dir: str, device: str) -> tuple[str, st
         progress(10, "Loading audio file...")
         load_path = _ensure_wav(audio_path, work_dir)
         wav, sr = _load_wav_as_tensor(load_path)
+        audio_seconds = wav.shape[-1] / sr
         wav = wav.to(actual_device)
 
         ref = wav.mean(0)
@@ -97,6 +100,9 @@ def separate_stems(audio_path: str, work_dir: str, device: str) -> tuple[str, st
         del vocals_cpu, instrumental_cpu
 
     progress(50, "Stem separation complete")
+    elapsed = time.perf_counter() - started
+    if audio_seconds > 0:
+        print(f"[nightingale:LOG] Demucs separation: {elapsed:.2f}s for {audio_seconds:.2f}s audio (RTF={elapsed / audio_seconds:.3f})", flush=True)
     return vocals_path, instrumental_path
 
 
@@ -120,6 +126,7 @@ def separate_stems_uvr(audio_path: str, work_dir: str, models_dir: str) -> tuple
     from audio_separator.separator import Separator
 
     separator_module = importlib.import_module(Separator.__module__)
+    started = time.perf_counter()
 
     class ReportingSeparator(Separator):
         def download_file_if_not_exists(self, url, output_path, *args, **kwargs):
@@ -137,6 +144,10 @@ def separate_stems_uvr(audio_path: str, work_dir: str, models_dir: str) -> tuple
 
         progress(15, "Preparing audio for stem separation...")
         load_path = _ensure_wav(audio_path, work_dir)
+        try:
+            audio_seconds = sf.info(load_path).duration
+        except (OSError, RuntimeError):
+            audio_seconds = 0.0
         progress(20, "Separating vocals from instrumentals...")
         output_files = separator.separate(load_path)
 
@@ -149,4 +160,7 @@ def separate_stems_uvr(audio_path: str, work_dir: str, models_dir: str) -> tuple
         raise RuntimeError(f"Expected Vocals and Instrumental stems, got: {output_files}")
 
     progress(50, "Stem separation complete")
+    elapsed = time.perf_counter() - started
+    if audio_seconds > 0:
+        print(f"[nightingale:LOG] Karaoke separation: {elapsed:.2f}s for {audio_seconds:.2f}s audio (RTF={elapsed / audio_seconds:.3f})", flush=True)
     return vocals, instrumental

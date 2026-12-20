@@ -181,6 +181,56 @@ class ShortEditTests(unittest.TestCase):
         self.assertTrue(segments[2]["words"][0]["estimated"])
         self.assertEqual(len(segments[3]["words"]), 2)
 
+    def test_japanese_caption_lines_use_ctc_independently_and_retry_original_audio(self):
+        def cue(text, start, end, words=None):
+            return {"text": text, "start": start, "end": end, "words": words or [
+                {"word": text, "start": start, "end": end, "estimated": True}]}
+
+        def timed(text, start, score):
+            return cue(text, start, start + 2., [
+                {"word": text[0], "start": start + .2, "end": start + .8, "score": score},
+                {"word": text[1], "start": start + .9, "end": start + 1.7, "score": score},
+            ])
+
+        title = cue("Example feat. Guest", 0., 2.)
+        native_words = [{"word": "既", "start": 12., "end": 13.},
+                        {"word": "存", "start": 13., "end": 14.}]
+        segments = [title, cue("甲乙", 3., 5.), cue("丙丁", 6., 8.),
+                    cue("テスト English", 9., 11.), cue("既存", 12., 14., native_words)]
+        expected_times = [(s["start"], s["end"]) for s in segments]
+        ctc_candidates = Mock(side_effect=[[timed("甲乙", 3., .8), timed("丙丁", 6., .02)],
+                                           [timed("丙丁", 6., .8)]])
+        qwen_candidates = Mock(return_value=[cue("テスト English", 9., 11., [
+            {"word": "テスト", "start": 9.1, "end": 9.8},
+            {"word": "English", "start": 10., "end": 10.8}])])
+        model = Mock(return_value={"segments": []})
+        vocals = np.zeros(15 * 16000, dtype=np.float32)
+        original = np.ones_like(vocals)
+        with (
+            patch.dict(sys.modules, {
+                "analyzer_compat": types.SimpleNamespace(align_device_for=lambda device: device,
+                    align_with_fallback=model, progress=Mock(), get_align_backend=lambda: "wav2vec2"),
+                "align": types.SimpleNamespace(_map_chars_to_lines_cjk=ctc_candidates,
+                    _trim_words_to_vocals=Mock(), _window_segments=Mock()),
+                "qwen_align": types.SimpleNamespace(qwen_align_with_cpu_fallback=Mock()),
+            }),
+            patch.object(short_edit.cjk, "tokenize_for_alignment", side_effect=lambda text, lang: [(text, text)]),
+            patch.object(short_edit.cjk, "attach_reading"),
+            patch("audio.load_audio", return_value=original),
+            patch("multilingual._align_windows", qwen_candidates),
+        ):
+            short_edit.refine_timed_lines({"language": "ja", "segments": segments},
+                                          vocals, "cpu", caption=True, original_audio_path="original")
+        self.assertEqual(model.call_count, 2)
+        self.assertIs(model.call_args_list[0].args[1], vocals)
+        self.assertIs(model.call_args_list[1].args[1], original)
+        self.assertEqual([s["text"] for s in model.call_args_list[0].args[0]], ["甲乙", "丙丁"])
+        self.assertEqual([s["text"] for s in model.call_args_list[1].args[0]], ["丙丁"])
+        self.assertEqual(qwen_candidates.call_args.args[0], ["テスト English"])
+        self.assertEqual([(s["start"], s["end"]) for s in segments], expected_times)
+        self.assertEqual([len(s["words"]) for s in segments], [1, 2, 2, 2, 2])
+        self.assertEqual(segments[-1]["words"], native_words)
+
     def test_provenance_and_no_overwrite(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "lyrics.json"

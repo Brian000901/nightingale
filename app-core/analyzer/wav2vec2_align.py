@@ -1,5 +1,6 @@
 """Direct wav2vec2 CTC acoustic inference and word/character alignment."""
 import re
+import time
 import unicodedata
 from functools import lru_cache
 from pathlib import Path
@@ -203,6 +204,7 @@ def align(transcript, audio, language, device, held, model_name=None, algorithm=
     from transformers import AutoProcessor, Wav2Vec2ForCTC
     from analyzer_compat import progress
 
+    started = time.perf_counter()
     model_id = model_name or MODELS.get(language)
     options = {}
     if model_id is None and language in MMS_LANG:
@@ -244,6 +246,10 @@ def align(transcript, audio, language, device, held, model_name=None, algorithm=
     ]
     words = [word for seg in segments for word in seg["words"]]
     diagnostics = [seg.pop("_ctc") for seg in segments]
+    audio_seconds = sum(max(0.0, min(len(audio) / SR, seg["end"]) - max(0.0, seg["start"])) for seg in transcript)
+    if audio_seconds > 0:
+        elapsed = time.perf_counter() - started
+        print(f"[nightingale:LOG] wav2vec2 {language} alignment: {elapsed:.2f}s for {audio_seconds:.2f}s cue audio (RTF={elapsed / audio_seconds:.3f})", flush=True)
     if transcript and not any("start" in word for word in words):
         matched = sum(d["matched"] for d in diagnostics)
         reasons = ", ".join(sorted({d["reason"] for d in diagnostics}))

@@ -161,7 +161,8 @@ def transcribe_or_align(
                                              len(audio) / ALIGNMENT_SAMPLE_RATE)
             if result is not None and _caption_matches_vocals(result, timing, vocals_language):
                 print(f"[nightingale:LOG] Confirmed YouTube caption language: vocals={vocals_language}, captions={result['language']}", flush=True)
-                result = refine_timed_lines(result, audio, device, pre_align_cleanup, caption=True)
+                result = refine_timed_lines(result, audio, device, pre_align_cleanup, caption=True,
+                                            original_audio_path=audio_path)
                 result["lyrics_provider"] = lyrics_data.get("lyrics_provider")
                 progress(90, "YouTube caption timing retained")
                 return result

@@ -23,6 +23,7 @@ start,end}]}], "word_segments": [...]}``.
 """
 
 import os
+import time
 
 os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
 
@@ -76,6 +77,7 @@ def qwen_align(raw_segments, audio, language: str | None, device: str) -> dict:
     time. Returns a whisperx-shaped dict; OOM errors propagate so the caller can
     retry on CPU, and :class:`QwenUnsupportedError` signals a wav2vec2 fallback.
     """
+    started = time.perf_counter()
     if language is not None and language not in SUPPORTED_LANGS:
         raise QwenUnsupportedError(f"language '{language}' not supported by qwen aligner")
 
@@ -188,9 +190,12 @@ def qwen_align(raw_segments, audio, language: str | None, device: str) -> dict:
             total_tokens += len(words)
         aligned_segments.append(out_seg)
 
+    audio_seconds = sum(len(prepared[i]["arr"]) for i in todo) / ALIGNMENT_SAMPLE_RATE
+    elapsed = time.perf_counter() - started
+    speed = f"; {elapsed:.2f}s for {audio_seconds:.2f}s cue audio (RTF={elapsed / audio_seconds:.3f})" if audio_seconds > 0 else ""
     print(
         f"[nightingale:LOG] Qwen alignment: {len(todo)}/{len(prepared)} segments aligned, "
-        f"{total_tokens} tokens (lang={language})",
+        f"{total_tokens} tokens (lang={language}){speed}",
         flush=True,
     )
     return {"segments": aligned_segments, "word_segments": word_segments}

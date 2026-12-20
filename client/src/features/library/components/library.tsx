@@ -240,13 +240,14 @@ export const Library = () => {
         <LibraryProgress />
         <OnlineRequests />
         {onlineMode ? <>
-          <OnlineQueueModePicker importOnly={importOnly} onChange={setImportOnly} />
+          {!isVideoLink(search) && <OnlineQueueModePicker importOnly={importOnly} onChange={setImportOnly} />}
           <OnlineSearchResults
             key={importOnly ? 'import' : 'queue'}
             platform={searchSource === 'library' ? 'youtube' : searchSource}
             query={onlineQuery}
             url={isVideoLink(search) ? search.trim() : undefined}
             queue={!importOnly}
+            allowImport
             requestCooldown={requestCooldown}
           />
         </> : <SongList

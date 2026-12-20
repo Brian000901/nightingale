@@ -17,6 +17,7 @@ import { OnlineDownloadProgress } from './online-download-progress';
 export type SearchSource = 'library' | 'youtube' | 'bilibili';
 export type SearchPlatform = Exclude<SearchSource, 'library'>;
 type Result = { url: string; title: string; artist: string; duration_secs: number | null };
+type OnlineRequestMode = 'queue' | 'import' | 'instrumental';
 export { ONLINE_REQUESTS } from '@/shared/query-keys';
 
 export const isVideoLink = (value: string) =>
@@ -61,11 +62,12 @@ export function QueueCooldownNotice({ seconds }: { seconds: number }) {
   return seconds > 0 ? <p role="status" className="text-xs text-muted-foreground">{t('remote.queue.cooldown', { seconds })}</p> : null;
 }
 
-export function OnlineSearchResults({ platform, query, url, queue, requestCooldown }: {
+export function OnlineSearchResults({ platform, query, url, queue, allowImport = false, requestCooldown }: {
   platform: SearchPlatform;
   query: string;
   url?: string;
   queue: boolean;
+  allowImport?: boolean;
   requestCooldown: QueueRequestCooldown;
 }) {
   const client = useQueryClient();
@@ -81,47 +83,50 @@ export function OnlineSearchResults({ platform, query, url, queue, requestCooldo
     refetchOnReconnect: false,
   });
   const submit = useMutation({
-    mutationFn: async ({ link, instrumental = false }: { link: string; instrumental?: boolean }) => {
-      if (queue || instrumental) await invoke('submit_online_queue_request', { url: link, instrumental });
+    mutationFn: async ({ link, mode }: { link: string; mode: OnlineRequestMode }) => {
+      if (mode !== 'import') await invoke('submit_online_queue_request', { url: link, instrumental: mode === 'instrumental' });
       else {
         setImportProgress(null);
         await importOnlineSong(link, true, setImportProgress);
       }
-      return { link, instrumental };
+      return { link, mode };
     },
-    onSuccess: ({ link, instrumental }) => {
-      if (!queue && !instrumental) setAccepted((previous) => [...previous, link]);
-      if (queue || instrumental) {
+    onSuccess: ({ link, mode }) => {
+      if (mode !== 'import') {
         requestCooldown.finish(true);
         void client.invalidateQueries({ queryKey: ONLINE_REQUESTS });
         toast.success(t('remote.onlineQueue.accepted'));
       } else {
+        setAccepted((previous) => [...previous, link]);
         for (const queryKey of [SONGS, SONGS_META, MENU, ANALYSIS_QUEUE]) {
           void client.invalidateQueries({ queryKey });
         }
         toast.success(t('onlineSearch.imported'));
       }
     },
-    onError: (error: Error, { instrumental }) => {
-      if (queue || instrumental) requestCooldown.finish(false);
+    onError: (error: Error, { mode }) => {
+      if (mode !== 'import') requestCooldown.finish(false);
       toast.error(error.message);
     },
     onSettled: () => setImportProgress(null),
   });
-  const submitRequest = (link: string, instrumental = false) => {
-    if (submit.isLoading || ((queue || instrumental) && !requestCooldown.begin())) return;
-    submit.mutate({ link, instrumental });
+  const submitRequest = (link: string, mode: OnlineRequestMode = queue ? 'queue' : 'import') => {
+    if (submit.isLoading || (mode !== 'import' && !requestCooldown.begin())) return;
+    submit.mutate({ link, mode });
   };
-  const isImporting = submit.isLoading && !queue && !submit.variables?.instrumental;
+  const isImporting = submit.isLoading && submit.variables?.mode === 'import';
   const action = t(queue ? 'onlineSearch.queue' : 'onlineSearch.import');
   if (url) {
     const link = normalizeVideoLink(url);
     return <div className="flex flex-col gap-2">
-      <div className="flex gap-2">
-      <Button className="min-w-0 flex-1" disabled={submit.isLoading || accepted.includes(link) || (queue && requestCooldown.blocked)} onClick={() => submitRequest(link)}>
-        <LinkIcon />{accepted.includes(link) ? t('onlineSearch.added') : submit.isLoading ? t('common.loading') : action}
-      </Button>
-      <Button variant="outline" disabled={submit.isLoading || requestCooldown.blocked} title={t('onlineSearch.instrumentalHint')} onClick={() => submitRequest(link, true)}>{t('onlineSearch.instrumental')}</Button>
+      <div className="flex flex-wrap gap-2">
+        <Button className="min-w-0 flex-1" disabled={submit.isLoading || requestCooldown.blocked} onClick={() => submitRequest(link, 'queue')}>
+          <LinkIcon />{submit.isLoading && submit.variables?.mode === 'queue' ? t('common.loading') : t('onlineSearch.queue')}
+        </Button>
+        {allowImport && <Button variant="outline" disabled={submit.isLoading || accepted.includes(link)} onClick={() => submitRequest(link, 'import')}>
+          {accepted.includes(link) ? t('onlineSearch.added') : isImporting ? t('common.loading') : t('onlineSearch.import')}
+        </Button>}
+        <Button variant="outline" disabled={submit.isLoading || requestCooldown.blocked} title={t('onlineSearch.instrumentalHint')} onClick={() => submitRequest(link, 'instrumental')}>{t('onlineSearch.instrumental')}</Button>
       </div>
       {isImporting && <OnlineDownloadProgress progress={importProgress} />}
     </div>;
@@ -142,7 +147,7 @@ export function OnlineSearchResults({ platform, query, url, queue, requestCooldo
     <ul className="min-h-0 space-y-1 overflow-y-auto">
       {items.map((item) => {
         const duration = item.duration_secs === null ? '' : `${Math.floor(item.duration_secs / 60)}:${String(Math.floor(item.duration_secs % 60)).padStart(2, '0')}`;
-        const done = accepted.includes(item.url);
+        const done = !queue && accepted.includes(item.url);
         return <li key={item.url} className="flex min-w-0 items-center gap-2 rounded-md border p-2">
           <div className="min-w-0 flex-1">
             <p className="line-clamp-2 text-sm font-medium">{item.title}</p>
@@ -153,7 +158,7 @@ export function OnlineSearchResults({ platform, query, url, queue, requestCooldo
             <Button size="sm" variant="outline" disabled={submit.isLoading || done || (queue && requestCooldown.blocked)} onClick={() => submitRequest(item.url)} aria-label={`${action}: ${item.title}`}>
               {!done && <PlusIcon />}{done ? t('onlineSearch.added') : submit.isLoading && submit.variables?.link === item.url ? t('common.loading') : action}
             </Button>
-            <Button size="sm" variant="outline" disabled={submit.isLoading || requestCooldown.blocked} title={t('onlineSearch.instrumentalHint')} aria-label={`${t('onlineSearch.instrumentalHint')}: ${item.title}`} onClick={() => submitRequest(item.url, true)}>{t('onlineSearch.instrumental')}</Button>
+            <Button size="sm" variant="outline" disabled={submit.isLoading || requestCooldown.blocked} title={t('onlineSearch.instrumentalHint')} aria-label={`${t('onlineSearch.instrumentalHint')}: ${item.title}`} onClick={() => submitRequest(item.url, 'instrumental')}>{t('onlineSearch.instrumental')}</Button>
           </div>
         </li>;
       })}
@@ -176,7 +181,7 @@ export function EmptyLibraryOnlineSearch() {
       <Button type="submit" size="icon" disabled={!term.trim() || Boolean(url)} aria-label={t('onlineSearch.submit')}><SearchIcon /></Button>
     </form>
     <QueueCooldownNotice seconds={requestCooldown.seconds} />
-    <OnlineQueueModePicker importOnly={importOnly} onChange={setImportOnly} />
-    <OnlineSearchResults key={importOnly ? 'import' : 'queue'} platform={source} query={query} url={url} queue={!importOnly} requestCooldown={requestCooldown} />
+    {!url && <OnlineQueueModePicker importOnly={importOnly} onChange={setImportOnly} />}
+    <OnlineSearchResults key={importOnly ? 'import' : 'queue'} platform={source} query={query} url={url} queue={!importOnly} allowImport requestCooldown={requestCooldown} />
   </div>;
 }

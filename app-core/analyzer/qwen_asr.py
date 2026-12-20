@@ -1,6 +1,7 @@
 """Qwen3-ASR inference with bounded audio chunks and sequential GPU residency."""
 
 from collections import Counter
+import time
 import unicodedata
 import numpy as np
 
@@ -262,7 +263,12 @@ def transcribe(audio, device, language_override=None, *, song_title=None):
     chunks = vocal_chunks(audio)
     if not chunks:
         return [], language_code(language_override) or "unknown"
-    return _with_cpu_retry(audio, chunks, device, language_override, song_title=song_title)
+    started = time.perf_counter()
+    result = _with_cpu_retry(audio, chunks, device, language_override, song_title=song_title)
+    elapsed = time.perf_counter() - started
+    seconds = sum(end - start for start, end in chunks) / ALIGNMENT_SAMPLE_RATE
+    print(f"[nightingale:LOG] Qwen3-ASR transcription: {elapsed:.2f}s for {seconds:.2f}s audio (RTF={elapsed / seconds:.3f})", flush=True)
+    return result
 
 
 def _language_probe_chunks(audio, chunks):
@@ -298,4 +304,9 @@ def detect_language(audio, device):
     chunks = _language_probe_chunks(audio, vocal_chunks(audio))
     if not chunks:
         raise NoRecognizedLanguageError("No vocals found to detect language; set the song language manually.")
-    return _with_cpu_retry(audio, chunks, device, None, language_only=True)[1]
+    started = time.perf_counter()
+    language = _with_cpu_retry(audio, chunks, device, None, language_only=True)[1]
+    elapsed = time.perf_counter() - started
+    seconds = sum(end - start for start, end in chunks) / ALIGNMENT_SAMPLE_RATE
+    print(f"[nightingale:LOG] Qwen3-ASR language probe: {elapsed:.2f}s for {seconds:.2f}s audio (RTF={elapsed / seconds:.3f})", flush=True)
+    return language

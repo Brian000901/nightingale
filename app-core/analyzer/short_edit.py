@@ -413,39 +413,47 @@ def cache_recording_excerpt(path, result):
         print(f"[nightingale:LOG] Could not cache verified recording lyrics: {error}", flush=True)
 
 
-def _excerpt_word_times(source, aligned, require_scores, caption=False):
+def _excerpt_word_times(source, aligned, require_scores, caption=False, rejection=None):
     """Keep only complete, plausible word timings inside the verified cue."""
     from multilingual import _key as display_key
 
-    words = aligned.get("words", [])
-    if len(words) < 2 or display_key("".join(w["word"] for w in words)) != display_key(source["text"]):
+    def reject(reason):
+        if rejection is not None:
+            rejection.append(reason)
         return None
+
+    words = aligned.get("words", [])
+    if len(words) < 2:
+        return reject("no usable word timings")
+    if display_key("".join(w["word"] for w in words)) != display_key(source["text"]):
+        return reject("incomplete lyric text")
     start, end = source["start"], source["end"]
     previous = start
     accepted = []
     for word in words:
         a, b = word.get("start"), word.get("end")
-        if (word.get("estimated") or not isinstance(a, (int, float)) or not isinstance(b, (int, float))
-                or not math.isfinite(a + b) or a < start - 0.35 or b > end + 0.35 or a < previous - 0.35):
-            return None
+        if word.get("estimated") or not isinstance(a, (int, float)) or not isinstance(b, (int, float)):
+            return reject("unverified word timing")
+        if not math.isfinite(a + b) or a < start - 0.35 or b > end + 0.35 or a < previous - 0.35:
+            return reject("timing outside source cue")
         a, b = max(start, previous, a), min(end, b)
         if b - a < 0.015:
-            return None
+            return reject("collapsed word timing")
         accepted.append(dict(word, start=round(a, 3), end=round(b, 3)))
         previous = b
     if accepted[-1]["end"] - accepted[0]["start"] < min(0.10 * len(accepted), 0.5):
-        return None
+        return reject("compressed word timings")
     if caption and len(accepted) >= 3:
         # The final word can be held to the cue end by the aligner. Check
         # successive onsets as well, so a burst of words cannot appear valid.
         onset_span = accepted[-1]["start"] - accepted[0]["start"]
         if onset_span < min(0.10 * (len(accepted) - 1), 0.35 * (end - start)):
-            return None
+            return reject("compressed word timings")
     if require_scores:
         scores = [w.get("score") for w in accepted]
         if (not all(isinstance(score, (int, float)) and math.isfinite(score) for score in scores)
                 or statistics.median(scores) < 0.10):
-            return None
+            return reject("low acoustic confidence")
     return accepted
 
 
@@ -456,65 +464,52 @@ def refine_recording_excerpt(result, audio, device, cleanup=None):
     return refine_timed_lines(result, audio, device, cleanup)
 
 
-def refine_timed_lines(result, audio, device, cleanup=None, caption=False):
+def refine_timed_lines(result, audio, device, cleanup=None, caption=False, original_audio_path=None):
     """Refine line-only cues without moving their original start or end."""
     segments = result["segments"]
     indices = [index for index, segment in enumerate(segments)
                if len(segment.get("words", [])) == 1 and segment["words"][0].get("estimated")]
     if not indices:
         return result
-    lines = [segments[index]["text"] for index in indices]
-    windows = [(segments[index]["start"], segments[index]["end"]) for index in indices]
     language = result["language"]
-    try:
-        from analyzer_compat import align_device_for, align_with_fallback, progress
-        from audio import ALIGNMENT_SAMPLE_RATE
-        from multilingual import _align_windows, needs_multilingual
-        from align import _map_chars_to_lines_cjk, _trim_words_to_vocals, _window_segments
+    from analyzer_compat import align_device_for, align_with_fallback, progress
+    from audio import ALIGNMENT_SAMPLE_RATE
+    from multilingual import _align_windows, needs_multilingual
+    from align import _map_chars_to_lines_cjk, _trim_words_to_vocals, _window_segments
+    from collections import Counter
 
-        # Japanese hiragana CTC gives real acoustic scores and context-aware
-        # readings without Qwen's optional Japanese tokenizer dependency.
-        use_japanese_ctc = language == "ja" and not needs_multilingual(lines) and not any(
-            ch.isascii() and ch.isalpha() for line in lines for ch in line)
-        use_ctc = use_japanese_ctc
-        if caption and language != "mul" and (language != "ja" or use_japanese_ctc):
-            from analyzer_compat import get_align_backend
-            use_ctc = use_ctc or get_align_backend() != "qwen"
-        label = "YouTube caption" if caption else "Verified excerpt"
-        progress(75, f"Aligning words within {label.lower()} lines...")
-        if use_ctc:
-            pairs = [cjk.tokenize_for_alignment(line, language) for line in lines] if cjk.is_cjk(language) else None
-            texts = ["".join(reading for _, reading in tokens) for tokens in pairs] if pairs is not None else lines
-            if caption:
-                raw = [{"text": text, "start": start, "end": end}
-                       for text, (start, end) in zip(texts, windows)]
-            else:
-                raw = _window_segments(texts, windows, len(audio) / ALIGNMENT_SAMPLE_RATE)
-            aligned = align_with_fallback(raw, audio, cjk.align_lang_code(language), align_device_for(device), cleanup,
-                                          model_name=cjk.align_model_for(language))
-            if pairs is not None:
-                candidates = _map_chars_to_lines_cjk(aligned, lines, pairs, [[] for _ in lines],
-                                                     language, windows, split_long=False)
-            else:
-                from align import _map_words_to_lines
-                candidates = _map_words_to_lines(aligned, lines, [[] for _ in lines], language,
-                                                 windows, split_long=False)
-        else:
-            from qwen_align import qwen_align_with_cpu_fallback
-            candidates = _align_windows(lines, audio, windows, qwen_align_with_cpu_fallback, cleanup)
-        _trim_words_to_vocals(candidates, audio)
-    except Exception as error:
-        print(f"[nightingale:LOG] Timed-line word alignment unavailable ({error}); keeping source lines", flush=True)
-        return result
+    label = "YouTube caption" if caption else "Verified excerpt"
+    started = time.perf_counter()
+    audio_duration = len(audio) / ALIGNMENT_SAMPLE_RATE
+    progress(75, f"Aligning words within {label.lower()} lines...")
+    failures = {}
 
-    refined = 0
-    if len(candidates) == len(indices):
-        for index, candidate in zip(indices, candidates):
+    def align_group(group, use_ctc, source_audio):
+        if not group:
+            return 0
+        lines = [segments[index]["text"] for index in group]
+        windows = [(segments[index]["start"], segments[index]["end"]) for index in group]
+        duration = len(source_audio) / ALIGNMENT_SAMPLE_RATE
+        try:
+            candidates = group_candidates(lines, windows, duration, use_ctc, source_audio)
+            _trim_words_to_vocals(candidates, source_audio)
+        except Exception as error:
+            print(f"[nightingale:LOG] Timed-line word alignment unavailable ({error}); keeping source lines", flush=True)
+            failures.update({index: "alignment unavailable" for index in group})
+            return 0
+        if len(candidates) != len(group):
+            failures.update({index: "alignment incomplete" for index in group})
+            return 0
+        count = 0
+        for index, candidate in zip(group, candidates):
             source = segments[index]
             if candidate.get("text") != source["text"]:
+                failures[index] = "incomplete lyric text"
                 continue
-            words = _excerpt_word_times(source, candidate, use_ctc, caption)
+            rejection = []
+            words = _excerpt_word_times(source, candidate, use_ctc, caption, rejection)
             if words is None:
+                failures[index] = rejection[0]
                 continue
             if language != "mul" and cjk.is_supported_lang(language):
                 for word in words:
@@ -522,11 +517,86 @@ def refine_timed_lines(result, audio, device, cleanup=None, caption=False):
                     word.pop("reading", None)
                 cjk.attach_reading(words, language, line=source["text"])
             source["words"] = words
-            refined += 1
+            failures.pop(index, None)
+            count += 1
+        return count
+
+    def group_candidates(lines, windows, duration, use_ctc, source_audio):
+        if use_ctc:
+            pairs = [cjk.tokenize_for_alignment(line, language) for line in lines] if cjk.is_cjk(language) else None
+            texts = ["".join(reading for _, reading in tokens) for tokens in pairs] if pairs is not None else lines
+            if caption:
+                # The source cue boundaries remain authoritative. Japanese
+                # CTC benefits from a small surrounding acoustic context.
+                # The word-time validator still clips to the actual cue.
+                pad = 0.30 if language == "ja" else 0.0
+                raw = [{"text": text, "start": max(0.0, start - pad), "end": min(duration, end + pad)}
+                       for text, (start, end) in zip(texts, windows)]
+            else:
+                raw = _window_segments(texts, windows, duration)
+            aligned = align_with_fallback(raw, source_audio, cjk.align_lang_code(language), align_device_for(device), cleanup,
+                                          model_name=cjk.align_model_for(language))
+            if pairs is not None:
+                return _map_chars_to_lines_cjk(aligned, lines, pairs, [[] for _ in lines],
+                                               language, windows, split_long=False)
+            from align import _map_words_to_lines
+            return _map_words_to_lines(aligned, lines, [[] for _ in lines], language,
+                                       windows, split_long=False)
+        from qwen_align import qwen_align_with_cpu_fallback
+        return _align_windows(lines, source_audio, windows, qwen_align_with_cpu_fallback, cleanup)
+
+    def japanese_line(index):
+        line = segments[index]["text"]
+        return not cjk._has_hangul(line) and not needs_multilingual([line]) and not any(
+            ch.isascii() and ch.isalpha() for ch in line)
+
+    if caption and language == "ja":
+        # A single English title/credit or code-switching cue must not
+        # change the acoustic aligner for every other Japanese lyric line.
+        japanese = [index for index in indices if japanese_line(index)]
+        mixed = [index for index in indices if not japanese_line(index)]
+        ctc_started = time.perf_counter()
+        refined = align_group(japanese, True, audio)
+        ctc_elapsed = time.perf_counter() - ctc_started
+        # A first cue with explicit featured-artist credits is a title card,
+        # often over instrumental intro audio. Retain its line-level display.
+        if mixed and mixed[0] == 0 and segments[0]["start"] <= 3.0 and any(marker in segments[0]["text"].lower()
+                for marker in (" feat.", " ft.", " featuring ")):
+            mixed.remove(0)
+            failures[0] = "title/artist credit"
+        refined += align_group(mixed, False, audio)
+        retry = [index for index in japanese if index in failures]
+        if retry and original_audio_path:
+            elapsed = time.perf_counter() - started
+            estimated_retry = ctc_elapsed * max(0.5, len(retry) / len(japanese))
+            if elapsed + estimated_retry <= 0.6 * audio_duration:
+                try:
+                    from audio import load_audio
+                    original = load_audio(original_audio_path)
+                    if abs(len(original) - len(audio)) <= ALIGNMENT_SAMPLE_RATE * 0.5:
+                        recovered = align_group(retry, True, original)
+                        refined += recovered
+                        print(f"[nightingale:LOG] Original-audio caption retry: {recovered}/{len(retry)} lines recovered", flush=True)
+                except Exception as error:
+                    print(f"[nightingale:LOG] Original-audio caption retry unavailable: {error}", flush=True)
+            else:
+                print("[nightingale:LOG] Original-audio caption retry skipped to limit real-time factor", flush=True)
+    else:
+        use_ctc = language == "ja" and all(japanese_line(index) for index in indices)
+        if caption and language != "mul":
+            from analyzer_compat import get_align_backend
+            use_ctc = get_align_backend() != "qwen"
+        refined = align_group(indices, use_ctc, audio)
     if refined and not caption:
         result["excerpt_word_alignment"] = True
+    if failures:
+        counts = Counter(failures.values())
+        print(f"[nightingale:LOG] {label} unrefined cues: "
+              + ", ".join(f"{reason}={count}" for reason, count in counts.most_common()), flush=True)
+    elapsed = time.perf_counter() - started
+    rtf = elapsed / audio_duration if audio_duration > 0 else 0.0
     print(f"[nightingale:LOG] {label} word alignment: {refined}/{len(indices)} lines refined; "
-          f"{len(indices) - refined} kept at source line timing", flush=True)
+          f"{len(indices) - refined} kept at source line timing; {elapsed:.2f}s (RTF={rtf:.3f})", flush=True)
     return result
 
 

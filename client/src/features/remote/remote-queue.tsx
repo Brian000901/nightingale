@@ -291,12 +291,12 @@ function RemoteSearch({ admin }: { admin: boolean }) {
       </form>
       <QueueCooldownNotice seconds={requestCooldown.seconds} />
       {(source !== 'library' || isLink) && <div className="space-y-2">
-        {admin && <div className="flex gap-2">
+        {admin && !isLink && <div className="flex gap-2">
           <Button size="sm" className="flex-1" aria-pressed={!importOnly} variant={!importOnly ? 'default' : 'outline'} onClick={() => setImportOnly(false)}>{t('onlineSearch.queue')}</Button>
           <Button size="sm" className="flex-1" aria-pressed={importOnly} variant={importOnly ? 'default' : 'outline'} onClick={() => setImportOnly(true)}>{t('onlineSearch.import')}</Button>
         </div>}
         <div className="max-h-[min(45dvh,24rem)] overflow-y-auto">
-          <OnlineSearchResults key={admin && importOnly ? 'import' : 'queue'} platform={source === 'library' ? 'youtube' : source} query={submitted} url={isLink ? term.trim() : undefined} queue={!admin || !importOnly} requestCooldown={requestCooldown} />
+          <OnlineSearchResults key={admin && importOnly ? 'import' : 'queue'} platform={source === 'library' ? 'youtube' : source} query={submitted} url={isLink ? term.trim() : undefined} queue={!admin || !importOnly} allowImport={admin} requestCooldown={requestCooldown} />
         </div>
       </div>}
       {enabled && term.trim() === search ? (
