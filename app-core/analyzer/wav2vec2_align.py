@@ -200,9 +200,10 @@ def _align_segment(segment, audio, model, processor, vocab, blank, delimiter, la
     return result
 
 
-def align(transcript, audio, language, device, held, model_name=None, algorithm="auto"):
+def align(transcript, audio, language, device, model_name=None, algorithm="auto"):
     from transformers import AutoProcessor, Wav2Vec2ForCTC
     from analyzer_compat import progress
+    from gpu import cached_model
 
     started = time.perf_counter()
     model_id = model_name or MODELS.get(language)
@@ -212,15 +213,26 @@ def align(transcript, audio, language, device, held, model_name=None, algorithm=
         options = {"target_lang": MMS_LANG[language]}
     if model_id is None:
         raise RuntimeError(f"No wav2vec2 CTC checkpoint configured for language {language}")
-    progress(80, f"Loading wav2vec2 alignment model ({language})...")
-    print(f"[nightingale:LOG] wav2vec2 CTC model={model_id} language={language} device={device}", flush=True)
-    from model_download import report_hf_downloads
-    with report_hf_downloads(model_id):
-        processor = AutoProcessor.from_pretrained(model_id, **options)
-        model = Wav2Vec2ForCTC.from_pretrained(
-            model_id, **options, **({"ignore_mismatched_sizes": True} if options else {}),
-        ).to(device).eval()
-    held.append(model)
+
+    def load():
+        progress(80, f"Loading wav2vec2 alignment model ({language})...")
+        print(f"[nightingale:LOG] wav2vec2 CTC model={model_id} language={language} device={device}", flush=True)
+        from model_download import report_hf_downloads
+        with report_hf_downloads(model_id):
+            processor = AutoProcessor.from_pretrained(model_id, **options)
+            model = Wav2Vec2ForCTC.from_pretrained(
+                model_id, **options, **({"ignore_mismatched_sizes": True} if options else {}),
+            )
+        return processor, model
+
+    with cached_model((f"wav2vec2:{model_id}", language, device, tuple(options.items())), device, load,
+                      lambda value: value[1], loading_bytes=int((4 if options else 1.3) * 1024 ** 3)) as (processor, model):
+        return _align_loaded(transcript, audio, language, device, model_id, algorithm, model, processor, started)
+
+
+def _align_loaded(transcript, audio, language, device, model_id, algorithm, model, processor, started):
+    from analyzer_compat import progress
+
     vocab = {k.lower(): v for k, v in processor.tokenizer.get_vocab().items()}
     blank = model.config.pad_token_id
     if blank is None:

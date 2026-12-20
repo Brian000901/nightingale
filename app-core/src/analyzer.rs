@@ -913,6 +913,7 @@ fn spawn_worker() {
 }
 
 fn process_song(initial_hash: &str, cache: &CacheDir) {
+    let started = Instant::now();
     let Some(song) = library_db::load_song_by_hash(initial_hash).ok().flatten() else {
         if !discard_cancelled_job(initial_hash, initial_hash) {
             warn!("[analyzer] Song with hash {initial_hash} not found in store, skipping");
@@ -1110,6 +1111,11 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
                     *guard = None;
                 } else {
                     finalize_song(file_hash, cache);
+                    if song.duration_secs.is_finite() && song.duration_secs > 0.0 {
+                        let elapsed = started.elapsed().as_secs_f64();
+                        info!("[analyzer] Full analysis: {elapsed:.2}s for {:.2}s audio (RTF={:.3})",
+                            song.duration_secs, elapsed / song.duration_secs);
+                    }
                 }
                 return;
             }

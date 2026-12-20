@@ -16,6 +16,13 @@ import qwen_asr
 from audio import ALIGNMENT_SAMPLE_RATE as SR, confidently_instrumental, sparse_vocal_leakage
 
 
+@contextlib.contextmanager
+def uncached_test_model(key, device, loader, model_of, **kwargs):
+    value = loader()
+    model_of(value).to(device).eval()
+    yield value
+
+
 class InstrumentalTests(unittest.TestCase):
     def test_silent_or_nearly_silent_stem_is_instrumental(self):
         mix = np.full(10 * SR, 0.1, dtype=np.float32)
@@ -108,6 +115,14 @@ class QwenChunkTests(unittest.TestCase):
         self.assertTrue(any(start < 30*SR for start, _ in selected))
         self.assertTrue(any(start >= 60*SR for start, _ in selected))
 
+    def test_long_language_samples_are_bounded_to_strong_vocals(self):
+        samples = np.full(90*SR, 0.01, dtype=np.float32)
+        chunks = [(s*SR, e*SR) for s, e in [(0, 25), (30, 55), (65, 90)]]
+        for start in (11, 39, 76):
+            samples[start*SR:(start+12)*SR] = 0.2
+        selected = qwen_asr._language_probe_chunks(samples, chunks)
+        self.assertEqual(sorted(selected), [(s*SR, (s+12)*SR) for s in (11, 39, 76)])
+
     def test_japanese_script_corroboration_is_not_a_substring_guess(self):
         for text in ["今日は日本語のテストです", "ﾃｽﾄ用の文章"]:
             self.assertEqual(qwen_asr._language_from_text(text, "en"), "ja")
@@ -148,7 +163,7 @@ class QwenChunkTests(unittest.TestCase):
         stubs = {
             "torch": types.SimpleNamespace(float32="float32"),
             "transformers": types.SimpleNamespace(AutoProcessor=Mock(), AutoModelForMultimodalLM=Mock()),
-            "gpu": types.SimpleNamespace(gpu_model=lambda _: contextlib.nullcontext([])),
+            "gpu": types.SimpleNamespace(cached_model=uncached_test_model),
             "analyzer_compat": types.SimpleNamespace(progress=Mock()),
             "model_download": types.SimpleNamespace(report_hf_downloads=lambda _: contextlib.nullcontext()),
         }
@@ -170,7 +185,7 @@ class QwenChunkTests(unittest.TestCase):
         stubs = {
             "torch": types.SimpleNamespace(float32="float32"),
             "transformers": types.SimpleNamespace(AutoProcessor=Mock(), AutoModelForMultimodalLM=Mock()),
-            "gpu": types.SimpleNamespace(gpu_model=lambda _: contextlib.nullcontext([])),
+            "gpu": types.SimpleNamespace(cached_model=uncached_test_model),
             "analyzer_compat": types.SimpleNamespace(progress=Mock()),
             "model_download": types.SimpleNamespace(report_hf_downloads=lambda _: contextlib.nullcontext()),
         }
@@ -205,7 +220,7 @@ class QwenChunkTests(unittest.TestCase):
         stubs = {
             "torch": fake_torch,
             "transformers": fake_transformers,
-            "gpu": types.SimpleNamespace(gpu_model=lambda _: contextlib.nullcontext([])),
+            "gpu": types.SimpleNamespace(cached_model=uncached_test_model),
             "analyzer_compat": types.SimpleNamespace(progress=Mock()),
             "model_download": types.SimpleNamespace(report_hf_downloads=lambda _: contextlib.nullcontext()),
         }
@@ -228,7 +243,7 @@ class QwenChunkTests(unittest.TestCase):
         stubs = {
             "torch": types.SimpleNamespace(float32="float32"),
             "transformers": fake_transformers,
-            "gpu": types.SimpleNamespace(gpu_model=lambda _: contextlib.nullcontext([])),
+            "gpu": types.SimpleNamespace(cached_model=uncached_test_model),
             "analyzer_compat": types.SimpleNamespace(progress=Mock()),
             "model_download": types.SimpleNamespace(report_hf_downloads=lambda _: contextlib.nullcontext()),
         }
@@ -267,7 +282,7 @@ class QwenChunkTests(unittest.TestCase):
         stubs = {
             "torch": types.SimpleNamespace(float32="float32"),
             "transformers": types.SimpleNamespace(AutoProcessor=Mock(), AutoModelForMultimodalLM=Mock()),
-            "gpu": types.SimpleNamespace(gpu_model=lambda _: contextlib.nullcontext([])),
+            "gpu": types.SimpleNamespace(cached_model=uncached_test_model),
             "analyzer_compat": types.SimpleNamespace(progress=Mock()),
             "model_download": types.SimpleNamespace(report_hf_downloads=lambda _: contextlib.nullcontext()),
         }

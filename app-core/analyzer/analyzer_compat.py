@@ -88,9 +88,8 @@ def _run_align(raw_segments, audio, language, device, model_name=None):
                 if is_oom(e):
                     raise
                 print(f"[nightingale:LOG] WhisperX failed ({e}); using direct wav2vec2 Viterbi", flush=True)
-    with gpu_model(f"wav2vec2:{model_name or language}:{device}") as held:
-        return align(raw_segments, audio, language, device, held, model_name,
-                     algorithm="viterbi" if get_align_backend() == "whisperx" else "auto")
+    return align(raw_segments, audio, language, device, model_name,
+                 algorithm="viterbi" if get_align_backend() == "whisperx" else "auto")
 
 
 def align_with_fallback(raw_segments, audio, language, device, pre_align_cleanup=None, model_name=None):

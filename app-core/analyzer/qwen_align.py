@@ -31,7 +31,7 @@ import numpy as np
 import torch
 
 from audio import ALIGNMENT_SAMPLE_RATE
-from gpu import gpu_model
+from gpu import cached_model
 from analyzer_compat import detect_device, progress
 QWEN_MODEL_ID = "Qwen/Qwen3-ForcedAligner-0.6B-hf"
 
@@ -120,10 +120,10 @@ def qwen_align(raw_segments, audio, language: str | None, device: str) -> dict:
     results: list[list | None] = [None] * len(prepared)
 
     if todo:
-        with gpu_model(f"qwen-aligner:{device}") as held:
-            from transformers import AutoModelForTokenClassification, AutoProcessor
+        dtype = _pick_dtype(device)
 
-            dtype = _pick_dtype(device)
+        def load():
+            from transformers import AutoModelForTokenClassification, AutoProcessor
             print(
                 f"[nightingale:LOG] Loading Qwen forced aligner on {device} ({dtype})",
                 flush=True,
@@ -133,10 +133,10 @@ def qwen_align(raw_segments, audio, language: str | None, device: str) -> dict:
             with report_hf_downloads(QWEN_MODEL_ID):
                 processor = AutoProcessor.from_pretrained(QWEN_MODEL_ID)
                 model = AutoModelForTokenClassification.from_pretrained(QWEN_MODEL_ID, dtype=dtype)
-            model = model.to(device)
-            model.eval()
-            held.append(model)
+            return processor, model
 
+        with cached_model(("qwen-aligner", device, str(dtype)), device, load, lambda value: value[1],
+                          loading_bytes=int(0.6e9) * (2 if device == "cuda" else 4)) as (processor, model):
             progress(81, "Aligning lyric timestamps with Qwen...")
             ts_token_id = model.config.timestamp_token_id
 

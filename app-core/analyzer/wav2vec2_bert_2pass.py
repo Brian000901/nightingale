@@ -19,7 +19,7 @@ aligns each chunk's full multi-line text freely against that chunk's audio span
 import statistics
 
 from audio import detect_pause_chunks
-from gpu import gpu_model
+from gpu import cached_model
 import wav2vec2_bert_align
 
 # hf-audio/wav2vec2-bert-CV16-en (see wav2vec2_bert_align.py) is fine-tuned
@@ -108,7 +108,6 @@ def refine_with_pauses(
         f"on {device}",
         flush=True,
     )
-    with gpu_model(f"wav2vec2-bert-2pass:{device}") as held:
-        model_state = wav2vec2_bert_align.load_model(device)
-        held.append(model_state["model"])
+    with cached_model(("wav2vec2-bert-2pass", device), device, lambda: wav2vec2_bert_align.load_model(device),
+                      lambda value: value["model"], loading_bytes=3 * 1024 ** 3) as model_state:
         return wav2vec2_bert_align.wav2vec2_bert_align(chunk_transcript, model_state, audio, device)

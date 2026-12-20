@@ -1,16 +1,151 @@
-"""Centralized GPU lifecycle helpers for the analyzer.
-
-Every model load in the analyzer goes through ``gpu_model`` so its weights are
-guaranteed to be evicted from VRAM regardless of how the call exits, and so the
-VRAM cost of each phase is logged for visibility.
-"""
+"""GPU lifecycle and bounded host-memory model reuse for the serialized analyzer."""
 
 from __future__ import annotations
 
 import gc
+import os
+from collections import OrderedDict
 from contextlib import contextmanager
+from dataclasses import dataclass
 
 import torch
+
+_GIB = 1024 ** 3
+_RAM_RESERVE = int(1.5 * _GIB)
+
+
+@dataclass
+class _ModelEntry:
+    value: object
+    model: object
+    size: int
+    device: str
+
+
+# Only one cached model may be resident on an accelerator. Inactive weights
+# stay on the host when RAM permits, and the idle server watchdog bounds
+# their lifetime across queue requests.
+_models: OrderedDict = OrderedDict()
+_active_key = None
+
+
+def _memory_status():
+    """Return (physical RAM, available RAM) without another dependency."""
+    try:
+        if os.name == "nt":
+            import ctypes
+
+            class MemoryStatus(ctypes.Structure):
+                _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [
+                    (name, ctypes.c_ulonglong) for name in ("total", "available", "page_total", "page_available",
+                        "virtual_total", "virtual_available", "extended")]
+
+            status = MemoryStatus()
+            status.length = ctypes.sizeof(status)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+                return status.total, status.available
+        else:
+            page_size = os.sysconf("SC_PAGE_SIZE")
+            total = os.sysconf("SC_PHYS_PAGES") * page_size
+            try:
+                with open("/proc/meminfo", encoding="ascii") as info:
+                    for line in info:
+                        if line.startswith("MemAvailable:"):
+                            return total, int(line.split()[1]) * 1024
+            except OSError:
+                pass
+            return total, os.sysconf("SC_AVPHYS_PAGES") * page_size
+    except (OSError, ValueError, AttributeError):
+        pass
+    return None, None
+
+
+def _model_size(model):
+    tensors = list(model.parameters()) + list(model.buffers())
+    return sum(tensor.numel() * tensor.element_size() for tensor in tensors)
+
+
+def _make_host_room(extra=0, *, storing=False, exclude=None):
+    """Evict oldest parked weights until the host cache and RAM fit."""
+    while True:
+        total, available = _memory_status()
+        limit = min(6 * _GIB, total // 3) if total else 2 * _GIB
+        parked = [(key, entry) for key, entry in _models.items() if entry.device == "cpu" and key != exclude]
+        cached_bytes = sum(entry.size for _, entry in parked)
+        over_budget = cached_bytes + (extra if storing else 0) > limit
+        low_ram = available is not None and available < extra + _RAM_RESERVE
+        if not over_budget and not low_ram:
+            return True
+        # A large model must not displace all the smaller models required
+        # again on the next song just to park its own weights.
+        candidates = [(key, entry) for key, entry in parked
+                      if not storing or extra < 2 * _GIB or entry.size >= extra / 2]
+        if not candidates:
+            return False
+        key, _ = candidates[0]
+        del parked, candidates, _
+        _models.pop(key)
+        print(f"[nightingale:LOG] Evicted parked model {key[0]}", flush=True)
+        gc.collect()
+
+
+def _park_active():
+    global _active_key
+    key, _active_key = _active_key, None
+    if key is None or key not in _models:
+        return
+    entry = _models[key]
+    if entry.device == "cpu":
+        if not _make_host_room(entry.size, storing=True, exclude=key):
+            _models.pop(key)
+        return
+    if _make_host_room(entry.size, storing=True, exclude=key):
+        try:
+            entry.model.to("cpu")
+            entry.device = "cpu"
+            return
+        except Exception:
+            pass
+    _models.pop(key, None)
+
+
+@contextmanager
+def cached_model(key, device, loader, model_of, *, loading_bytes=0):
+    """Reuse a model and its processor; cache parked weights within host RAM."""
+    global _active_key
+    if _active_key is not None and _active_key != key:
+        hard_free_gpu("model_switch")
+    entry = _models.pop(key, None)
+    try:
+        if entry is None:
+            _make_host_room(loading_bytes)
+            value = loader()
+            model = model_of(value)
+            if model is None:
+                try:
+                    yield value
+                finally:
+                    move_to_cpu(value)
+                    hard_free_gpu("uncached_model")
+                return
+            entry = _ModelEntry(value, model, _model_size(model), device)
+            model.to(device).eval()
+            print(f"[nightingale:LOG] Loaded model {key[0]}", flush=True)
+        else:
+            if entry.device != device:
+                entry.model.to(device).eval()
+                entry.device = device
+            print(f"[nightingale:LOG] Reusing model {key[0]} on {device}", flush=True)
+        _models[key] = entry
+        _active_key = key
+        yield entry.value
+    except BaseException:
+        _models.pop(key, None)
+        _active_key = None
+        if entry is not None and _make_host_room(entry.size):
+            move_to_cpu(entry.model)
+        hard_free_gpu("failed_model")
+        raise
 
 
 def _cuda_available() -> bool:
@@ -71,6 +206,7 @@ def reset_peak_stats() -> None:
 
 def hard_free_gpu(tag: str = "") -> None:
     """Aggressively free GPU memory: gc x2, sync, empty_cache, (ipc_collect on CUDA)."""
+    _park_active()
     for _ in range(2):
         gc.collect()
     if _cuda_available():
@@ -120,7 +256,7 @@ def move_to_cpu(model) -> None:
         except Exception:
             pass
         return
-    for attr in ("model", "model_run_obj", "separator", "vad_model", "vad_pipeline", "segmentation"):
+    for attr in ("model", "model_run_obj", "model_instance", "model_run", "separator", "vad_model", "vad_pipeline", "segmentation"):
         inner = getattr(model, attr, None)
         if inner is not None and inner is not model:
             try:
@@ -165,6 +301,8 @@ def gpu_model(name: str):
     On exit (success or exception), every model in ``held`` is moved to CPU,
     references are dropped, and GPU memory is forcibly reclaimed.
     """
+    if _active_key is not None:
+        hard_free_gpu("model_switch")
     log_vram(f"before_load:{name}")
     holder: list = []
     try:
@@ -180,5 +318,5 @@ def gpu_model(name: str):
 
 
 def end_of_song_cleanup() -> None:
-    """Free all device allocations between queued songs."""
+    """Release active device weights; keep bounded parked model weights."""
     hard_free_gpu("end_of_song")

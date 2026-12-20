@@ -9,11 +9,12 @@ import soundfile as sf
 import torch
 
 from audio import run_ffmpeg
-from gpu import gpu_model
+from gpu import cached_model, gpu_model
 from model_download import report_separator_download, report_torch_downloads
 from analyzer_compat import progress
 
 KARAOKE_MODEL = "mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt"
+_karaoke_amp_disabled = False
 
 
 def _ensure_wav(audio_path: str, work_dir: str) -> str:
@@ -61,13 +62,13 @@ def separate_stems(audio_path: str, work_dir: str, device: str) -> tuple[str, st
     actual_device = torch.device(device if device != "mps" else "cpu")
     started = time.perf_counter()
 
-    with gpu_model("demucs") as held:
+    def load():
         progress(5, "Loading Demucs model...")
         with report_torch_downloads(torch.hub, "Demucs htdemucs"):
-            model = get_model("htdemucs")
-        held.append(model)
-        model.to(actual_device)
+            return get_model("htdemucs")
 
+    with cached_model(("demucs", str(actual_device)), str(actual_device), load,
+                      lambda model: model, loading_bytes=256 * 1024 ** 2) as model:
         progress(10, "Loading audio file...")
         load_path = _ensure_wav(audio_path, work_dir)
         wav, sr = _load_wav_as_tensor(load_path)
@@ -123,6 +124,7 @@ def separate_stems_uvr(audio_path: str, work_dir: str, models_dir: str) -> tuple
 
     Returns (vocals_path, instrumental_path).
     """
+    global _karaoke_amp_disabled
     from audio_separator.separator import Separator
 
     separator_module = importlib.import_module(Separator.__module__)
@@ -133,32 +135,60 @@ def separate_stems_uvr(audio_path: str, work_dir: str, models_dir: str) -> tuple
             with report_separator_download(separator_module, "MelBand Roformer (Karaoke)", output_path):
                 return super().download_file_if_not_exists(url, output_path, *args, **kwargs)
 
-    with gpu_model("uvr-karaoke") as held:
-        progress(5, "Loading karaoke separation model...")
+    def load(use_amp):
+        progress(15, "Loading karaoke separation model...")
         separator = ReportingSeparator(
             model_file_dir=models_dir,
             output_dir=work_dir,
+            **({"use_autocast": True} if use_amp else {}),
         )
-        held.append(separator)
         separator.load_model(KARAOKE_MODEL)
+        return separator
 
-        progress(15, "Preparing audio for stem separation...")
-        load_path = _ensure_wav(audio_path, work_dir)
-        try:
-            audio_seconds = sf.info(load_path).duration
-        except (OSError, RuntimeError):
-            audio_seconds = 0.0
+    progress(5, "Preparing audio for stem separation...")
+    load_path = _ensure_wav(audio_path, work_dir)
+    try:
+        audio_seconds = sf.info(load_path).duration
+    except (OSError, RuntimeError):
+        audio_seconds = 0.0
+
+    def separate(separator):
+        # The separator's output directory belongs to the current job,
+        # even when its underlying weights are cached across songs.
+        separator.output_dir = work_dir
+        if getattr(separator, "model_instance", None) is not None:
+            separator.model_instance.output_dir = work_dir
         progress(20, "Separating vocals from instrumentals...")
-        output_files = separator.separate(load_path)
+        files = separator.separate(load_path)
+        vocals = _resolve_separator_output(files, work_dir, "(Vocals)")
+        instrumental = _resolve_separator_output(files, work_dir, "(Instrumental)")
+        if not vocals or not instrumental:
+            raise RuntimeError(f"Expected Vocals and Instrumental stems, got: {files}")
+        return files, vocals, instrumental
+
+    if torch.cuda.is_available():
+        def run(use_amp):
+            with cached_model(("uvr-karaoke", os.path.abspath(models_dir), use_amp), "cuda", lambda: load(use_amp),
+                              lambda separator: getattr(getattr(separator, "model_instance", None), "model_run", None),
+                              loading_bytes=1024 ** 3) as separator:
+                return separate(separator)
+
+        use_amp = not _karaoke_amp_disabled
+        try:
+            output_files, vocals, instrumental = run(use_amp)
+        except Exception as error:
+            if not use_amp:
+                raise
+            print(f"[nightingale:LOG] Mixed-precision karaoke separation unavailable ({error}); retrying in float32", flush=True)
+            _karaoke_amp_disabled = True
+            output_files, vocals, instrumental = run(False)
+    else:
+        with gpu_model("uvr-karaoke") as held:
+            separator = load(False)
+            held.append(separator)
+            output_files, vocals, instrumental = separate(separator)
 
     print(f"[nightingale:LOG] Separator outputs: {output_files}", flush=True)
-
-    vocals = _resolve_separator_output(output_files, work_dir, "(Vocals)")
-    instrumental = _resolve_separator_output(output_files, work_dir, "(Instrumental)")
-
-    if not vocals or not instrumental:
-        raise RuntimeError(f"Expected Vocals and Instrumental stems, got: {output_files}")
-
     progress(50, "Stem separation complete")
     elapsed = time.perf_counter() - started
     if audio_seconds > 0:

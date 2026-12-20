@@ -141,7 +141,7 @@ def _recognize(processor, model, samples, language):
 def _run(audio, chunks, device, language_override, *, language_only=False, song_title=None):
     import torch
     from transformers import AutoModelForMultimodalLM, AutoProcessor
-    from gpu import gpu_model
+    from gpu import cached_model
     from analyzer_compat import progress
 
     hint = language_code(language_override)
@@ -150,14 +150,17 @@ def _run(audio, chunks, device, language_override, *, language_only=False, song_
     dtype = (torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16) if device == "cuda" else torch.float32
     if device == "mps":
         dtype = torch.float16
-    progress(59, "Loading Qwen3-ASR-1.7B (first use downloads model)...")
-    with gpu_model("qwen3_asr") as held:
+
+    def load():
+        progress(59, "Loading Qwen3-ASR-1.7B (first use downloads model)...")
         from model_download import report_hf_downloads
         with report_hf_downloads(MODEL_ID):
             processor = AutoProcessor.from_pretrained(MODEL_ID)
             model = AutoModelForMultimodalLM.from_pretrained(MODEL_ID, dtype=dtype)
-        held.append(model)
-        model.to(device).eval()
+        return processor, model
+
+    with cached_model(("qwen3_asr", device, str(dtype)), device, load, lambda value: value[1],
+                      loading_bytes=int(1.7e9) * (4 if device == "cpu" else 2)) as (processor, model):
         progress(58 if language_only else 60,
                  "Detecting language..." if language_only else "Transcribing vocals...")
         votes = Counter()
@@ -293,9 +296,21 @@ def _language_probe_chunks(audio, chunks):
             selected.append((start, end))
             regions.add(region)
         if len(selected) == 3:
-            return selected
+            break
     selected.extend(pair for pair in ranked if pair not in selected)
-    return selected[:3]
+
+    # Language identification does not require a full transcription of each
+    # region. Keep the strongest twelve seconds of each sampled vocal chunk.
+    window = 12 * ALIGNMENT_SAMPLE_RATE
+    probes = []
+    for start, end in selected[:3]:
+        if end - start > window:
+            positions = list(range(start, end - window + 1, ALIGNMENT_SAMPLE_RATE))
+            positions.append(end - window)
+            start = max(positions, key=lambda pos: _rms(audio[pos:pos + window]))
+            end = start + window
+        probes.append((start, end))
+    return probes
 
 
 def detect_language(audio, device):
