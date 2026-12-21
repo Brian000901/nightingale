@@ -147,28 +147,45 @@ fn match_key(text: &str) -> String {
     simplified(&text.nfkc().flat_map(char::to_lowercase).filter(|c| c.is_alphanumeric()).collect::<String>())
 }
 
+// Recognize credit labels without changing the original spelling or byte
+// offsets of artist names. NFKC handles full-width Latin letters and periods.
+fn feature_prefix(value: &str) -> Option<&str> {
+    let word_end = value.find(|c: char| !c.is_ascii_alphabetic()
+        && !matches!(c, 'Ａ'..='Ｚ' | 'ａ'..='ｚ')).unwrap_or(value.len());
+    let word: String = value[..word_end].nfkc().flat_map(char::to_lowercase).collect();
+    if !matches!(word.as_str(), "feat" | "ft" | "featuring") { return None; }
+    let tail = &value[word_end..];
+    let credit = if let Some(rest) = tail.strip_prefix(['.', '．']) { rest.trim_start() }
+        else if tail.starts_with(char::is_whitespace) { tail.trim_start() }
+        else { return None; };
+    (!credit.is_empty()).then_some(credit)
+}
+
+fn feature_marker(title: &str) -> Option<(usize, &str)> {
+    title.rmatch_indices(char::is_whitespace).find_map(|(index, _)|
+        feature_prefix(title[index..].trim_start()).map(|credit| (index, credit)))
+}
+
 // Featured artists are credits, not a different recording/version. Remove
 // only credit suffixes, never arbitrary parenthesized text.
 fn feature_credit(title: &str) -> Option<(&str, &str)> {
     let title = title.trim();
     for (open, close) in [('(', ')'), ('[', ']'), ('（', '）'), ('【', '】')] {
         if title.ends_with(close) && let Some(start) = title.rfind(open) {
-            let credit = title[start + open.len_utf8()..title.len() - close.len_utf8()].trim();
-            let lower = credit.to_ascii_lowercase();
-            if let Some(prefix) = ["ft.", "feat.", "ft ", "feat ", "featuring "].iter().find(|prefix| lower.starts_with(**prefix))
-                && !version_label(credit) && !credit[prefix.len()..].trim().is_empty()
-            {
-                return Some((title[..start].trim(), credit[prefix.len()..].trim()));
+            let text = title[start + open.len_utf8()..title.len() - close.len_utf8()].trim();
+            if let Some(credit) = feature_prefix(text) && !version_label(text) {
+                return Some((title[..start].trim(), credit));
             }
         }
     }
-    let lower = title.to_ascii_lowercase();
-    for marker in [" featuring ", " feat.", " ft.", " feat ", " ft "] {
-        if let Some(index) = lower.rfind(marker) {
-            let credit = title[index + marker.len()..].trim();
-            if index > 0 && !credit.is_empty() && !version_label(credit) {
-                return Some((title[..index].trim(), credit));
-            }
+    if let Some((index, credit)) = feature_marker(title) {
+        // A featured artist before the artist/track separator belongs to
+        // the artist field. Removing everything after it would make all
+        // songs by that artist share the same comparison key.
+        if index > 0 && !split_artist_title(title).is_some_and(|(left, _)| index < left.len())
+            && !version_label(credit) && split_artist_title(credit).is_none()
+        {
+            return Some((title[..index].trim(), credit.trim()));
         }
     }
     None
@@ -626,7 +643,7 @@ fn title_script(text: &str) -> Option<&'static str> {
 // A spaced artist separator is structural; keep the rest of the title byte
 // for byte, including further hyphens. For legacy Chinese titles only accept
 // an unspaced hyphen when both adjacent characters are Han.
-fn split_top_level<'a>(title: &'a str, separators: &[&str]) -> Option<(&'a str, &'a str)> {
+fn split_at_top_level(title: &str, separator_len: impl Fn(&str) -> Option<usize>) -> Option<(&str, &str)> {
     let mut closing = Vec::new();
     for (index, character) in title.char_indices() {
         if closing.last() == Some(&character) {
@@ -634,11 +651,9 @@ fn split_top_level<'a>(title: &'a str, separators: &[&str]) -> Option<(&'a str, 
             continue;
         }
         if closing.is_empty() {
-            if let Some(sep) = separators.iter()
-                .find(|sep| title[index..].starts_with(**sep))
-            {
+            if let Some(length) = separator_len(&title[index..]) {
                 let left = title[..index].trim();
-                let right = title[index + sep.len()..].trim();
+                let right = title[index + length..].trim();
                 if !left.is_empty() && !right.is_empty() { return Some((left, right)); }
             }
         }
@@ -653,8 +668,22 @@ fn split_top_level<'a>(title: &'a str, separators: &[&str]) -> Option<(&'a str, 
     None
 }
 
+fn split_top_level<'a>(title: &'a str, separators: &[&str]) -> Option<(&'a str, &'a str)> {
+    split_at_top_level(title, |tail| separators.iter().find(|sep| tail.starts_with(**sep)).map(|sep| sep.len()))
+}
+
 fn split_artist_title(title: &str) -> Option<(&str, &str)> {
-    if let Some(pair) = split_top_level(title, &[" - ", " – ", " — ", " − ", " | ", "｜"]) { return Some(pair); }
+    let spaced_pair = split_top_level(title, &[" - ", " – ", " — ", " − ", " | ", "｜"]);
+    // Some uploads omit one of the spaces around a separator, especially
+    // after Japanese artist punctuation or an explicit featured credit.
+    if let Some((left, right)) = split_top_level(title, &["- ", "– ", "— ", "− ", " -", " –", " —", " −"])
+        && spaced_pair.is_none_or(|(prefix, _)| left.len() < prefix.len())
+        && (left.ends_with(['。', '！', '？', '」', '』', '）', ')', '】', ']'])
+            || feature_marker(left).is_some())
+    {
+        return Some((left, right));
+    }
+    if spaced_pair.is_some() { return spaced_pair; }
     if title.contains(['「', '『', '《', '"', '(', '（', '[', '【', '［', '“']) { return None; }
     for (index, _) in title.match_indices('-') {
         let left = &title[..index];
@@ -803,19 +832,50 @@ fn clean_channel_name(artist: &str) -> &str {
     artist
 }
 
+fn split_artist_collaboration(artist: &str) -> Option<(&str, &str)> {
+    split_at_top_level(artist, |tail| {
+        let character = tail.chars().next()?;
+        let rest = &tail[character.len_utf8()..];
+        if matches!(character, '+' | '＋') && rest.chars().next().is_some_and(char::is_numeric) {
+            // A signed number can be part of a stage name, e.g. "+81".
+            return None;
+        }
+        if matches!(character, '+' | '＋' | '&' | '＆' | '×' | '、' | ',' | '，' | '／') {
+            return Some(character.len_utf8());
+        }
+        if !character.is_whitespace() { return None; }
+        let next = tail.trim_start();
+        let spaces = tail.len() - next.len();
+        if let Some(credit) = feature_prefix(next) {
+            return Some(tail.len() - credit.len());
+        }
+        if let Some((word, _)) = next.split_once(char::is_whitespace) {
+            let word_key: String = word.nfkc().flat_map(char::to_lowercase).collect();
+            if matches!(word_key.as_str(), "with" | "vs" | "vs." | "x" | "/") {
+                return Some(spaces + word.len());
+            }
+        }
+        tail.starts_with("  ").then_some(spaces)
+    })
+}
+
 fn artist_parts(artist: &str) -> Vec<String> {
     let stripped = clean_channel_name(artist);
     if stripped.is_empty() || stripped.eq_ignore_ascii_case("Unknown Artist") {
         return Vec::new();
     }
-    let separated = stripped.replace(" feat.", "+").replace(" ft.", "+").replace(" featuring ", "+")
-        .replace(" Feat.", "+").replace(" Ft.", "+").replace(" FEAT.", "+").replace(" FT.", "+")
-        .replace(" Featuring ", "+").replace(" with ", "+").replace(" With ", "+").replace(" vs. ", "+")
-        .replace(" vs ", "+").replace(" x ", "+").replace(" X ", "+")
-        .replace(" / ", "+").replace(" ／ ", "+").replace("  ", "+");
+    // Keep the original billing alongside independently listed collaborators.
+    // A stack handles chained and parenthesized credits in their original order.
     let mut parts = vec![stripped.to_owned()];
-    for part in separated.split(['+', '＋', '&', '＆', '×', '、', ',', '，', '／']) {
-        let part = part.trim();
+    let mut pending = vec![stripped];
+    while let Some(part) = pending.pop() {
+        if let Some((left, right)) = feature_credit(part).or_else(|| split_artist_collaboration(part)) {
+            if !left.is_empty() && !right.is_empty() {
+                pending.push(right);
+                pending.push(left);
+                continue;
+            }
+        }
         if !part.is_empty() && !parts.iter().any(|old| match_key(old) == match_key(part)) {
             parts.push(part.to_owned());
         }
@@ -908,8 +968,20 @@ impl LyricsSearchHints {
             }
             // Retain the existing series/category syntax for 【series】 titles,
             // with the unmodified title still available as a fallback.
-            let matches_artist = |part: &str| artist_parts(part).iter()
-                .any(|piece| artists.iter().any(|a| match_key(a) == match_key(piece)));
+            let matches_artist = |part: &str| artist_parts(part).iter().any(|piece| {
+                // A channel may omit a numerical stage-name suffix. Use the
+                // base only if the channel independently corroborates it;
+                // neither the number nor a guessed alias becomes an artist.
+                let base = piece.rsplit_once(char::is_whitespace).and_then(|(base, suffix)| {
+                    let digits = suffix.strip_prefix(['+', '＋'])?;
+                    (!digits.is_empty() && digits.chars().all(char::is_numeric)).then(|| match_key(base))
+                });
+                let key = match_key(piece);
+                artists.iter().any(|artist| {
+                    let artist = match_key(artist);
+                    artist == key || base.as_ref() == Some(&artist)
+                })
+            });
             if untagged.starts_with('【')
                 && let Some((_, rest)) = untagged.split_once('】')
                 && !rest.trim().is_empty()
@@ -2239,8 +2311,10 @@ pub(crate) fn fetch_automatic_lyrics(song: &Song, cache: &CacheDir, vocals_langu
     let queries = hints.search_queries(&song.title, &song.artist);
     trace.event("lyrics", "search_hints", "prepared", serde_json::json!({
         "titles": hints.titles.iter().take(8).collect::<Vec<_>>(),
+        "artists": hints.artists.iter().take(8).collect::<Vec<_>>(),
         "vocal_credits": hints.vocal_credits.iter().take(8).collect::<Vec<_>>(),
         "parallel_recording_credits": hints.parallel_recording_credits,
+        "queries": queries.iter().map(SearchQuery::keyword).collect::<Vec<_>>(),
     }));
     let memo = Arc::new(LookupMemo { job_cancel: Some(job_cancel.clone()), ..LookupMemo::default() });
     let (direct, mut prepared) = parallel_lyrics(&hints, &queries, trace, &memo);
@@ -3469,6 +3543,60 @@ mod lrclib_search_tests {
         assert_eq!(hints.best(&results).unwrap().artist_name, "KSP + Guest");
         let live = LyricsSearchHints::new("Example Song - Live", "KSP", "", 235.0, true);
         assert!(live.best(&[candidate("Live", "Example Song", 235.0)]).is_none());
+    }
+
+    #[test]
+    fn artist_side_feature_credit_does_not_erase_the_track_identity() {
+        let raw = "Aiobahn +81 feat. ななひら & P丸様。- 天天天国地獄国 (Official Music Video)";
+        let wrong = "aiobahn +81 feat. kotoko - internet overdose (official music video) [theme for needy girl overdose]";
+        let wrong_second = "Aiobahn +81 feat. KOTOKO - INTERNET YAMERO (Official Music Video) [Theme for NEEDY GIRL OVERDOSE]";
+        let hints = LyricsSearchHints::new(raw, "Aiobahn", "YouTube", 234.0, true);
+        assert_eq!(hints.titles.first().map(String::as_str), Some("天天天国地獄国"));
+        assert!(hints.reverse_pair.is_none());
+        assert!(!hints.artist_matches("81"));
+        assert!(hints.artist_matches("ななひら"));
+        assert!(hints.artist_matches("Aiobahn"));
+        assert!(hints.confident(&candidate("天天天国地獄国", "Aiobahn +81", 234.0)));
+        assert!(hints.confident(&candidate("天天天国地獄国 (feat. ななひら & P丸様。)", "Aiobahn", 234.0)));
+        assert!(hints.acceptable(&candidate(raw, "Aiobahn", 234.0)));
+        assert!(!hints.acceptable(&candidate(wrong, "aiobahn", 222.0)));
+        assert!(!hints.acceptable(&candidate(wrong_second, "Aiobahn", 245.0)));
+        assert_ne!(track_key(raw), track_key(wrong));
+        assert!(hints.search_queries(raw, "Aiobahn").contains(&SearchQuery::Keyword("天天天国地獄国".into())));
+        for raw in ["Artist feat. Guest - Song", "Artist featuring Guest- Song", "Artist ft. Guest -Song", "Artist (feat. Guest) - Song",
+            "Artist FEATURING Guest - Song", "Artist Ft.Guest - Song", "Artist　ｆｅａｔ．Guest- Song", "Artist feat Guest - Song",
+            "Artist & Guest - Song", "Artist＋Guest - Song", "Artist × Guest - Song"] {
+            let hints = LyricsSearchHints::new(raw, "Artist", "", 200.0, true);
+            assert_eq!(hints.titles.first().map(String::as_str), Some("Song"), "{raw}");
+            assert!(hints.confident(&candidate("Song", "Artist", 200.0)), "{raw}");
+            assert!(hints.artist_matches("Guest"), "{raw}");
+            assert!(!hints.acceptable(&candidate("Artist feat. Other - Different Song", "Artist", 200.0)), "{raw}");
+        }
+        assert_eq!(track_key("Song (feat. Guest)"), track_key("Song feat. Guest"));
+        assert_ne!(track_key("Artist feat. Guest - Song"), track_key("Artist feat. Guest - Another Song"));
+        let subtitle = LyricsSearchHints::new("Artist feat. Guest- Song - Subtitle", "Artist", "", 200.0, true);
+        assert_eq!(subtitle.titles.first().map(String::as_str), Some("Song - Subtitle"));
+        assert_ne!(track_key("Artist - Song feat. Guest - Subtitle"), track_key("Artist - Song feat. Guest - Different Subtitle"));
+    }
+
+    #[test]
+    fn mixed_collaboration_markers_preserve_signed_stage_names() {
+        let credit = "Aiobahn +81 feat. ななひら & P丸様。＋ Guest C FEATURING Guest D × Guest E";
+        let parts = artist_parts(credit);
+        for artist in [credit, "Aiobahn +81", "ななひら", "P丸様。", "Guest C", "Guest D", "Guest E"] {
+            assert!(parts.iter().any(|p| p == artist), "{artist}: {parts:?}");
+        }
+        assert!(!parts.iter().any(|p| p == "81" || p == "Aiobahn"));
+        let parts = artist_parts("Singer A (Ft. Singer B & Singer C) ＋ Singer D");
+        for artist in ["Singer A", "Singer B", "Singer C", "Singer D"] {
+            assert!(parts.iter().any(|p| p == artist), "{artist}: {parts:?}");
+        }
+        for title in ["Song feat. Guest ＆ Other", "Song ft.Guest ＋ Other", "Song FEATURING Guest", "Song（ｆｔ．Guest）", "Song　feat Guest"] {
+            assert_eq!(track_key(title), track_key("Song"), "{title}");
+        }
+        assert_ne!(track_key("Song & Other"), track_key("Song"));
+        assert_ne!(track_key("Song + Other"), track_key("Song"));
+        assert_ne!(track_key("Song Featuring Memories (Live)"), track_key("Song"));
     }
 
     #[test]

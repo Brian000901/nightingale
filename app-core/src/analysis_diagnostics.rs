@@ -7,7 +7,7 @@ use std::{
 
 use serde_json::{Value, json};
 
-use crate::{CacheDir, Song, library_db};
+use crate::{CacheDir, Song, SongOrigin, library_db, online_import::parse_online_url};
 
 const HISTORY_LIMIT: usize = 5;
 const EVENT_LIMIT: usize = 512;
@@ -72,6 +72,7 @@ impl Trace {
         };
         let current = json!({
             "timestamp": self.timestamp, "status": status, "audio_duration": song.duration_secs,
+            "song": diagnostic_song(song),
             "total_seconds": elapsed,
             "rtf": (song.duration_secs.is_finite() && song.duration_secs > 0.0).then(|| elapsed / song.duration_secs),
             "language": if status.starts_with("ready") { song.language.as_deref() } else { None },
@@ -114,6 +115,24 @@ impl Trace {
     }
 }
 
+// Only expose public video identifiers. Local file paths and authenticated
+// media server URLs are unnecessary for sharing analysis diagnostics.
+fn diagnostic_song(song: &Song) -> Value {
+    let source_url = match &song.origin {
+        SongOrigin::OnlineVideo { source_url, .. } => parse_online_url(source_url).ok().map(|video| video.canonical_url),
+        _ => None,
+    };
+    json!({"title": song.title, "artist": song.artist, "source_url": source_url})
+}
+
+fn include_legacy_song_metadata(diagnostics: &mut Value, song: &Song) {
+    if let Some(attempts) = diagnostics.get_mut("attempts").and_then(Value::as_array_mut) {
+        for attempt in attempts.iter_mut().filter(|attempt| attempt.is_object() && attempt.get("song").is_none()) {
+            attempt["song"] = diagnostic_song(song);
+        }
+    }
+}
+
 fn read(path: &Path) -> Option<Value> {
     let bytes = std::fs::read(path).ok()?;
     serde_json::from_slice(&bytes).ok()
@@ -125,8 +144,10 @@ pub fn load_analysis_diagnostics(hash: &str) -> Option<Value> {
     if hash.len() != 32 || !hash.bytes().all(|c| c.is_ascii_hexdigit()) {
         return None;
     }
-    library_db::load_song_by_hash(hash).ok().flatten()?;
-    read(&CacheDir::new().analysis_diagnostics_path(hash))
+    let song = library_db::load_song_by_hash(hash).ok().flatten()?;
+    let mut diagnostics = read(&CacheDir::new().analysis_diagnostics_path(hash))?;
+    include_legacy_song_metadata(&mut diagnostics, &song);
+    Some(diagnostics)
 }
 
 #[cfg(test)]
@@ -142,6 +163,24 @@ mod tests {
         assert_eq!(events.dropped, 1);
         assert_eq!(events.entries.len(), 1);
         assert_eq!(events.entries[0]["name"], "candidate");
+    }
+
+    #[test]
+    fn legacy_diagnostics_include_public_video_metadata_without_overwriting_history() {
+        let song: Song = serde_json::from_value(json!({
+            "path": "private/local/file.mp4", "file_hash": "0123456789abcdef0123456789abcdef",
+            "title": "Current title", "artist": "Singer", "album": "YouTube", "duration_secs": 100.0,
+            "is_analyzed": true, "is_video": true,
+            "origin": {"kind": "online_video", "platform": "youtube", "video_id": "eTplxWaAD8o",
+                "source_url": "https://youtu.be/eTplxWaAD8o?si=tracking", "temporary": true}
+        })).unwrap();
+        let mut diagnostics = json!({"version": 1, "attempts": [{"timestamp": 1},
+            {"timestamp": 2, "song": {"title": "Previous title", "artist": "Singer", "source_url": null}}]});
+        include_legacy_song_metadata(&mut diagnostics, &song);
+        assert_eq!(diagnostics["attempts"][0]["song"], json!({"title": "Current title", "artist": "Singer",
+            "source_url": "https://www.youtube.com/watch?v=eTplxWaAD8o"}));
+        assert_eq!(diagnostics["attempts"][1]["song"]["title"], "Previous title");
+        assert!(!diagnostics.to_string().contains("private/local/file.mp4"));
     }
 
     #[test]
@@ -185,6 +224,7 @@ mod tests {
         assert_eq!(attempts[0]["timestamp"], 6.0);
         assert_eq!(attempts[0]["events"].as_array().unwrap().len(), 2);
         assert_eq!(attempts[0]["lyrics_provider"], "lrclib");
+        assert_eq!(attempts[0]["song"], json!({"title": "test", "artist": "", "source_url": null}));
         assert_eq!(attempts[4]["timestamp"], 2.0);
     }
 }

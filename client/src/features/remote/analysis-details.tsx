@@ -27,6 +27,7 @@ type DiagnosticEvent = {
 };
 
 type Attempt = {
+  song?: { title: string; artist: string; source_url: string | null };
   timestamp: number;
   status: string;
   audio_duration: number;
