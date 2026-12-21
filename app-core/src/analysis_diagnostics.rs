@@ -11,6 +11,8 @@ use crate::{CacheDir, Song, library_db};
 
 const HISTORY_LIMIT: usize = 5;
 const EVENT_LIMIT: usize = 512;
+const EVENT_BYTES_LIMIT: usize = 16 * 1024;
+const TRACE_BYTES_LIMIT: usize = 512 * 1024;
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Clone)]
@@ -24,6 +26,7 @@ pub(crate) struct Trace {
 struct TraceEvents {
     entries: Vec<Value>,
     dropped: usize,
+    bytes: usize,
 }
 
 impl Trace {
@@ -52,7 +55,9 @@ impl Trace {
         }
         event["at_seconds"] = json!(self.elapsed());
         if let Ok(mut events) = self.events.lock() {
-            if events.entries.len() < EVENT_LIMIT {
+            let bytes = serde_json::to_vec(&event).map_or(EVENT_BYTES_LIMIT + 1, |value| value.len());
+            if events.entries.len() < EVENT_LIMIT && bytes <= EVENT_BYTES_LIMIT && events.bytes + bytes <= TRACE_BYTES_LIMIT {
+                events.bytes += bytes;
                 events.entries.push(event);
             } else {
                 events.dropped += 1;
@@ -127,6 +132,17 @@ pub fn load_analysis_diagnostics(hash: &str) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oversized_events_are_dropped_without_losing_later_decisions() {
+        let trace = Trace::new();
+        trace.event("quality", "oversized", "measured", json!({"data": "x".repeat(EVENT_BYTES_LIMIT)}));
+        trace.event("lyrics", "candidate", "selected", json!({"provider": "netease"}));
+        let events = trace.events.lock().unwrap();
+        assert_eq!(events.dropped, 1);
+        assert_eq!(events.entries.len(), 1);
+        assert_eq!(events.entries[0]["name"], "candidate");
+    }
 
     #[test]
     fn history_is_persistent_bounded_and_updates_the_same_attempt() {

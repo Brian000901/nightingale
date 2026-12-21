@@ -16,6 +16,7 @@ from transcribe import transcribe_vocals
 from align import align_lyrics
 
 
+@timed("stem_encoding")
 def convert_to_mp3(src, dest_mp3):
     encode_mp3_atomic(src, dest_mp3)
     os.remove(src)
@@ -133,7 +134,7 @@ def transcribe_or_align(
         timing = lyrics_data.get("timed_lyrics")
         event("lyrics", "candidate", "checking", provider=provider,
               timing=timing.get("format") if isinstance(timing, dict) else None,
-              lines=len(lyrics_data.get("lines", [])), variant=lyrics_data.get("lyrics_variant"))
+              lines=len(lyrics_data.get("lines", [])), variant=lyrics_data.get("lyrics_variant"), record=lyrics_data.get("lyrics_record"))
         if provider == "youtube_auto" or (isinstance(timing, dict)
                 and timing.get("format") in ("youtube_cc", "youtube_cc_lines") and provider != "youtube_manual"):
             # Older installations may still have a generated or unlabelled
@@ -261,6 +262,7 @@ def transcribe_or_align(
         if automatic_provider and (not result or not result.get("segments")):
             reason = alignment_error or f"{provider} alignment returned no usable lyric segments"
             event("lyrics", "candidate", "rejected", provider=provider, reason=reason)
+            event("lyrics", "asr_fallback", "started", provider=provider, reason=reason)
             try:
                 result = transcribe_vocals(vocals_path, audio_path, device,
                                            language_override=language_override, song_title=song_title,
@@ -275,6 +277,8 @@ def transcribe_or_align(
                 result[field] = lyrics_data[field]
         return result
 
+    if not short_edit_references:
+        event("lyrics", "asr_fallback", "started", reason="No supplied or accepted lyric reference available")
     return transcribe_vocals(
         vocals_path, audio_path, device,
         language_override=language_override,

@@ -365,11 +365,13 @@ def _provider_line_offset(segments, audio, language, device, cleanup):
     if len(candidates) > 24:
         candidates = [candidates[round(i * (len(candidates) - 1) / 23)] for i in range(24)]
     if len(candidates) < 2:
+        event("quality", "provider_anchor_consensus", "rejected", attempted=len(candidates), reason="Insufficient eligible anchor windows")
         return None
     aligned = align_with_fallback([window for _, window in candidates], audio, cjk.align_lang_code(language),
                                   align_device_for(device), cleanup, model_name=cjk.align_model_for(language))
     outputs = aligned.get("segments", [])
     if len(outputs) != len(candidates):
+        event("quality", "provider_anchor_consensus", "rejected", attempted=len(candidates), output_windows=len(outputs), reason="Anchor output count mismatch")
         return None
     observations = []
     for (segment, _), output in zip(candidates, outputs):
@@ -377,15 +379,19 @@ def _provider_line_offset(segments, audio, language, device, cleanup):
         if offset is not None:
             observations.append((segment["start"], offset))
     if len(observations) < 2:
+        event("quality", "provider_anchor_consensus", "rejected", attempted=len(candidates), observations=observations, reason="Insufficient acoustic matches")
         return None
     consensus = max(([item for item in observations if abs(item[1] - offset) <= 0.75]
                      for _, offset in observations),
                     key=lambda group: (len(group), group[-1][0] - group[0][0]))
     required = min(3, len(candidates))
-    if len(consensus) < required or consensus[-1][0] - consensus[0][0] < duration * 0.35:
+    spread = consensus[-1][0] - consensus[0][0]
+    if len(consensus) < required or spread < duration * 0.35:
+        event("quality", "provider_anchor_consensus", "rejected", attempted=len(candidates), matched=len(consensus),
+              required=required, spread_seconds=spread, observations=observations, reason="Insufficient distributed consensus")
         return None
     offset = statistics.median(item[1] for item in consensus)
-    event("quality", "provider_anchor_consensus", "accepted", matched=len(consensus), attempted=len(candidates), offset_seconds=offset)
+    event("quality", "provider_anchor_consensus", "accepted", matched=len(consensus), attempted=len(candidates), offset_seconds=offset, spread_seconds=spread, observations=observations, consensus=consensus)
     print(f"[nightingale:LOG] Provider lyric timing corroborated by {len(consensus)}/{len(candidates)} "
           f"acoustic anchors (offset={offset:+.2f}s)", flush=True)
     return offset
@@ -426,6 +432,10 @@ def calibrate_line_windows(payload, vocals_path, device, language_override=None,
             start = round(max(0.0, segment["start"] + offset), 3)
             end = round(min(duration, max(start + 0.05, segment["end"] + offset)), 3)
             windows.append({"start": start, "end": end})
+        from diagnostics import bounded_indices
+        event("quality", "provider_line_windows", "calibrated", offset_seconds=offset, lines=len(windows),
+              samples=[{"index": i, "source": [segments[i]["start"], segments[i]["end"]],
+                        "corrected": [windows[i]["start"], windows[i]["end"]]} for i in bounded_indices(len(windows))])
         progress(78, f"Lyric line windows calibrated ({offset:+.2f}s offset)")
         return windows
     except Exception as error:

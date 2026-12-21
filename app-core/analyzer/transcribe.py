@@ -8,7 +8,7 @@ import unicodedata
 from difflib import SequenceMatcher
 
 import cjk
-from diagnostics import event, timed
+from diagnostics import event, timed, enabled, mixed_timing, word_timing_summary
 from audio import load_audio, ALIGNMENT_SAMPLE_RATE, detect_vocal_region, highpass_filter, normalize_rms, confidently_instrumental, sparse_vocal_leakage
 from gpu import hard_free_gpu
 from hallucination import is_hallucination, remove_hallucinated_words
@@ -57,15 +57,20 @@ def transcribe_vocals(
         event("instrumental", "vocal_energy", "skipped", reason="Forced transcription")
     progress(56, "Detecting vocal region...")
     references = None
+    references_complete = False
+    attempted = set()
     if short_edit_references and short_edit_lyrics_output:
         import short_edit
-        if os.path.isfile(short_edit_references):
-            references = short_edit.wait_for_references(short_edit_references, timeout=0)
-            verified = short_edit.verify_recording_excerpt(references, original_audio_path, duration_secs, language_override)
-            if verified is not None:
-                verified = short_edit.refine_recording_excerpt(verified, full_audio, device, pre_align_cleanup)
-                short_edit.cache_recording_excerpt(short_edit_lyrics_output, verified)
-                return verified
+        references_complete = os.path.isfile(short_edit_references)
+        references = short_edit.wait_for_references(short_edit_references, timeout=0)
+        attempted = {_reference_identity(reference) for reference in references if isinstance(reference, dict)}
+        verified = short_edit.verify_recording_excerpt(references, original_audio_path, duration_secs, language_override)
+        if verified is not None:
+            verified = short_edit.refine_recording_excerpt(verified, full_audio, device, pre_align_cleanup)
+            short_edit.cache_recording_excerpt(short_edit_lyrics_output, verified)
+            return verified
+        event("lyrics", "short_edit_asr", "started", reason="No verified excerpt available before transcription",
+              references_available=len(references), lookup_complete=references_complete)
     vocal_start, vocal_end = detect_vocal_region(full_audio)
     start_sample = int(vocal_start * ALIGNMENT_SAMPLE_RATE)
     audio = full_audio[start_sample:int(vocal_end * ALIGNMENT_SAMPLE_RATE)]
@@ -86,19 +91,24 @@ def transcribe_vocals(
         if checked is not None:
             return checked
     if short_edit_references and short_edit_lyrics_output:
-        if references is None:
-            references = short_edit.wait_for_references(short_edit_references)
-            verified = short_edit.verify_recording_excerpt(references, original_audio_path, duration_secs, language_override)
-            if verified is not None:
-                verified = short_edit.refine_recording_excerpt(verified, full_audio, device, pre_align_cleanup)
-                short_edit.cache_recording_excerpt(short_edit_lyrics_output, verified)
-                return verified
+        if not references_complete:
+            references = short_edit.wait_for_references(short_edit_references) or references
+            new_references = [reference for reference in references if isinstance(reference, dict)
+                              and _reference_identity(reference) not in attempted]
+            if new_references:
+                verified = short_edit.verify_recording_excerpt(new_references, original_audio_path, duration_secs, language_override)
+                if verified is not None:
+                    verified = short_edit.refine_recording_excerpt(verified, full_audio, device, pre_align_cleanup)
+                    short_edit.cache_recording_excerpt(short_edit_lyrics_output, verified)
+                    return verified
         if raw_segments:
             checked = _try_short_edit_lyrics(short_edit_references, short_edit_lyrics_output,
-                                             raw_segments, full_audio, language, duration_secs,
-                                             device, pre_align_cleanup)
+                                             raw_segments, full_audio, language, duration_secs, device,
+                                             pre_align_cleanup, references=references)
             if checked is not None:
                 return checked
+        event("lyrics", "short_edit_asr", "fallback", reason="No independently verified reference yielded usable lyrics",
+              references_available=len(references or []), recognized_segments=len(raw_segments))
     if weak_vocals and sum(ch.isalnum() for seg in raw_segments
                            if not is_hallucination(seg) and not _nonlexical_vocalization(seg.get("text", ""))
                            for ch in seg.get("text", "")) < 12:
@@ -112,6 +122,13 @@ def transcribe_vocals(
         print("[nightingale:LOG] No recognized vocals and only sparse stem leakage; using original mix", flush=True)
         result.update(language="unknown", no_stems=True)
     return result
+
+
+def _reference_identity(reference):
+    lines = reference.get("lines")
+    identity = tuple(reference.get(key) if isinstance(reference.get(key), str) else None
+                     for key in ("provider", "record_id", "reference_audio"))
+    return (*identity, tuple(line for line in lines if isinstance(line, str)) if isinstance(lines, list) else ())
 
 
 def _nonlexical_vocalization(text):
@@ -146,11 +163,12 @@ def _try_short_edit_lyrics(references_path, lyrics_output, raw_segments, full_au
             continue
         seen.add(key)
         match = short_edit.match_reference(lines, good, language)
+        fields = {"provider": reference.get("provider"), "record_id": reference.get("record_id"), "record": reference.get("record")}
         if match is None:
-            event("lyrics", "short_edit", "rejected", provider=reference.get("provider"), reason="Reference lyrics did not match recognized vocals")
+            event("lyrics", "short_edit", "rejected", **fields, reason="Reference lyrics did not match recognized vocals")
             continue
         selected, corrected, quality = match
-        event("lyrics", "short_edit", "accepted_for_alignment", provider=reference.get("provider"), matched_lines=len(selected), reference_lines=len(lines), text_match=quality)
+        event("lyrics", "short_edit", "accepted_for_alignment", **fields, matched_lines=len(selected), reference_lines=len(lines), text_match=quality)
         print(f"[nightingale:LOG] Short-edit reference {reference.get('provider', 'unknown')}: "
               f"selected {len(selected)}/{len(lines)} lines, confidence={quality:.0%}", flush=True)
         try:
@@ -165,17 +183,21 @@ def _try_short_edit_lyrics(references_path, lyrics_output, raw_segments, full_au
             if not os.path.exists(lyrics_output):
                 try:
                     short_edit.publish_verified_lyrics(lyrics_output, selected, reference.get("provider"),
-                                                       reference.get("variant", "short_edit"))
+                                                       reference.get("variant", "short_edit"), record_metadata=reference.get("record"))
                 except OSError as error:
                     print(f"[nightingale:LOG] Could not cache verified short-edit lyrics: {error}", flush=True)
             result["source"] = "lyrics"
             result["lyrics_provider"] = reference.get("provider")
             result["lyrics_variant"] = reference.get("variant", "short_edit")
+            output_lines = len(result.get("segments", []))
+            event("lyrics", "short_edit", "accepted", **fields, reference_lines=len(lines), matched_lines=len(selected),
+                  output_lines=output_lines, reason="Display segmentation or text normalization changed line count; existing text coverage check passed"
+                  if output_lines != len(selected) else "Verified excerpt retained its line count")
             return result
         except Exception as error:
             # Do not load another alignment model for each alternate provider
             # once acoustics reject the best text. Reuse original ASR instead.
-            event("lyrics", "short_edit", "fallback", provider=reference.get("provider"), reason=str(error)[:1000])
+            event("lyrics", "short_edit", "fallback", **fields, reason=str(error)[:1000])
             print(f"[nightingale:LOG] Short-edit alignment failed ({error}); using original ASR", flush=True)
             return None
     print("[nightingale:LOG] No full-version reference matched; using original ASR", flush=True)
@@ -598,8 +620,10 @@ def _align_mixed_japanese(raw_segments, audio, device, pre_align_cleanup, *, pre
                 end = min(chunk["end"], right + 0.35)
             if end - start >= 0.25:
                 en_inputs.append((part, {"text": part["text"], "start": start, "end": end}))
-    for (part, raw), aligned in zip(en_inputs, align_batch([item for _, item in en_inputs], "en")):
+    for window_index, ((part, raw), aligned) in enumerate(zip(en_inputs, align_batch([item for _, item in en_inputs], "en"))):
+        acoustic = word_timing_summary(aligned.get("words", []) if aligned else [], detail=True) if enabled() and window_index < 24 else None
         if not aligned or not anchored(aligned.get("words", [])):
+            mixed_timing(window_index, raw, part, acoustic, [], "rejected", "No anchored English words")
             continue
         _recover_dropped_words([raw], [aligned])
         words = remove_hallucinated_words(_interpolate_words([aligned]))
@@ -610,6 +634,7 @@ def _align_mixed_japanese(raw_segments, audio, device, pre_align_cleanup, *, pre
             word["start"] = max(left, word["start"])
             word["end"] = min(right, word["end"])
         words = [w for w in words if w["end"] > w["start"]]
+        corrected_reason = None
         active_spans = part.get("active_spans")
         if active_spans and len(words) >= 3:
             v_start, v_end = part["active_window"]
@@ -624,6 +649,8 @@ def _align_mixed_japanese(raw_segments, audio, device, pre_align_cleanup, *, pre
                     flush=True,
                 )
                 words = _redistribute_words_across_spans(words, active_spans)
+                corrected_reason = "Existing collapsed/early-burst recovery"
+        mixed_timing(window_index, raw, part, acoustic, words, "accepted" if words else "rejected", corrected_reason)
         if words:
             part["display"] = _build_segments(words, is_cjk=False)
     if preserve_reference:

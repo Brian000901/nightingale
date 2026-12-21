@@ -1,7 +1,7 @@
 use crate::analysis_diagnostics::Trace;
 use std::path::{Path, PathBuf};
 use std::collections::HashMap;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -1271,6 +1271,32 @@ impl LyricsSearchHints {
         }
     }
 
+    fn rejection_reason(&self, candidate: &LrclibCandidate) -> &'static str {
+        if self.acceptable(candidate) { return "Eligible candidate lost to ambiguous title or performer evidence"; }
+        if !self.duration.is_finite() || self.duration <= 0.0
+            || (!candidate.duration_unknown && (!candidate.duration_secs.is_finite() || candidate.duration_secs <= 0.0)) {
+            return "Invalid recording duration";
+        }
+        if !self.primary_title_matches(&candidate.track_name) { return "Title does not match the permitted recording spelling"; }
+        let artist = self.artist_matches(&candidate.artist_name);
+        if self.short_edit_fallback {
+            if candidate.instrumental { return "Instrumental cannot be a vocal reference"; }
+            if !candidate.duration_unknown && (candidate.duration_secs < self.duration + 15.0 || candidate.duration_secs < self.duration * 1.15) {
+                return "Recording is not sufficiently longer than the clip";
+            }
+            if version_label(strip_edit_tag(&candidate.track_name, full_edit_tag)) || short_edit_tag(strip_edit_tag(&candidate.track_name, full_edit_tag)) {
+                return "Incompatible recording version";
+            }
+            return "Insufficient performer or distinctive-title evidence for full-version reference";
+        }
+        if self.version_reference || self.remix_fallback { return "Incompatible version, instrumental, or insufficient performer evidence"; }
+        if candidate.instrumental { return "Instrumental metadata lacks matching artist or duration"; }
+        if candidate.duration_unknown { return if self.short_recording { "Unknown duration cannot establish the short recording" } else { "Unknown duration without matching performer" }; }
+        if !artist && !self.vocal_credits.is_empty() { return "Performer does not match vocal credits"; }
+        if artist { return "Recording duration differs from requested version"; }
+        "Duration or title evidence insufficient without matching performer"
+    }
+
     fn best<'a>(&self, results: &'a [LrclibCandidate]) -> Option<&'a LrclibCandidate> {
         // If both title/artist orientations have corroborated matches, neither
         // orientation is safe to choose automatically, regardless of ranking.
@@ -1459,7 +1485,7 @@ pub(crate) fn lrclib_candidates(song: &Song) -> Vec<LrclibCandidate> {
     let cancel = AtomicBool::new(false);
     let agent = lyrics_agent();
     let (mut records, mut references) =
-        search_provider(LyricsProvider::Lrclib, &agent, &hints, &queries, &cancel, Instant::now(), None);
+        search_provider(LyricsProvider::Lrclib, &agent, &hints, &queries, &cancel, Instant::now(), None, None);
     records.append(&mut references);
     records.sort_by_key(|record| std::cmp::Reverse(hints.score(&record.candidate)));
     records.into_iter().map(|r| r.candidate).collect()
@@ -1842,74 +1868,193 @@ pub(crate) enum AutomaticLyrics {
 pub(crate) struct ShortEditSearch {
     hints: LyricsSearchHints,
     queries: Vec<SearchQuery>,
-    prepared: Option<(LyricsProvider, FetchedLyrics)>,
+    prepared: Vec<(LyricsProvider, FetchedLyrics)>,
+    full_lookup: bool,
+    lookup_reason: &'static str,
+    memo: Arc<LookupMemo>,
 }
 
 pub(crate) struct PendingShortEdit {
-    // Keep the unique per-job directory alive while Python may read it.
-    _dir: std::sync::Arc<crate::online_import::TempDirGuard>,
+    // The worker owns a second guard until its bounded in-flight request exits.
+    _dir: Arc<crate::online_import::TempDirGuard>,
     pub path: PathBuf,
+    cancel: Arc<AtomicBool>,
+    worker: Option<std::thread::JoinHandle<()>>,
+    trace: Trace,
+}
+
+impl Drop for PendingShortEdit {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        if let Some(worker) = self.worker.take() {
+            if worker.is_finished() { let _ = worker.join(); }
+            else {
+                self.trace.event("lyrics", "short_edit_lookup", "cancel_requested", serde_json::json!({"reason": "Analysis ended; outstanding bounded request will release temporary files", "background": true}));
+            }
+        }
+    }
+}
+
+fn reference_payload(provider: LyricsProvider, found: FetchedLyrics, hints: &LyricsSearchHints) -> serde_json::Value {
+    let eligible = hints.short_edit_fallback && provider == LyricsProvider::Netease
+        && found.metadata["duration"].as_f64().is_some_and(|duration| duration >= hints.duration + 15.0 && duration >= hints.duration * 1.15);
+    serde_json::json!({"provider": provider.provenance(), "record_id": found.record_id,
+        "record": found.metadata, "lines": found.lines, "variant": if hints.version_reference { "remix_original" } else { "short_edit" },
+        "same_recording": eligible, "timing": found.timing})
+}
+
+fn merge_reference(candidates: &mut Vec<serde_json::Value>, candidate: serde_json::Value) {
+    if let Some(existing) = candidates.iter_mut().find(|existing| existing["provider"] == candidate["provider"]
+        && existing["record_id"] == candidate["record_id"] && existing["lines"] == candidate["lines"]) {
+        if existing["timing"].is_null() && !candidate["timing"].is_null() { *existing = candidate; }
+        else if existing["reference_audio"].is_null() && !candidate["reference_audio"].is_null() {
+            existing["reference_audio"] = candidate["reference_audio"].clone();
+        }
+        return;
+    }
+    candidates.push(candidate);
+    candidates.sort_by_key(|value| match value["provider"].as_str() { Some("netease") => 0, Some("lrclib") => 1, _ => 2 });
+}
+
+fn publish_references(path: &Path, candidates: &[serde_json::Value], trace: &Trace) {
+    let temp = path.with_extension("tmp");
+    let result = serde_json::to_vec(candidates).map_err(std::io::Error::other)
+        .and_then(|bytes| std::fs::write(&temp, bytes))
+        .and_then(|()| std::fs::rename(&temp, path));
+    if let Err(error) = result {
+        trace.event("lyrics", "reference_publish", "failed", serde_json::json!({"reason": error.to_string()}));
+        warn!("[lyrics] Short-edit reference lookup could not publish result: {error}");
+    }
+}
+
+fn prepare_reference_audio(candidates: &mut [serde_json::Value], directory: &Path, cancel: &AtomicBool, trace: &Trace, memo: &LookupMemo) -> bool {
+    // One prioritized NetEase recording, and only a timing type supported by
+    // the existing waveform verifier. Downloading never establishes identity.
+    let candidate = candidates.iter_mut().find(|candidate| candidate["provider"] == "netease"
+        && candidate["same_recording"] == true && matches!(candidate["timing"]["format"].as_str(), Some("provider_line_windows" | "yrc")));
+    if let Some(candidate) = candidate {
+        if let Some(id) = candidate["record_id"].as_str() {
+            match fetch_reference_audio(LyricsProvider::Netease, id, directory, cancel, trace, memo) {
+                Ok(path) => candidate["reference_audio"] = serde_json::json!(path),
+                Err(failure) => return failure == ReferenceAudioFailure::Unavailable,
+            }
+        }
+    } else {
+        trace.event("lyrics", "reference_audio", "skipped", serde_json::json!({"reason": "No eligible NetEase full-recording candidate with compatible timing", "background": true}));
+    }
+    false
 }
 
 impl ShortEditSearch {
     pub(crate) fn start(self, cache: &CacheDir, trace: &Trace) -> Option<PendingShortEdit> {
-        let trace = trace.clone();
-        trace.event("lyrics", "short_edit_lookup", "started", serde_json::json!({}));
-        let dir = std::sync::Arc::new(
-            crate::online_import::TempDirGuard::new_in(&cache.path, "short_edit_lyrics").ok()?);
+        let worker_trace = trace.clone();
+        let dir = match crate::online_import::TempDirGuard::new_in(&cache.path, "short_edit_lyrics") {
+            Ok(dir) => Arc::new(dir),
+            Err(error) => {
+                trace.event("lyrics", "short_edit_lookup", "failed", serde_json::json!({"reason": error.to_string()}));
+                return None;
+            }
+        };
         let path = dir.path().join("references.json");
+        let partial = dir.path().join("references.partial.json");
         let worker_dir = dir.clone();
         let worker_path = path.clone();
-        // Search all providers concurrently. Preserve provider priority
-        // at verification time, rather than cancelling the lower candidates.
-        let _worker = std::thread::Builder::new().name("short-edit-lyrics".into()).spawn(move || {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = cancel.clone();
+        let ShortEditSearch { hints, queries, prepared, full_lookup, lookup_reason, memo } = self;
+        if memo.cancelled(&cancel) { return None; }
+        let mut candidates = Vec::new();
+        for (provider, found) in prepared {
+            trace.event("lyrics", "reference_candidate", "retained", serde_json::json!({"provider": provider.provenance(), "record": found.metadata, "lines": found.lines.len(), "has_timing": found.timing.is_some()}));
+            merge_reference(&mut candidates, reference_payload(provider, found, &hints));
+        }
+        if !candidates.is_empty() { publish_references(&partial, &candidates, trace); }
+        trace.event("lyrics", "short_edit_lookup", "started", serde_json::json!({"background": true, "prepared_references": candidates.len(), "full_lookup": full_lookup, "reason": lookup_reason}));
+        let worker = std::thread::Builder::new().name("short-edit-lyrics".into()).spawn(move || {
+            let trace = &worker_trace;
+            let cancel = &*worker_cancel;
             let started = Instant::now();
-            let cancel = AtomicBool::new(false);
-            let ShortEditSearch { hints, queries, prepared } = self;
-            let variant = if hints.version_reference { "remix_original" } else { "short_edit" };
-            let candidates = if let Some((provider, found)) = prepared {
-                let mut candidate = serde_json::json!({"provider": provider.provenance(), "lines": found.lines,
-                    "variant": variant, "same_recording": true, "timing": found.timing});
-                if found.timing.is_some()
-                    && let Some(path) = fetch_reference_audio(provider, &found.record_id, worker_dir.path())
-                {
-                    candidate["reference_audio"] = serde_json::json!(path);
-                } else {
-                    info!(?provider, "[lyrics] Reference audio unavailable; retaining text-only verification");
-                }
-                vec![candidate]
-            } else { std::thread::scope(|scope| {
-                let hints = &hints;
-                let queries = &queries;
-                let cancel = &cancel;
-                let trace = &trace;
-                [LyricsProvider::Netease, LyricsProvider::Lrclib, LyricsProvider::Utaten]
-                    .into_iter()
-                    .map(|provider| (provider, scope.spawn(move || {
+            if full_lookup {
+                trace.event("lyrics", "full_version_search", "started", serde_json::json!({"background": true, "prepared_references": candidates.len(), "reason": lookup_reason}));
+                std::thread::scope(|scope| {
+                    let hints = &hints;
+                    let queries = &queries;
+                    let memo = &*memo;
+                    let workers = [LyricsProvider::Netease, LyricsProvider::Lrclib, LyricsProvider::Utaten].map(|provider| (provider, scope.spawn(move || {
                         if hints.version_reference && provider == LyricsProvider::Lrclib {
-                            return lrclib_version_references(hints, queries, cancel, trace);
+                            return lrclib_version_references(hints, queries, cancel, trace, memo);
                         }
-                        match fetch_provider(provider, hints, queries, cancel, trace) {
-                            Some(FoundLyrics::Lines(FetchedLyrics { lines, .. })) => vec![lines],
+                        match fetch_provider(provider, hints, queries, cancel, trace, memo) {
+                            Some(FoundLyrics::Lines(found) | FoundLyrics::Reference(found)) => vec![found],
                             _ => Vec::new(),
                         }
-                    })))
-                    .collect::<Vec<_>>().into_iter().flat_map(|(provider, worker)| {
-                        worker.join().unwrap_or_default().into_iter().map(move |lines|
-                            serde_json::json!({"provider": provider.provenance(), "lines": lines, "variant": variant}))
-                    }).collect::<Vec<_>>()
-            }) };
-            trace.event("lyrics", "short_edit_lookup", "completed", serde_json::json!({"seconds": started.elapsed().as_secs_f64(), "candidates": candidates.len()}));
-            let tmp = worker_dir.path().join("references.tmp");
-            let result = serde_json::to_vec(&candidates).map_err(std::io::Error::other)
-                .and_then(|bytes| std::fs::write(&tmp, bytes))
-                .and_then(|()| std::fs::rename(&tmp, &worker_path));
-            if let Err(e) = result { warn!("[lyrics] Short-edit reference lookup could not publish result: {e}"); }
-        }).map_err(|e| warn!("[lyrics] Could not start short-edit lookup: {e}")).ok()?;
-        Some(PendingShortEdit { _dir: dir, path })
+                    })));
+                    for (provider, worker) in workers {
+                        let mut alternate = None;
+                        let found_candidates = match worker.join() {
+                            Ok(found) => found,
+                            Err(_) => {
+                                trace.event("lyrics", "full_version_search", "failed", serde_json::json!({"provider": provider.provenance(), "reason": "Provider worker panicked"}));
+                                Vec::new()
+                            }
+                        };
+                        for mut found in found_candidates {
+                            if memo.cancelled(cancel) { break; }
+                            trace.event("lyrics", "reference_candidate", "collected", serde_json::json!({"provider": provider.provenance(), "record": found.metadata, "lines": found.lines.len(), "has_timing": found.timing.is_some()}));
+                            alternate = found.alternate_record.take();
+                            merge_reference(&mut candidates, reference_payload(provider, found, hints));
+                        }
+                        if memo.cancelled(cancel) { continue; }
+                        if !candidates.is_empty() { publish_references(&partial, &candidates, trace); }
+                        if provider == LyricsProvider::Netease {
+                            let unavailable = prepare_reference_audio(&mut candidates, worker_dir.path(), cancel, trace, memo);
+                            if unavailable && !memo.cancelled(cancel) && let Some(record) = alternate
+                                && let Some(found) = fetch_alternate_reference(&record, memo, trace) {
+                                trace.event("lyrics", "reference_candidate", "collected", serde_json::json!({"provider": provider.provenance(), "record": found.metadata, "lines": found.lines.len(), "has_timing": found.timing.is_some()}));
+                                let mut candidate = reference_payload(provider, found, hints);
+                                // Preserve the fetched text even if the public media endpoint fails.
+                                merge_reference(&mut candidates, candidate.clone());
+                                publish_references(&partial, &candidates, trace);
+                                prepare_reference_audio(std::slice::from_mut(&mut candidate), worker_dir.path(), cancel, trace, memo);
+                                merge_reference(&mut candidates, candidate);
+                            }
+                            if !memo.cancelled(cancel) && !candidates.is_empty() { publish_references(&partial, &candidates, trace); }
+                        }
+                    }
+                });
+                trace.event("lyrics", "full_version_search", if memo.cancelled(cancel) { "cancelled" } else { "completed" }, serde_json::json!({"seconds": started.elapsed().as_secs_f64(), "background": true, "candidates": candidates.len()}));
+            } else {
+                trace.event("lyrics", "full_version_search", "skipped", serde_json::json!({"reason": lookup_reason, "background": true}));
+                if !memo.cancelled(cancel) { prepare_reference_audio(&mut candidates, worker_dir.path(), cancel, trace, &memo); }
+            }
+            if !memo.cancelled(cancel) { publish_references(&worker_path, &candidates, trace); }
+            trace.event("lyrics", "short_edit_lookup", if memo.cancelled(cancel) { "cancelled" } else { "completed" }, serde_json::json!({"seconds": started.elapsed().as_secs_f64(), "background": true, "candidates": candidates.len()}));
+        });
+        let worker = match worker {
+            Ok(worker) => Some(worker),
+            Err(error) => {
+                trace.event("lyrics", "short_edit_lookup", "failed", serde_json::json!({"reason": error.to_string()}));
+                // The initial snapshot, if any, is still usable by Python.
+                if !dir.path().join("references.partial.json").is_file() { publish_references(&path, &[], trace); }
+                None
+            }
+        };
+        Some(PendingShortEdit { _dir: dir, path, cancel, worker, trace: trace.clone() })
     }
 }
-pub(crate) fn fetch_automatic_lyrics(song: &Song, cache: &CacheDir, vocals_language: Option<&str>, trace: &Trace) -> Option<AutomaticLyrics> {
+fn prepared_reference_search(hints: LyricsSearchHints, title: &str, artist: &str, track: Option<&str>,
+    prepared: Vec<(LyricsProvider, FetchedLyrics)>, memo: Arc<LookupMemo>) -> Option<ShortEditSearch> {
+    let additional = hints.longer_remix_hints()
+        .or_else(|| hints.short_edit_hints(title, artist, track))
+        .or_else(|| hints.version_reference_hints(title));
+    let full_lookup = additional.is_some();
+    let hints = additional.unwrap_or(hints);
+    let queries = hints.search_queries(hints.titles.first()?, artist);
+    Some(ShortEditSearch { hints, queries, prepared, full_lookup, lookup_reason: if full_lookup { "Retained references do not preclude eligible full-version candidates" } else { "No eligible short-edit or version-reference hints" }, memo })
+}
+
+pub(crate) fn fetch_automatic_lyrics(song: &Song, cache: &CacheDir, vocals_language: Option<&str>, trace: &Trace, job_cancel: &Arc<AtomicBool>) -> Option<AutomaticLyrics> {
+    if job_cancel.load(Ordering::Relaxed) { return None; }
     let existing = cache.lyrics_path(&song.file_hash);
     let explicit_instrumental = matches!(&song.origin, SongOrigin::OnlineVideo { .. })
         && instrumental_video_title(&song.title);
@@ -1947,7 +2092,7 @@ pub(crate) fn fetch_automatic_lyrics(song: &Song, cache: &CacheDir, vocals_langu
                 info!("[lyrics] Discarding rejected YouTube caption cache");
             }
         } else {
-            trace.event("lyrics", "cache", "hit", serde_json::json!({"provider": provider.unwrap_or("provided")}));
+            trace.event("lyrics", "cache", "hit", serde_json::json!({"provider": provider.unwrap_or("provided"), "record": value.get("lyrics_record")}));
             return Some(AutomaticLyrics::Lyrics(existing));
         }
     }
@@ -1959,6 +2104,7 @@ pub(crate) fn fetch_automatic_lyrics(song: &Song, cache: &CacheDir, vocals_langu
     }
     let caption_started = Instant::now();
     let captions = crate::youtube_captions::YoutubeCaptions::probe(song, caption_language);
+    if job_cancel.load(Ordering::Relaxed) { return None; }
     let track = captions.as_ref().and_then(|c| c.track_title.as_deref());
     let credits = captions.as_ref().map(|c| c.vocal_credits.as_slice()).unwrap_or_default();
     let recording_artists = captions.as_ref().map(|c| c.music_artists.as_slice()).unwrap_or_default();
@@ -1968,6 +2114,7 @@ pub(crate) fn fetch_automatic_lyrics(song: &Song, cache: &CacheDir, vocals_langu
         .with_vocal_credits(credits)
         .with_short_edit_track(&song.title, track);
     if let Some(payload) = captions.as_ref().and_then(|captions| captions.download_payload(cache)) {
+        if job_cancel.load(Ordering::Relaxed) { return None; }
         let path = cache.lyrics_path(&song.file_hash);
         if write_song_json_atomic(cache, &path, &payload).is_ok() {
             trace.event("lyrics", "provider_lookup", "selected", serde_json::json!({"provider": "youtube_manual", "seconds": caption_started.elapsed().as_secs_f64()}));
@@ -1978,42 +2125,45 @@ pub(crate) fn fetch_automatic_lyrics(song: &Song, cache: &CacheDir, vocals_langu
         trace.event("lyrics", "provider_lookup", "no_usable_caption", serde_json::json!({"provider": "youtube_manual", "seconds": caption_started.elapsed().as_secs_f64(), "requested_language": caption_language}));
     }
     let queries = hints.search_queries(&song.title, &song.artist);
-    if let Some((provider, found)) = parallel_lyrics(&hints, &queries, trace) {
-        match found {
-            FoundLyrics::Reference(found) => {
-                return Some(AutomaticLyrics::ShortEdit(ShortEditSearch {
-                    hints, queries, prepared: Some((provider, found)),
-                }));
-            }
-            found => {
-                if let Some(result) = cache_provider_lyrics(song, cache, provider, found, false) {
-                    return Some(result);
-                }
-            }
+    let memo = Arc::new(LookupMemo { job_cancel: Some(job_cancel.clone()), ..LookupMemo::default() });
+    let (direct, mut prepared) = parallel_lyrics(&hints, &queries, trace, &memo);
+    if job_cancel.load(Ordering::Relaxed) { return None; }
+    if let Some((provider, found)) = direct {
+        if let Some(result) = cache_provider_lyrics(song, cache, provider, found, false) {
+            return Some(result);
         }
+    }
+    if !prepared.is_empty() {
+        return prepared_reference_search(hints, &song.title, &song.artist, track, prepared, memo)
+            .map(AutomaticLyrics::ShortEdit);
     }
     if let Some(longer) = hints.longer_remix_hints() {
         let queries = longer.search_queries(longer.titles.first()?, "");
-        if let Some((provider, FoundLyrics::Lines(found))) = parallel_lyrics(&longer, &queries, trace) {
+        let (direct, references) = parallel_lyrics(&longer, &queries, trace, &memo);
+        if job_cancel.load(Ordering::Relaxed) { return None; }
+        prepared.extend(references);
+        if let Some((provider, FoundLyrics::Lines(found))) = direct {
+            prepared.push((provider, found));
             return Some(AutomaticLyrics::ShortEdit(ShortEditSearch {
-                hints: longer, queries, prepared: Some((provider, found)),
+                hints: longer, queries, prepared, full_lookup: false, lookup_reason: "Longer-version lookup already completed", memo,
             }));
         }
     }
     if let Some(original) = hints.original_remix_hints() {
         let queries = original.search_queries(original.titles.first()?, "");
-        if let Some((provider, found)) = parallel_lyrics(&original, &queries, trace) {
-            if let Some(result) = cache_provider_lyrics(
-                song, cache, provider, found, true,
-            ) {
-                return Some(result);
-            }
-        }
+        let (direct, references) = parallel_lyrics(&original, &queries, trace, &memo);
+        if job_cancel.load(Ordering::Relaxed) { return None; }
+        prepared.extend(references);
+        if let Some((provider, found)) = direct
+            && let Some(result) = cache_provider_lyrics(song, cache, provider, found, true) { return Some(result); }
     }
-    let hints = hints.short_edit_hints(&song.title, &song.artist, track)
-        .or_else(|| hints.version_reference_hints(&song.title))?;
+    let additional = hints.short_edit_hints(&song.title, &song.artist, track)
+        .or_else(|| hints.version_reference_hints(&song.title));
+    let full_lookup = additional.is_some();
+    if !full_lookup && prepared.is_empty() { return None; }
+    let hints = additional.unwrap_or(hints);
     let queries = hints.search_queries(hints.titles.first()?, &song.artist);
-    Some(AutomaticLyrics::ShortEdit(ShortEditSearch { hints, queries, prepared: None }))
+    Some(AutomaticLyrics::ShortEdit(ShortEditSearch { hints, queries, prepared, full_lookup, lookup_reason: if full_lookup { "Eligible short-edit or version-reference hints" } else { "No eligible additional full-version hints" }, memo }))
 }
 
 // NetEase's public web endpoints are informal, so a timeout, denial, bad
@@ -2374,6 +2524,7 @@ impl LyricsProvider {
     }
 }
 
+#[derive(Clone)]
 struct SearchRecord {
     id: String,
     candidate: LrclibCandidate,
@@ -2384,24 +2535,85 @@ struct FetchedLyrics {
     lines: Vec<String>,
     timing: Option<serde_json::Value>,
     record_id: String,
+    metadata: serde_json::Value,
+    alternate_record: Option<SearchRecord>,
 }
 
-fn fetch_reference_audio(provider: LyricsProvider, id: &str, directory: &Path) -> Option<PathBuf> {
-    // Only an exact, longer recording from the public NetEase endpoint is
-    // useful here. This is temporary verification audio, never a library import.
-    if provider != LyricsProvider::Netease || id.is_empty() || !id.bytes().all(|c| c.is_ascii_digit()) {
-        return None;
+fn record_metadata(record: &SearchRecord) -> serde_json::Value {
+    let candidate = &record.candidate;
+    serde_json::json!({"record_id": record.id, "track": candidate.track_name.chars().take(200).collect::<String>(),
+        "artist": candidate.artist_name.chars().take(200).collect::<String>(),
+        "duration": (!candidate.duration_unknown).then_some(candidate.duration_secs),
+        "timing_type": record.timing.as_ref().and_then(|t| t["format"].as_str())
+            .or_else(|| candidate.synced_lyrics.as_ref().map(|_| "lrc"))})
+}
+
+fn fetched_lyrics(record: &SearchRecord, lines: Vec<String>, timing: Option<serde_json::Value>) -> FetchedLyrics {
+    let mut metadata = record_metadata(record);
+    if let Some(format) = timing.as_ref().and_then(|t| t["format"].as_str()) {
+        metadata["timing_type"] = serde_json::json!(format);
     }
-    let agent = ureq::Agent::new_with_config(ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(15))).build());
-    let url = format!("https://music.163.com/song/media/outer/url?id={id}.mp3");
-    let response = provider_request(provider, &agent, &url).ok()?;
-    if !response.headers().get("content-type").and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.starts_with("audio/")) { return None; }
-    let bytes = response.into_body().with_config().limit(16 * 1024 * 1024).read_to_vec().ok()?;
-    let path = directory.join("reference.mp3");
-    std::fs::write(&path, bytes).ok()?;
-    Some(path)
+    FetchedLyrics { lines, timing, record_id: record.id.clone(), metadata, alternate_record: None }
+}
+
+// Job-local reuse of successful requests across normal and full-version
+// searches. Cache raw records, not decisions made with the earlier hints.
+#[derive(Default)]
+struct LookupMemo {
+    searches: Mutex<HashMap<String, Vec<SearchRecord>>>,
+    details: Mutex<HashMap<String, serde_json::Value>>,
+    blocked_providers: Mutex<HashMap<&'static str, u16>>,
+    job_cancel: Option<Arc<AtomicBool>>,
+}
+
+impl LookupMemo {
+    fn cancelled(&self, local: &AtomicBool) -> bool {
+        local.load(Ordering::Relaxed) || self.job_cancel.as_ref().is_some_and(|flag| flag.load(Ordering::Relaxed))
+    }
+
+    fn blocked_status(&self, provider: LyricsProvider) -> Option<u16> {
+        self.blocked_providers.lock().ok()?.get(provider.provenance()).copied()
+    }
+
+    fn remember_denial(&self, provider: LyricsProvider, error: &ureq::Error) {
+        if let ureq::Error::StatusCode(status @ (401 | 403 | 429)) = error
+            && let Ok(mut blocked) = self.blocked_providers.lock() {
+            blocked.insert(provider.provenance(), *status);
+        }
+    }
+}
+
+#[derive(PartialEq, Eq)]
+enum ReferenceAudioFailure { Unavailable, Failed }
+
+fn fetch_reference_audio(provider: LyricsProvider, id: &str, directory: &Path,
+    cancel: &AtomicBool, trace: &Trace, memo: &LookupMemo) -> Result<PathBuf, ReferenceAudioFailure> {
+    let started = Instant::now();
+    if provider != LyricsProvider::Netease || id.is_empty() || !id.bytes().all(|c| c.is_ascii_digit()) {
+        return Err(ReferenceAudioFailure::Failed);
+    }
+    if memo.cancelled(cancel) { return Err(ReferenceAudioFailure::Failed); }
+    trace.event("lyrics", "reference_audio", "started", serde_json::json!({"provider": provider.provenance(), "record_id": id, "background": true}));
+    let result = (|| -> Result<PathBuf, (String, ReferenceAudioFailure)> {
+        let agent = ureq::Agent::new_with_config(ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(15))).build());
+        let url = format!("https://music.163.com/song/media/outer/url?id={id}.mp3");
+        let response = provider_request(provider, &agent, &url).map_err(|e| { let unavailable = matches!(e, ureq::Error::StatusCode(404)); (e.to_string(), if unavailable { ReferenceAudioFailure::Unavailable } else { ReferenceAudioFailure::Failed }) })?;
+        let content_type = response.headers().get("content-type").and_then(|v| v.to_str().ok());
+        if !content_type.is_some_and(|v| v.starts_with("audio/")) {
+            return Err((format!("Provider did not return audio (content type: {})", content_type.unwrap_or("unknown").chars().take(80).collect::<String>()), ReferenceAudioFailure::Unavailable));
+        }
+        let bytes = response.into_body().with_config().limit(16 * 1024 * 1024).read_to_vec().map_err(|e| (e.to_string(), ReferenceAudioFailure::Failed))?;
+        if bytes.is_empty() { return Err(("Provider returned empty audio".into(), ReferenceAudioFailure::Unavailable)); }
+        if memo.cancelled(cancel) { return Err(("Analysis ended".into(), ReferenceAudioFailure::Failed)); }
+        let path = directory.join(format!("reference-{id}.mp3"));
+        std::fs::write(&path, bytes).map_err(|e| (e.to_string(), ReferenceAudioFailure::Failed))?;
+        Ok(path)
+    })();
+    trace.event("lyrics", "reference_audio", if result.is_ok() { "completed" } else if memo.cancelled(cancel) { "cancelled" } else { "failed" },
+        serde_json::json!({"provider": provider.provenance(), "record_id": id, "seconds": started.elapsed().as_secs_f64(), "background": true,
+            "reason": result.as_ref().err().map(|(error, _)| error.chars().take(300).collect::<String>())}));
+    result.map_err(|(_, unavailable)| unavailable)
 }
 
 enum FoundLyrics {
@@ -2484,41 +2696,66 @@ fn search_records(provider: LyricsProvider, value: serde_json::Value) -> Vec<Sea
 }
 
 fn search_provider(provider: LyricsProvider, agent: &ureq::Agent, hints: &LyricsSearchHints,
-    queries: &[SearchQuery], cancel: &AtomicBool, started: Instant, trace: Option<&Trace>) -> (Vec<SearchRecord>, Vec<SearchRecord>)
+    queries: &[SearchQuery], cancel: &AtomicBool, started: Instant, trace: Option<&Trace>, memo: Option<&LookupMemo>) -> (Vec<SearchRecord>, Vec<SearchRecord>)
 {
     let mut results: Vec<SearchRecord> = Vec::new();
     let mut references: Vec<SearchRecord> = Vec::new();
     let mut seen = Vec::new();
+    let mut cache_hits = 0;
+    let mut network_requests = 0;
+    let mut network_seconds = 0.0;
+    let mut blocked_requests = 0;
     // The reverse keyword and structured query precede the primary structured
     // query; do not accept an early hit before checking both orientations.
     let orientation_queries = if hints.reverse_pair.is_some() { 4 } else { 1 };
     for (index, query) in queries.iter().enumerate() {
-        if cancel.load(Ordering::Relaxed) || started.elapsed() >= Duration::from_secs(18) { break; }
+        if memo.map_or_else(|| cancel.load(Ordering::Relaxed), |memo| memo.cancelled(cancel)) || started.elapsed() >= Duration::from_secs(18) { break; }
         if provider == LyricsProvider::Utaten && seen.len() >= orientation_queries.max(3) { break; }
         let url = provider.search_url(query);
         if seen.contains(&url) { continue; }
         seen.push(url.clone());
-        info!(?provider, "[lyrics] Searching: {}", query.keyword());
-        let fetched_records = if provider == LyricsProvider::Utaten {
-            match provider_html(provider, agent, &url) {
-                Ok(html) => utaten_search_records(&html),
-                Err(e) => {
-                    if let Some(trace) = trace { trace.event("lyrics", "provider_request", "error", serde_json::json!({"provider": provider.provenance(), "reason": e.to_string()})); }
-                    warn!(?provider, "[lyrics] Search request failed: {e}");
-                    if search_try_next_query(&e) { continue; }
-                    break;
-                }
-            }
+        let cached = memo.and_then(|memo| memo.searches.lock().ok()?.get(&url).cloned());
+        let fetched_records = if let Some(records) = cached {
+            cache_hits += 1;
+            records
         } else {
-            match provider_json(provider, agent, &url) {
-                Ok(value) => search_records(provider, value),
-                Err(e) => {
-                    if let Some(trace) = trace { trace.event("lyrics", "provider_request", "error", serde_json::json!({"provider": provider.provenance(), "reason": e.to_string()})); }
-                    warn!(?provider, "[lyrics] Search request failed: {e}");
-                    if search_try_next_query(&e) { continue; }
+            if memo.and_then(|memo| memo.blocked_status(provider)).is_some() {
+                blocked_requests += 1;
+                continue;
+            }
+            network_requests += 1;
+            info!(?provider, "[lyrics] Searching: {}", query.keyword());
+            let request_started = Instant::now();
+            let response = if provider == LyricsProvider::Utaten {
+                provider_html(provider, agent, &url).map(|html| utaten_search_records(&html))
+            } else {
+                provider_json(provider, agent, &url).map(|value| search_records(provider, value))
+            };
+            let request_seconds = request_started.elapsed().as_secs_f64();
+            network_seconds += request_seconds;
+            let records = match response {
+                Ok(records) => records,
+                Err(error) => {
+                    if let Some(trace) = trace {
+                        trace.event("lyrics", "provider_request", "error", serde_json::json!({
+                            "provider": provider.provenance(), "reason": error.to_string().chars().take(300).collect::<String>(), "seconds": request_seconds
+                        }));
+                    }
+                    warn!(?provider, "[lyrics] Search request failed: {error}");
+                    if let Some(memo) = memo {
+                        memo.remember_denial(provider, &error);
+                        // A permanent invalid query is an empty result for this job.
+                        if matches!(error, ureq::Error::StatusCode(400 | 404 | 422))
+                            && let Ok(mut searches) = memo.searches.lock() { searches.insert(url, Vec::new()); }
+                    }
+                    if search_try_next_query(&error) { continue; }
                     break;
                 }
+            };
+            if let Some(memo) = memo && let Ok(mut searches) = memo.searches.lock() {
+                searches.insert(url, records.clone());
             }
+            records
         };
         for record in fetched_records {
             let reference = hints.short_edit_fallback || hints.remix_fallback || hints.version_reference;
@@ -2545,7 +2782,7 @@ fn search_provider(provider: LyricsProvider, agent: &ureq::Agent, hints: &Lyrics
     }
     if let Some(trace) = trace {
         let accepted = results.iter().filter(|r| hints.acceptable(&r.candidate)).count();
-        trace.event("lyrics", "provider_search", "completed", serde_json::json!({"provider": provider.provenance(), "queries": seen.len(), "records": results.len(), "acceptable_records": accepted, "reference_records": references.len(), "seconds": started.elapsed().as_secs_f64(), "cancelled": cancel.load(Ordering::Relaxed)}));
+        trace.event("lyrics", "provider_search", "completed", serde_json::json!({"provider": provider.provenance(), "queries": seen.len(), "cache_hits": cache_hits, "network_requests": network_requests, "network_seconds": network_seconds, "blocked_requests": blocked_requests, "records": results.len(), "acceptable_records": accepted, "reference_records": references.len(), "seconds": started.elapsed().as_secs_f64(), "cancelled": cancel.load(Ordering::Relaxed)}));
     }
     results.sort_by_key(|r| std::cmp::Reverse(hints.score(&r.candidate)));
     references.sort_by_key(|r| std::cmp::Reverse(hints.score(&r.candidate)));
@@ -2566,23 +2803,23 @@ fn lrclib_reference(hints: &LyricsSearchHints, records: &[SearchRecord]) -> Opti
     let record = records.iter().find(|record| record.candidate.track_name == best.track_name
         && record.candidate.artist_name == best.artist_name && record.candidate.duration_secs == best.duration_secs)?;
     let lines = lrclib_lines(&record.candidate).filter(|lines| !lines.is_empty())?;
-    Some(FoundLyrics::Reference(FetchedLyrics { lines, timing: None, record_id: record.id.clone() }))
+    Some(FoundLyrics::Reference(fetched_lyrics(record, lines, None)))
 }
 
-fn lrclib_version_references(hints: &LyricsSearchHints, queries: &[SearchQuery], cancel: &AtomicBool, trace: &Trace)
-    -> Vec<Vec<String>>
+fn lrclib_version_references(hints: &LyricsSearchHints, queries: &[SearchQuery], cancel: &AtomicBool, trace: &Trace, memo: &LookupMemo)
+    -> Vec<FetchedLyrics>
 {
     let agent = lyrics_agent();
-    let (records, _) = search_provider(LyricsProvider::Lrclib, &agent, hints, queries, cancel, Instant::now(), Some(trace));
+    let (records, _) = search_provider(LyricsProvider::Lrclib, &agent, hints, queries, cancel, Instant::now(), Some(trace), Some(memo));
     let mut result = Vec::new();
     // Covers often use a channel or performer different from the original
     // credit. Keep a small set of distinct exact-title hits from the same
     // response for the existing ASR text verification.
     for record in records.iter().filter(|record| hints.acceptable(&record.candidate)) {
         if let Some(lines) = lrclib_lines(&record.candidate)
-            && !lines.is_empty() && !result.contains(&lines)
+            && !lines.is_empty() && !result.iter().any(|found: &FetchedLyrics| found.lines == lines)
         {
-            result.push(lines);
+            result.push(fetched_lyrics(record, lines, None));
             if result.len() == 3 { break; }
         }
     }
@@ -2590,40 +2827,78 @@ fn lrclib_version_references(hints: &LyricsSearchHints, queries: &[SearchQuery],
 }
 
 fn fetch_provider(provider: LyricsProvider, hints: &LyricsSearchHints, queries: &[SearchQuery],
-    cancel: &AtomicBool, trace: &Trace) -> Option<FoundLyrics>
+    cancel: &AtomicBool, trace: &Trace, memo: &LookupMemo) -> Option<FoundLyrics>
 {
     let started = Instant::now();
     trace.event("lyrics", "provider_lookup", "started", serde_json::json!({"provider": provider.provenance()}));
-    let result = fetch_provider_inner(provider, hints, queries, cancel, trace);
+    let result = fetch_provider_inner(provider, hints, queries, cancel, trace, memo);
     let outcome = match &result {
         Some(FoundLyrics::Lines(_)) => "found",
         Some(FoundLyrics::Instrumental) => "instrumental",
         Some(FoundLyrics::Reference(_)) => "reference",
-        None if cancel.load(Ordering::Relaxed) => "cancelled",
+        None if memo.cancelled(cancel) => "cancelled",
         None => "no_usable_lyrics",
     };
     trace.event("lyrics", "provider_lookup", outcome, serde_json::json!({"provider": provider.provenance(), "seconds": started.elapsed().as_secs_f64()}));
     result
 }
 
+fn netease_record_timing(value: &serde_json::Value) -> Option<serde_json::Value> {
+    value.pointer("/yrc/lyric").and_then(|v| v.as_str())
+        .filter(|v| !v.trim().is_empty() && v.len() <= 1024 * 1024)
+        .map(|v| serde_json::json!({"format": "yrc", "data": v}))
+        .or_else(|| netease_line_timing(value))
+}
+
+fn netease_detail(record: &SearchRecord, agent: &ureq::Agent, memo: &LookupMemo, trace: &Trace) -> Result<serde_json::Value, ureq::Error> {
+    let url = format!("https://music.163.com/api/song/lyric?id={}&lv=1&yv=1", record.id);
+    let cached = memo.details.lock().ok().and_then(|details| details.get(&url).cloned());
+    let started = Instant::now();
+    let hit = cached.is_some();
+    if !hit && let Some(status) = memo.blocked_status(LyricsProvider::Netease) {
+        trace.event("lyrics", "provider_detail", "skipped", serde_json::json!({"provider": "netease", "record_id": record.id, "reason": "Provider previously denied or rate-limited this lookup", "status": status}));
+        return Err(ureq::Error::StatusCode(status));
+    }
+    let result = cached.map(Ok).unwrap_or_else(|| provider_json(LyricsProvider::Netease, agent, &url));
+    if let Err(error) = &result { memo.remember_denial(LyricsProvider::Netease, error); }
+    trace.event("lyrics", "provider_detail", if hit { "cache_hit" } else if result.is_ok() { "completed" } else { "error" },
+        serde_json::json!({"provider": "netease", "record_id": record.id, "seconds": started.elapsed().as_secs_f64(), "reason": result.as_ref().err().map(|e| e.to_string().chars().take(300).collect::<String>())}));
+    if !hit && let Ok(value) = &result && let Ok(mut details) = memo.details.lock() { details.insert(url, value.clone()); }
+    result
+}
+
+fn fetch_alternate_reference(record: &SearchRecord, memo: &LookupMemo, trace: &Trace) -> Option<FetchedLyrics> {
+    trace.event("lyrics", "reference_candidate", "checking", serde_json::json!({"provider": "netease", "record": record_metadata(record), "reason": "First eligible recording returned no audio; checking the other already eligible record"}));
+    let value = netease_detail(record, &provider_agent(LyricsProvider::Netease), memo, trace).ok()?;
+    let lines = netease_original_lines(&value)?;
+    let mut timing = netease_record_timing(&value);
+    if let Some(timing) = timing.as_mut() { timing["duration"] = serde_json::json!(record.candidate.duration_secs); }
+    Some(fetched_lyrics(record, lines, timing))
+}
+
 fn fetch_provider_inner(provider: LyricsProvider, hints: &LyricsSearchHints, queries: &[SearchQuery],
-    cancel: &AtomicBool, trace: &Trace) -> Option<FoundLyrics>
+    cancel: &AtomicBool, trace: &Trace, memo: &LookupMemo) -> Option<FoundLyrics>
 {
     let started = Instant::now();
     let agent = provider_agent(provider);
-    let (records, references) = search_provider(provider, &agent, hints, queries, cancel, started, Some(trace));
+    let (records, references) = search_provider(provider, &agent, hints, queries, cancel, started, Some(trace), Some(memo));
     let candidates: Vec<_> = records.iter().map(|r| r.candidate.clone()).collect();
     let Some(best) = hints.best(&candidates) else {
-        for candidate in candidates.iter().filter(|candidate| hints.primary_title_matches(&candidate.track_name)).take(3) {
-            trace.event("lyrics", "candidate", "rejected", serde_json::json!({"provider": provider.provenance(), "track": candidate.track_name, "artist": candidate.artist_name, "duration": candidate.duration_secs, "expected_duration": hints.duration, "artist_match": hints.candidate_artist_matches(candidate), "acceptable": hints.acceptable(candidate), "reason": "No unambiguous eligible match"}));
+        for record in records.iter().filter(|record| hints.primary_title_matches(&record.candidate.track_name)).take(5) {
+            let candidate = &record.candidate;
+            let reason = hints.rejection_reason(candidate);
+            trace.event("lyrics", "candidate", "rejected", serde_json::json!({"provider": provider.provenance(), "record": record_metadata(record), "expected_duration": hints.duration, "artist_match": hints.candidate_artist_matches(candidate), "acceptable": hints.acceptable(candidate), "reason": reason}));
             info!(?provider, track=%candidate.track_name, artist=%candidate.artist_name,
-                duration=candidate.duration_secs, expected=hints.duration,
-                artist_match=hints.candidate_artist_matches(candidate),
-                acceptable=hints.acceptable(candidate), "[lyrics] Exact-title candidate not selected");
+                duration=candidate.duration_secs, expected=hints.duration, reason, "[lyrics] Exact-title candidate not selected");
         }
         return lrclib_reference(hints, &references);
     };
-    if best.instrumental { return Some(FoundLyrics::Instrumental); }
+    if best.instrumental {
+        if let Some(record) = records.iter().find(|r| r.candidate.instrumental && r.candidate.track_name == best.track_name && r.candidate.artist_name == best.artist_name && r.candidate.duration_secs == best.duration_secs) {
+            trace.event("lyrics", "candidate", "selected", serde_json::json!({"provider": provider.provenance(), "record": record_metadata(record), "type": "instrumental"}));
+        }
+        return Some(FoundLyrics::Instrumental);
+    }
     // Keep the existing singer/recording matching guard for alternate albums.
     let eligible = records.iter().filter(|r| {
         let c = &r.candidate;
@@ -2633,28 +2908,24 @@ fn fetch_provider_inner(provider: LyricsProvider, hints: &LyricsSearchHints, que
                 || (c.artist_name == best.artist_name && c.duration_secs == best.duration_secs))
     });
     let mut timed_reference = None;
-    for record in eligible.take(2) {
-        if cancel.load(Ordering::Relaxed) { break; }
+    let mut eligible = eligible.take(2);
+    while let Some(record) = eligible.next() {
+        if memo.cancelled(cancel) { break; }
         let candidate = &record.candidate;
         let mut timing = record.timing.clone();
+        let mut retained_reference = false;
         let lines = match provider {
             LyricsProvider::Lrclib => lrclib_lines(candidate),
             LyricsProvider::Netease => {
                 if started.elapsed() >= Duration::from_secs(22) { break; }
-                let url = format!("https://music.163.com/api/song/lyric?id={}&lv=1&yv=1", record.id);
-                let value = match provider_json(provider, &agent, &url) {
+                let value = match netease_detail(record, &agent, memo, trace) {
                     Ok(value) => value,
-                    Err(e) => {
-                        trace.event("lyrics", "provider_request", "error", serde_json::json!({"provider": provider.provenance(), "reason": e.to_string()}));
-                        warn!(?provider, "[lyrics] Lyric request failed: {e}");
-                        if search_try_next_query(&e) { continue; }
+                    Err(error) => {
+                        if search_try_next_query(&error) { continue; }
                         break;
                     }
                 };
-                timing = value.pointer("/yrc/lyric").and_then(|v| v.as_str())
-                    .filter(|v| !v.trim().is_empty() && v.len() <= 1024 * 1024)
-                    .map(|v| serde_json::json!({"format": "yrc", "data": v}))
-                    .or_else(|| netease_line_timing(&value));
+                timing = netease_record_timing(&value);
                 let lines = netease_original_lines(&value);
                 if !hints.short_edit_fallback && !hints.remix_fallback && !hints.version_reference
                     && value.pointer("/lrc/lyric").and_then(|v| v.as_str())
@@ -2665,9 +2936,11 @@ fn fetch_provider_inner(provider: LyricsProvider, hints: &LyricsSearchHints, que
                         && let Some(lines) = lines.filter(|lines| !lines.is_empty())
                     {
                         info!(?provider, track=%candidate.track_name, "[lyrics] Retaining mismatched timed recording for vocal verification");
-                        timed_reference = Some(FoundLyrics::Reference(FetchedLyrics {
-                            lines, timing: None, record_id: record.id.clone(),
-                        }));
+                        let mut reference = fetched_lyrics(record, lines, None);
+                        reference.metadata["timing_type"] = timing.as_ref().map(|t| t["format"].clone()).unwrap_or_default();
+                        trace.event("lyrics", "candidate", "reference", serde_json::json!({"provider": provider.provenance(), "record": reference.metadata, "reason": "Lyric timestamps extend beyond the requested recording"}));
+                        timed_reference = Some(FoundLyrics::Reference(reference));
+                        retained_reference = true;
                     }
                     None
                 } else { lines }
@@ -2692,7 +2965,15 @@ fn fetch_provider_inner(provider: LyricsProvider, hints: &LyricsSearchHints, que
             if let Some(timing) = timing.as_mut() {
                 timing["duration"] = serde_json::json!(candidate.duration_secs);
             }
-            return Some(FoundLyrics::Lines(FetchedLyrics { lines, timing, record_id: record.id.clone() }));
+            let mut found = fetched_lyrics(record, lines, timing);
+            if provider == LyricsProvider::Netease && hints.short_edit_fallback {
+                found.alternate_record = eligible.next().cloned();
+            }
+            trace.event("lyrics", "candidate", "found", serde_json::json!({"provider": provider.provenance(), "record": found.metadata, "lines": found.lines.len(), "reference_search": hints.short_edit_fallback || hints.version_reference || hints.remix_fallback}));
+            return Some(FoundLyrics::Lines(found));
+        }
+        if !retained_reference {
+            trace.event("lyrics", "candidate", "rejected", serde_json::json!({"provider": provider.provenance(), "record": record_metadata(record), "reason": "No usable lyric text for the matched recording"}));
         }
     }
     timed_reference.or_else(|| lrclib_reference(hints, &references))
@@ -2701,9 +2982,9 @@ fn fetch_provider_inner(provider: LyricsProvider, hints: &LyricsSearchHints, que
 // Start all providers before waiting for any of them. Return the first
 // usable result in priority order, not the first response to arrive.
 // Workers only return data; the coordinator alone is allowed to write cache.
-fn parallel_providers<T: Send, F: Fn(LyricsProvider, &AtomicBool) -> Option<T> + Sync>(
+fn collect_provider_results<T: Send, F: Fn(LyricsProvider, &AtomicBool) -> Option<T> + Sync>(
     fetch: F, is_reference: fn(&T) -> bool,
-) -> Option<(LyricsProvider, T)> {
+) -> (Option<(LyricsProvider, T)>, Vec<(LyricsProvider, T)>) {
     let cancel = AtomicBool::new(false);
     std::thread::scope(|scope| {
         let fetch = &fetch;
@@ -2711,12 +2992,10 @@ fn parallel_providers<T: Send, F: Fn(LyricsProvider, &AtomicBool) -> Option<T> +
         let workers = [LyricsProvider::Netease, LyricsProvider::Lrclib, LyricsProvider::Utaten]
             .map(|provider| (provider, scope.spawn(move || fetch(provider, cancel))));
         let mut selected = None;
-        let mut reference = None;
+        let mut references = Vec::new();
         for (provider, worker) in workers {
             match worker.join() {
-                Ok(Some(found)) if is_reference(&found) => {
-                    if reference.is_none() { reference = Some((provider, found)); }
-                }
+                Ok(Some(found)) if is_reference(&found) => references.push((provider, found)),
                 Ok(Some(found)) if selected.is_none() => {
                     selected = Some((provider, found));
                     cancel.store(true, Ordering::Relaxed);
@@ -2725,18 +3004,31 @@ fn parallel_providers<T: Send, F: Fn(LyricsProvider, &AtomicBool) -> Option<T> +
                 _ => {}
             }
         }
-        selected.or(reference)
+        (selected, references)
     })
 }
 
-fn parallel_lyrics(hints: &LyricsSearchHints, queries: &[SearchQuery], trace: &Trace) -> Option<(LyricsProvider, FoundLyrics)> {
-    let result = parallel_providers(|provider, cancel| fetch_provider(provider, hints, queries, cancel, trace),
+#[cfg(test)]
+fn parallel_providers<T: Send, F: Fn(LyricsProvider, &AtomicBool) -> Option<T> + Sync>(
+    fetch: F, is_reference: fn(&T) -> bool,
+) -> Option<(LyricsProvider, T)> {
+    let (direct, references) = collect_provider_results(fetch, is_reference);
+    direct.or_else(|| references.into_iter().next())
+}
+
+fn parallel_lyrics(hints: &LyricsSearchHints, queries: &[SearchQuery], trace: &Trace, memo: &LookupMemo)
+    -> (Option<(LyricsProvider, FoundLyrics)>, Vec<(LyricsProvider, FetchedLyrics)>) {
+    let (direct, references) = collect_provider_results(|provider, cancel| fetch_provider(provider, hints, queries, cancel, trace, memo),
         |found| matches!(found, FoundLyrics::Reference(_)));
-    if let Some((provider, found)) = &result {
+    if let Some((provider, found)) = &direct {
         trace.event("lyrics", "provider_selection", "selected", serde_json::json!({"provider": provider.provenance(),
-            "type": match found { FoundLyrics::Reference(_) => "reference", FoundLyrics::Instrumental => "instrumental", FoundLyrics::Lines(_) => "lyrics" }}));
+            "type": match found { FoundLyrics::Instrumental => "instrumental", _ => "lyrics" },
+            "record": match found { FoundLyrics::Lines(found) => Some(&found.metadata), _ => None }}));
     }
-    result
+    let references = references.into_iter().filter_map(|(provider, found)| match found {
+        FoundLyrics::Reference(found) => Some((provider, found)), _ => None,
+    }).collect();
+    (direct, references)
 }
 
 fn cache_provider_lyrics(song: &Song, cache: &CacheDir, provider: LyricsProvider, found: FoundLyrics,
@@ -2746,7 +3038,7 @@ fn cache_provider_lyrics(song: &Song, cache: &CacheDir, provider: LyricsProvider
         FoundLyrics::Instrumental if !remix => Some(AutomaticLyrics::Instrumental),
         FoundLyrics::Instrumental => None,
         FoundLyrics::Reference(_) => None,
-        FoundLyrics::Lines(FetchedLyrics { lines, timing, .. }) => {
+        FoundLyrics::Lines(FetchedLyrics { lines, timing, metadata, .. }) => {
             let path = cache.lyrics_path(&song.file_hash);
             // A remix's original lyrics are a hypothesis, not authoritative.
             // Mark the cache so that retries also verify them against ASR.
@@ -2754,11 +3046,11 @@ fn cache_provider_lyrics(song: &Song, cache: &CacheDir, provider: LyricsProvider
                 write_song_json_atomic(cache, &path, &serde_json::json!({
                     "lines": lines,
                     "verify_remix": true,
-                    "lyrics_provider": provider.provenance(),
+                    "lyrics_provider": provider.provenance(), "lyrics_record": metadata,
                 })).map(|()| path)
             } else {
                 write_song_json_atomic(cache, &path, &serde_json::json!({
-                    "lines": lines, "lyrics_provider": provider.provenance(), "timed_lyrics": timing,
+                    "lines": lines, "lyrics_provider": provider.provenance(), "timed_lyrics": timing, "lyrics_record": metadata,
                 })).map(|()| path)
             };
             match result {
@@ -3395,6 +3687,148 @@ mod lrclib_search_tests {
         let reference = normal.short_edit_hints(title, "Ado", None).expect("one-chorus reference");
         assert_eq!(reference.titles.first().map(String::as_str), Some("妄想感傷代償連盟"));
         assert!(reference.short_edit_fallback);
+    }
+
+    // Opt-in end-to-end probe using a caller-supplied song and isolated cache.
+    // The external analyzer can consume the real job-local reference path
+    // while this test holds the worker alive, then signal completion.
+    #[test]
+    #[ignore = "live provider requests and analyzer benchmark"]
+    fn live_reference_probe() {
+        let input = std::env::var_os("NIGHTINGALE_PROBE_SONG").expect("probe song JSON");
+        let output = PathBuf::from(std::env::var_os("NIGHTINGALE_PROBE_CACHE").expect("isolated probe cache"));
+        std::fs::create_dir_all(&output).unwrap();
+        let song: Song = serde_json::from_slice(&std::fs::read(input).unwrap()).unwrap();
+        let cache = CacheDir { path: output.clone() };
+        let trace = Trace::new();
+        let cancel = Arc::new(AtomicBool::new(false));
+        std::fs::write(output.join("lookup.started"), b"ready").unwrap();
+        let started = Instant::now();
+        let automatic = fetch_automatic_lyrics(&song, &cache, None, &trace, &cancel);
+        let mut pending = None;
+        let mut result = serde_json::json!({"lookup_seconds": started.elapsed().as_secs_f64()});
+        match automatic {
+            Some(AutomaticLyrics::ShortEdit(search)) => {
+                pending = search.start(&cache, &trace);
+                result["references"] = serde_json::json!(pending.as_ref().map(|p| &p.path));
+            }
+            Some(AutomaticLyrics::Lyrics(path)) => result["lyrics"] = serde_json::json!(path),
+            Some(AutomaticLyrics::Instrumental) => result["instrumental"] = serde_json::json!(true),
+            None => {}
+        }
+        std::fs::write(output.join("lookup.tmp"), serde_json::to_vec(&result).unwrap()).unwrap();
+        std::fs::rename(output.join("lookup.tmp"), output.join("lookup.json")).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(240);
+        while !output.join("analysis.done").is_file() && Instant::now() < deadline { std::thread::sleep(Duration::from_millis(50)); }
+        drop(pending);
+        trace.save(&cache, &song, "reference_probe", None);
+    }
+
+    #[test]
+    fn alive_prepared_lrclib_reference_still_collects_full_netease_candidate() {
+        let title = "TVアニメ『リコリス・リコイル』ノンテロップOPムービー｜ClariS「ALIVE」";
+        let artist = "アニプレックス チャンネル";
+        let hints = LyricsSearchHints::new(title, artist, "YouTube", 90.0, true)
+            .with_recording_metadata(title, Some("ALIVE"), &["ClariS".into()])
+            .with_short_edit_track(title, Some("ALIVE"));
+        let record = SearchRecord { id: "fixture-lrclib".into(), candidate: candidate("ALIVE", "ClariS", 219.0), timing: None };
+        let saved = fetched_lyrics(&record, vec!["Retained reference line".into(), "Another reference line".into()], None);
+        let memo = Arc::new(LookupMemo::default());
+        let search = prepared_reference_search(hints, title, artist, Some("ALIVE"), vec![(LyricsProvider::Lrclib, saved)], memo.clone()).unwrap();
+        assert!(search.full_lookup);
+        assert!(search.hints.short_edit_fallback);
+        let full_record = SearchRecord { id: "fixture-netease".into(), candidate: candidate("ALIVE", "ClariS", 219.0), timing: None };
+        assert!(!LyricsSearchHints::new("ALIVE", "ClariS", "", 90.0, true).acceptable(&full_record.candidate));
+        assert!(search.hints.acceptable(&full_record.candidate));
+        // All search responses and the lyric detail are fixture-cache hits;
+        // the nonnumeric ID deliberately cannot trigger a network download.
+        for provider in [LyricsProvider::Netease, LyricsProvider::Lrclib, LyricsProvider::Utaten] {
+            for query in &search.queries {
+                memo.searches.lock().unwrap().insert(provider.search_url(query), if provider == LyricsProvider::Netease { vec![full_record.clone()] } else { vec![] });
+            }
+        }
+        memo.details.lock().unwrap().insert("https://music.163.com/api/song/lyric?id=fixture-netease&lv=1&yv=1".into(),
+            serde_json::json!({"code": 200, "lrc": {"lyric": "[00:01.00]Full recording first line\n[02:00.00]Full recording later line"}}));
+        let temp = crate::online_import::TempDirGuard::new_in(&std::env::temp_dir(), "reference_fixture").unwrap();
+        let cache = CacheDir { path: temp.path().to_path_buf() };
+        let trace = Trace::new();
+        let pending = search.start(&cache, &trace).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !pending.path.is_file() && Instant::now() < deadline { std::thread::sleep(Duration::from_millis(10)); }
+        let references: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(&pending.path).unwrap()).unwrap();
+        assert_eq!(references.len(), 2);
+        assert_eq!(references[0]["provider"], "netease");
+        assert_eq!(references[0]["timing"]["format"], "provider_line_windows");
+        assert_eq!(references[0]["same_recording"], true);
+        assert_eq!(references[1]["provider"], "lrclib");
+        assert_eq!(references[1]["lines"][0], "Retained reference line");
+        let cancel = pending.cancel.clone();
+        let directory = pending.path.parent().unwrap().to_path_buf();
+        drop(pending);
+        assert!(cancel.load(Ordering::Relaxed));
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while directory.exists() && Instant::now() < deadline { std::thread::sleep(Duration::from_millis(10)); }
+        assert!(!directory.exists());
+    }
+
+    #[test]
+    fn prepared_reference_survives_empty_additional_search() {
+        let title = "ClariS - ALIVE (TV Size)";
+        let hints = LyricsSearchHints::new(title, "ClariS", "", 90.0, true);
+        let record = SearchRecord { id: "retained".into(), candidate: candidate("ALIVE", "ClariS", 219.0), timing: None };
+        let saved = fetched_lyrics(&record, vec!["Retained reference line".into()], None);
+        let memo = Arc::new(LookupMemo::default());
+        let search = prepared_reference_search(hints, title, "ClariS", Some("ALIVE"), vec![(LyricsProvider::Lrclib, saved)], memo.clone()).unwrap();
+        for provider in [LyricsProvider::Netease, LyricsProvider::Lrclib, LyricsProvider::Utaten] {
+            for query in &search.queries { memo.searches.lock().unwrap().insert(provider.search_url(query), vec![]); }
+        }
+        let temp = crate::online_import::TempDirGuard::new_in(&std::env::temp_dir(), "reference_fixture").unwrap();
+        let cache = CacheDir { path: temp.path().to_path_buf() };
+        let pending = search.start(&cache, &Trace::new()).unwrap();
+        let partial = pending.path.with_extension("partial.json");
+        assert!(partial.is_file());
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !pending.path.is_file() && Instant::now() < deadline { std::thread::sleep(Duration::from_millis(10)); }
+        let references: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(&pending.path).unwrap()).unwrap();
+        assert_eq!(references.len(), 1);
+        assert_eq!(references[0]["record_id"], "retained");
+    }
+
+    #[test]
+    fn rate_limited_provider_reuses_cached_records_without_another_request() {
+        let memo = LookupMemo::default();
+        let provider = LyricsProvider::Netease;
+        memo.remember_denial(provider, &ureq::Error::StatusCode(429));
+        let hints = LyricsSearchHints::new("ALIVE", "ClariS", "", 90.0, true);
+        let queries = vec![SearchQuery::Keyword("uncached query".into()), SearchQuery::Keyword("ALIVE".into())];
+        memo.searches.lock().unwrap().insert(provider.search_url(&queries[1]), vec![SearchRecord {
+            id: "cached".into(), candidate: candidate("ALIVE", "ClariS", 90.0), timing: None,
+        }]);
+        let (records, _) = search_provider(provider, &provider_agent(provider), &hints, &queries,
+            &AtomicBool::new(false), Instant::now(), None, Some(&memo));
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].id, "cached");
+    }
+
+    #[test]
+    fn cancelling_pending_reference_releases_temp_directory_after_worker_exits() {
+        let temp = crate::online_import::TempDirGuard::new_in(&std::env::temp_dir(), "reference_cancel_fixture").unwrap();
+        let dir = Arc::new(temp);
+        let directory = dir.path().to_path_buf();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = cancel.clone();
+        let worker_dir = dir.clone();
+        let worker = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !worker_cancel.load(Ordering::Relaxed) && Instant::now() < deadline { std::thread::sleep(Duration::from_millis(5)); }
+            drop(worker_dir);
+        });
+        let pending = PendingShortEdit { _dir: dir, path: directory.join("references.json"), cancel: cancel.clone(), worker: Some(worker), trace: Trace::new() };
+        drop(pending);
+        assert!(cancel.load(Ordering::Relaxed));
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while directory.exists() && Instant::now() < deadline { std::thread::sleep(Duration::from_millis(10)); }
+        assert!(!directory.exists());
     }
 
     #[test]

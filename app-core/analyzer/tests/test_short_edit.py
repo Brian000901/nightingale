@@ -291,6 +291,42 @@ class ShortEditTests(unittest.TestCase):
             self.assertEqual(actual["lyrics_variant"], "short_edit")
             self.assertEqual(json.loads(output.read_text())["lines"], self.selected)
 
+    def test_reference_wait_uses_partial_without_waiting_and_prefers_final(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "references.json"
+            partial = path.with_suffix(".partial.json")
+            partial.write_text(json.dumps([{"provider": "lrclib", "lines": self.lines}]))
+            with patch("short_edit.time.sleep") as sleep:
+                self.assertEqual(short_edit.wait_for_references(path)[0]["provider"], "lrclib")
+                sleep.assert_not_called()
+            path.write_text(json.dumps([{"provider": "netease", "lines": self.lines}]))
+            self.assertEqual(short_edit.wait_for_references(path)[0]["provider"], "netease")
+            path.write_text("invalid")
+            self.assertEqual(short_edit.wait_for_references(path)[0]["provider"], "lrclib")
+            partial.unlink()
+            with patch("short_edit.time.sleep") as sleep:
+                self.assertEqual(short_edit.wait_for_references(path), [])
+                sleep.assert_not_called()
+            path.unlink()
+            self.assertEqual(short_edit.wait_for_references(path, timeout=.01), [])
+
+    def test_transcription_does_not_wait_twice_for_missing_references(self):
+        audio = np.ones(transcribe.ALIGNMENT_SAMPLE_RATE, dtype=np.float32)
+        with tempfile.TemporaryDirectory() as tmp:
+            refs = Path(tmp) / "references.json"
+            output = Path(tmp) / "lyrics.json"
+            asr = Mock(return_value=(self.raw, "en"))
+            with patch.dict(sys.modules, {"qwen_asr": types.SimpleNamespace(transcribe=asr)}), patch.multiple(
+                transcribe, load_audio=Mock(return_value=audio), detect_vocal_region=Mock(return_value=(0., 1.)),
+                normalize_rms=lambda a: a, highpass_filter=lambda a: a,
+                _build_result_from_raw_segments=Mock(return_value={"segments": [], "language": "en"}),
+            ), patch.object(short_edit, "wait_for_references", side_effect=[[], []]) as wait:
+                transcribe.transcribe_vocals("vocals", "original", "cpu", detect_instrumental=False,
+                                            short_edit_references=refs, short_edit_lyrics_output=output)
+            self.assertEqual(wait.call_count, 2)  # One nonblocking probe, then one bounded wait.
+            self.assertEqual(wait.call_args_list[0].kwargs, {"timeout": 0})
+            asr.assert_called_once()
+
     def test_failed_alignment_does_not_publish(self):
         with tempfile.TemporaryDirectory() as tmp:
             refs, output = Path(tmp) / "refs.json", Path(tmp) / "lyrics.json"

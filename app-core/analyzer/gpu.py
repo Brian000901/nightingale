@@ -123,7 +123,9 @@ def cached_model(key, device, loader, model_of, *, loading_bytes=0):
     try:
         if entry is None:
             _make_host_room(loading_bytes)
+            load_started = time.perf_counter()
             value = loader()
+            load_seconds = time.perf_counter() - load_started
             model = model_of(value)
             if model is None:
                 try:
@@ -133,14 +135,20 @@ def cached_model(key, device, loader, model_of, *, loading_bytes=0):
                     hard_free_gpu("uncached_model")
                 return
             entry = _ModelEntry(value, model, _model_size(model), device)
+            transfer_started = time.perf_counter()
             model.to(device).eval()
-            event("model", str(key[0]), "loaded", device=device, seconds=time.perf_counter()-started)
+            event("model", str(key[0]), "loaded", device=device, seconds=time.perf_counter()-started,
+                  loader_seconds=load_seconds, device_transfer_seconds=time.perf_counter()-transfer_started)
             print(f"[nightingale:LOG] Loaded model {key[0]}", flush=True)
         else:
+            transfer_seconds = 0.0
             if entry.device != device:
+                transfer_started = time.perf_counter()
                 entry.model.to(device).eval()
+                transfer_seconds = time.perf_counter() - transfer_started
                 entry.device = device
-            event("model", str(key[0]), "reused", device=device, seconds=time.perf_counter()-started)
+            event("model", str(key[0]), "reused", device=device, seconds=time.perf_counter()-started,
+                  device_transfer_seconds=transfer_seconds)
             print(f"[nightingale:LOG] Reusing model {key[0]} on {device}", flush=True)
         _models[key] = entry
         _active_key = key

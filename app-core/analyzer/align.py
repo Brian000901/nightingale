@@ -7,7 +7,7 @@ import re
 import statistics
 
 import cjk
-from diagnostics import event, timed
+from diagnostics import event, timed, enabled, mixed_timing, word_timing_summary
 from audio import ALIGNMENT_SAMPLE_RATE, detect_vocal_region, silent_gaps, load_audio
 from analyzer_compat import progress, align_device_for, align_with_fallback, get_align_backend
 from wav2vec2_align import NoAlignmentError
@@ -576,8 +576,10 @@ def _align_mixed_japanese_lines(
             if end - start >= 0.25:
                 en_inputs.append((part, {"text": part["text"], "start": start, "end": end}))
 
-    for (part, raw), aligned in zip(en_inputs, _align_batch([item for _, item in en_inputs], "en")):
+    for window_index, ((part, raw), aligned) in enumerate(zip(en_inputs, _align_batch([item for _, item in en_inputs], "en"))):
+        acoustic = word_timing_summary(aligned.get("words", []) if aligned else [], detail=True) if enabled() and window_index < 24 else None
         if not aligned or not _anchored(aligned.get("words", [])):
+            mixed_timing(window_index, raw, part, acoustic, [], "rejected", "No anchored English words")
             continue
         _recover_dropped_words([raw], [aligned])
         words = remove_hallucinated_words(_interpolate_words([aligned]))
@@ -592,12 +594,14 @@ def _align_mixed_japanese_lines(
             actual = re.sub(r"[^a-z0-9]", "", "".join(w["word"] for w in words).casefold())
             if (not words or words[-1]["end"] - words[0]["start"] < part["minimum_span"]
                     or not scores or statistics.median(scores) < 0.10 or actual != expected):
+                mixed_timing(window_index, raw, part, acoustic, words, "rejected", "Existing widened-window span, score or text check failed")
                 continue
             # Low confidence in sung English: retain the acoustic placement
             # but explicitly mark its word timings as estimates.
             if statistics.median(scores) < 0.35:
                 for word in words:
                     word["estimated"] = True
+        corrected_reason = None
         active_spans = part.get("active_spans")
         if active_spans and len(words) >= 3:
             v_start, v_end = part["active_window"]
@@ -612,6 +616,8 @@ def _align_mixed_japanese_lines(
                     flush=True,
                 )
                 words = _redistribute_words_across_spans(words, active_spans)
+                corrected_reason = "Existing collapsed/early-burst recovery"
+        mixed_timing(window_index, raw, part, acoustic, words, "accepted" if words else "rejected", corrected_reason)
         if words:
             part["words"] = words
 

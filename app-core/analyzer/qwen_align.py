@@ -32,7 +32,7 @@ import torch
 
 from audio import ALIGNMENT_SAMPLE_RATE
 from gpu import cached_model
-from diagnostics import event, timed
+from diagnostics import event, timed, alignment_windows
 from analyzer_compat import detect_device, progress
 QWEN_MODEL_ID = "Qwen/Qwen3-ForcedAligner-0.6B-hf"
 
@@ -121,6 +121,7 @@ def qwen_align(raw_segments, audio, language: str | None, device: str) -> dict:
     todo = [i for i, p in enumerate(prepared) if p is not None]
     results: list[list | None] = [None] * len(prepared)
 
+    work_seconds = 0.0
     if todo:
         event("alignment", "qwen", "started", model=QWEN_MODEL_ID, device=device, language=language)
         dtype = _pick_dtype(device)
@@ -142,7 +143,7 @@ def qwen_align(raw_segments, audio, language: str | None, device: str) -> dict:
                           loading_bytes=int(0.6e9) * (2 if device == "cuda" else 4)) as (processor, model):
             progress(81, "Aligning lyric timestamps with Qwen...")
             ts_token_id = model.config.timestamp_token_id
-
+            work_started = time.perf_counter()
             for b in range(0, len(todo), INFERENCE_BATCH):
                 chunk = todo[b:b + INFERENCE_BATCH]
                 audios = [prepared[i]["arr"] for i in chunk]
@@ -163,6 +164,7 @@ def qwen_align(raw_segments, audio, language: str | None, device: str) -> dict:
                 )
                 for local, i in enumerate(chunk):
                     results[i] = decoded[local]
+            work_seconds = time.perf_counter() - work_started
 
     aligned_segments = []
     word_segments: list[dict] = []
@@ -194,6 +196,7 @@ def qwen_align(raw_segments, audio, language: str | None, device: str) -> dict:
         aligned_segments.append(out_seg)
 
     audio_seconds = sum(len(prepared[i]["arr"]) for i in todo) / ALIGNMENT_SAMPLE_RATE
+    alignment_windows(QWEN_MODEL_ID, language, raw_segments, aligned_segments, seconds=work_seconds, audio_seconds=audio_seconds)
     elapsed = time.perf_counter() - started
     speed = f"; {elapsed:.2f}s for {audio_seconds:.2f}s cue audio (RTF={elapsed / audio_seconds:.3f})" if audio_seconds > 0 else ""
     print(

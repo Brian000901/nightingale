@@ -143,6 +143,7 @@ def _align_segment(segment, audio, model, processor, vocab, blank, delimiter, la
                   "frames": 0, "reason": "no vocabulary matches"}
 
     def try_window(left, right):
+        diagnostic["acoustic_window"] = [round(left / SR, 3), round(right / SR, 3)]
         if right - left < 400:
             diagnostic["reason"] = "audio window empty or too short"
             return {}
@@ -183,6 +184,7 @@ def _align_segment(segment, audio, model, processor, vocab, blank, delimiter, la
                 print(f"[nightingale:LOG] Japanese CTC retry: {diagnostic['reason']}; "
                       f"expanding {begin/SR:.2f}-{end/SR:.2f}s to {left/SR:.2f}-{right/SR:.2f}s",
                       flush=True)
+                diagnostic["retry_reason"] = diagnostic["reason"]
                 timed = try_window(left, right)
     if not timed and groups:
         print(f"[nightingale:LOG] wav2vec2 {language} window "
@@ -254,6 +256,7 @@ def _align_loaded(transcript, audio, language, device, model_id, algorithm, mode
               flush=True)
 
     progress(81, f"Aligning lyric timestamps ({language})...")
+    work_started = time.perf_counter()
     segments = [
         _align_segment(seg, audio, model, processor, vocab, blank, delimiter,
                        language, device, algorithm) for seg in transcript
@@ -261,6 +264,9 @@ def _align_loaded(transcript, audio, language, device, model_id, algorithm, mode
     words = [word for seg in segments for word in seg["words"]]
     diagnostics = [seg.pop("_ctc") for seg in segments]
     audio_seconds = sum(max(0.0, min(len(audio) / SR, seg["end"]) - max(0.0, seg["start"])) for seg in transcript)
+    from diagnostics import alignment_windows
+    alignment_windows(model_id, language, transcript, segments, metrics=diagnostics,
+                      seconds=time.perf_counter()-work_started, audio_seconds=audio_seconds)
     if audio_seconds > 0:
         elapsed = time.perf_counter() - started
         print(f"[nightingale:LOG] wav2vec2 {language} alignment: {elapsed:.2f}s for {audio_seconds:.2f}s cue audio (RTF={elapsed / audio_seconds:.3f})", flush=True)

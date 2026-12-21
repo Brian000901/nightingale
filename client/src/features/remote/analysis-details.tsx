@@ -16,6 +16,8 @@ import {
 } from '@/shared/components/ui/dialog';
 import type { Song } from '@/types/Song';
 
+import { analysisIntervals } from './analysis-performance';
+
 type DiagnosticEvent = {
   category: string;
   name: string;
@@ -111,9 +113,21 @@ function EventRows({ events }: { events: DiagnosticEvent[] }) {
                 <div className="contents" key={key}>
                   <dt className="text-muted-foreground">{human(key)}</dt>
                   <dd className="min-w-0 break-words font-mono">
-                    {key === 'provider'
-                      ? (providerLabel(String(value)) ?? display(value))
-                      : display(value)}
+                    {key === 'provider' ? (
+                      (providerLabel(String(value)) ?? display(value))
+                    ) : Array.isArray(value) &&
+                      value.some((item) => item != null && typeof item === 'object') ? (
+                      <details>
+                        <summary className="cursor-pointer text-muted-foreground">
+                          {value.length} {t('analysis.details.samples')}
+                        </summary>
+                        <pre className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap break-all text-[11px]">
+                          {JSON.stringify(value, null, 2)}
+                        </pre>
+                      </details>
+                    ) : (
+                      display(value)
+                    )}
                   </dd>
                 </div>
               ))}
@@ -148,10 +162,7 @@ const isWarning = (event: DiagnosticEvent) =>
 
 function AttemptDetails({ attempt }: { attempt: Attempt }) {
   const events = [...attempt.events].sort((a, b) => a.at_seconds - b.at_seconds);
-  const performance = events
-    .filter((event) => typeof event.data?.seconds === 'number' && event.data.seconds > 0)
-    .sort((a, b) => Number(b.data.seconds) - Number(a.data.seconds));
-  const max = Number(performance[0]?.data.seconds ?? 1);
+  const { total, intervals: performance } = analysisIntervals(events, attempt.total_seconds);
   const overview = [
     [t('analysis.details.duration'), seconds(attempt.audio_duration)],
     [t('analysis.details.seconds'), seconds(attempt.total_seconds)],
@@ -193,9 +204,10 @@ function AttemptDetails({ attempt }: { attempt: Attempt }) {
         <p className="mb-3 mt-1 text-xs text-muted-foreground">{t('analysis.details.inclusive')}</p>
         {performance.length ? (
           <div className="space-y-3">
-            {performance.map((event, index) => {
-              const duration = Number(event.data.seconds);
+            {performance.map(({ event, duration, start, end, kind }, index) => {
               const audio = Number(event.data.audio_seconds);
+              const waiting = kind === 'wait';
+              const background = kind === 'background';
               return (
                 <div key={index}>
                   <div className="mb-1 flex items-baseline justify-between gap-2 text-xs">
@@ -204,17 +216,32 @@ function AttemptDetails({ attempt }: { attempt: Attempt }) {
                       {event.data.provider
                         ? ` · ${providerLabel(String(event.data.provider)) ?? display(event.data.provider)}`
                         : ''}
+                      {waiting
+                        ? ` · ${t('analysis.details.waiting')}`
+                        : background
+                          ? ` · ${t('analysis.details.background')}`
+                          : ''}
                     </span>
                     <span className="shrink-0 font-mono">
                       {seconds(duration)}
                       {audio > 0 ? ` · RTF ${(duration / audio).toFixed(3)}` : ''}
                     </span>
                   </div>
-                  <div className="h-1.5 rounded-full bg-muted">
+                  <div
+                    className="relative h-2 overflow-hidden rounded-full bg-muted"
+                    title={`${seconds(start)} – ${seconds(end)}`}
+                  >
                     <div
-                      className="h-full rounded-full bg-primary"
-                      style={{ width: `${(duration / max) * 100}%` }}
+                      className={`absolute h-full rounded-full ${waiting ? 'bg-amber-500' : background ? 'bg-sky-500' : 'bg-primary'}`}
+                      style={{
+                        left: `${(start / total) * 100}%`,
+                        width: `${((end - start) / total) * 100}%`,
+                      }}
                     />
+                  </div>
+                  <div className="mt-0.5 flex justify-between font-mono text-[10px] text-muted-foreground">
+                    <span>+{seconds(start)}</span>
+                    <span>+{seconds(end)}</span>
                   </div>
                 </div>
               );

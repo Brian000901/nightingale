@@ -270,25 +270,42 @@ def match_reference(lines, raw_segments, language):
     return max(candidates, key=lambda candidate: candidate[2], default=None)
 
 
-@timed("short_edit_reference_wait")
 def wait_for_references(path, timeout=REFERENCE_WAIT_SECONDS):
-    """Rust publishes one atomic, job-local file, including an empty result."""
-    deadline = time.monotonic() + timeout
+    """Prefer the completed snapshot, or use already available references.
+
+    Rust may publish a partial snapshot while additional searches/downloads
+    run. Never wait for optional candidates when a usable snapshot exists.
+    Legacy jobs still publish just the final JSON array.
+    """
+    started = time.monotonic()
+    deadline = started + timeout
+    partial = os.path.splitext(path)[0] + ".partial.json"
     while True:
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            return data if isinstance(data, list) else []
-        except FileNotFoundError:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                event("lyrics", "short_edit_reference", "timeout")
-                print("[nightingale:LOG] Short-edit reference lookup timed out", flush=True)
-                return []
-            time.sleep(min(0.15, remaining))
-        except (OSError, ValueError) as error:
-            print(f"[nightingale:LOG] Short-edit reference lookup failed: {error}", flush=True)
+        invalid_final = False
+        for candidate, state in ((path, "complete"), (partial, "partial")):
+            try:
+                with open(candidate, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, list):
+                    event("lyrics", "short_edit_reference_wait", "available", state=state,
+                          candidates=len(data), seconds=time.monotonic()-started, timing_kind="wait")
+                    return data
+                invalid_final = invalid_final or state == "complete"
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError) as error:
+                event("lyrics", "short_edit_reference_wait", "error", state=state, reason=str(error)[:300])
+                invalid_final = invalid_final or state == "complete"
+        if invalid_final:
             return []
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            event("lyrics", "short_edit_reference_wait", "timeout" if timeout else "pending",
+                  seconds=time.monotonic()-started, timing_kind="wait")
+            if timeout:
+                print("[nightingale:LOG] Short-edit reference lookup timed out", flush=True)
+            return []
+        time.sleep(min(0.15, remaining))
 
 
 def _excerpt_offset(clip, recording):
@@ -332,28 +349,34 @@ def verify_recording_excerpt(references, original_audio_path, duration, language
     from audio import load_audio, ALIGNMENT_SAMPLE_RATE
 
     for reference in references:
-        if not isinstance(reference, dict) or not reference.get("same_recording"):
+        if not isinstance(reference, dict):
+            continue
+        fields = {"provider": reference.get("provider"), "record_id": reference.get("record_id"), "record": reference.get("record")}
+        if not reference.get("same_recording"):
+            event("lyrics", "recording_excerpt", "skipped", **fields, reason="Reference is eligible only for text verification")
             continue
         path, timing = reference.get("reference_audio"), reference.get("timing")
         if not isinstance(path, str) or not isinstance(timing, dict) or timing.get("format") not in ("provider_line_windows", "yrc"):
-            event("lyrics", "recording_excerpt", "skipped", provider=reference.get("provider"), reason="No compatible audio reference and timing")
+            event("lyrics", "recording_excerpt", "skipped", **fields, reason="No compatible audio reference and timing")
             continue
         from provider_timing import _language, _youtube_cc, parse_timing
+        event("lyrics", "recording_excerpt", "started", **fields, timing_type=timing["format"])
         try:
             source = load_audio(path)
             clip = load_audio(original_audio_path)
             if abs(len(source) / ALIGNMENT_SAMPLE_RATE - float(timing["duration"])) > 3.0:
-                event("lyrics", "recording_excerpt", "rejected", provider=reference.get("provider"), reason="Reference duration differs from provider timing")
+                event("lyrics", "recording_excerpt", "rejected", **fields, reason="Reference duration differs from provider timing", audio_duration=len(source) / ALIGNMENT_SAMPLE_RATE, timing_duration=timing["duration"])
                 continue
             if abs(len(clip) / ALIGNMENT_SAMPLE_RATE - duration) > 0.5:
+                event("lyrics", "recording_excerpt", "rejected", **fields, reason="Clip audio duration differs from vocal duration")
                 continue
             offset = _excerpt_offset(clip, source)
             if offset is None:
-                event("lyrics", "recording_excerpt", "rejected", provider=reference.get("provider"), reason="No consistent waveform offset")
+                event("lyrics", "recording_excerpt", "rejected", **fields, reason="No consistent waveform offset")
                 continue
             timed = _youtube_cc(timing["data"]) if timing["format"] == "provider_line_windows" else parse_timing(timing)
             if not timed or _key("".join(s["text"] for s in timed), "") != _key("".join(reference["lines"]), ""):
-                event("lyrics", "recording_excerpt", "rejected", provider=reference.get("provider"), reason="Timed text differs from reference lyrics")
+                event("lyrics", "recording_excerpt", "rejected", **fields, reason="Timed text differs from reference lyrics")
                 continue
             segments = []
             for line in timed:
@@ -372,6 +395,7 @@ def verify_recording_excerpt(references, original_audio_path, duration, language
                         words = shifted
                 segments.append({"text": line["text"], "start": start, "end": end, "words": words})
             if len(segments) < 2:
+                event("lyrics", "recording_excerpt", "rejected", **fields, reason="Fewer than two timed lines in clip", reference_lines=len(timed), output_lines=len(segments))
                 continue
             from multilingual import needs_multilingual, _reading
             if needs_multilingual([s["text"] for s in segments]):
@@ -381,15 +405,17 @@ def verify_recording_excerpt(references, original_audio_path, duration, language
                         _reading(word)
             else:
                 language = _language("".join(s["text"] for s in segments), None, language_override)
-            event("lyrics", "recording_excerpt", "accepted", provider=reference.get("provider"), offset_seconds=offset)
+            event("lyrics", "recording_excerpt", "accepted", **fields, offset_seconds=offset, reference_lines=len(timed), output_lines=len(segments), reason="Verified constant waveform offset; only cues intersecting clip retained")
             print(f"[nightingale:LOG] Verified identical recording excerpt (offset={offset:+.3f}s), "
                   f"{len(segments)} timed lines, language={language}", flush=True)
             result = {"language": language, "segments": segments, "source": "lyrics",
                       "lyrics_provider": reference.get("provider"), "lyrics_variant": "matched_recording_excerpt"}
+            if reference.get("record") is not None:
+                result["lyrics_record"] = reference["record"]
             cjk.fill_recording_excerpt_readings(result)
             return result
         except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
-            event("lyrics", "recording_excerpt", "failed", provider=reference.get("provider"), reason=str(error)[:1000])
+            event("lyrics", "recording_excerpt", "failed", **fields, reason=str(error)[:1000])
             print(f"[nightingale:LOG] Reference recording verification failed: {error}", flush=True)
     return None
 
@@ -418,7 +444,7 @@ def complete_display(lines, result, language):
 def cache_recording_excerpt(path, result):
     try:
         publish_verified_lyrics(path, [s["text"] for s in result["segments"]],
-                                result["lyrics_provider"], result["lyrics_variant"], recording=result)
+                                result["lyrics_provider"], result["lyrics_variant"], recording=result, record_metadata=result.get("lyrics_record"))
     except OSError as error:
         print(f"[nightingale:LOG] Could not cache verified recording lyrics: {error}", flush=True)
 
@@ -637,7 +663,7 @@ def cached_recording_result(lyrics_data, vocals_path, language_override=None, de
     return result
 
 
-def publish_verified_lyrics(path, lines, provider, variant="short_edit", recording=None):
+def publish_verified_lyrics(path, lines, provider, variant="short_edit", recording=None, record_metadata=None):
     """Publish the verified reference without overwriting a manual sidecar."""
     with tempfile.TemporaryDirectory(prefix=".short-edit-", dir=os.path.dirname(os.path.abspath(path))) as tmp:
         candidate = os.path.join(tmp, "lyrics.json")
@@ -645,6 +671,8 @@ def publish_verified_lyrics(path, lines, provider, variant="short_edit", recordi
             data = {"lines": lines, "lyrics_provider": provider, "lyrics_variant": variant}
             if recording is not None:
                 data["recording_excerpt"] = recording
+            if record_metadata is not None:
+                data["lyrics_record"] = record_metadata
             json.dump(data, f, ensure_ascii=False, indent=2)
         # Atomic no-replace publication on the same filesystem.
         try:

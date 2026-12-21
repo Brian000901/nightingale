@@ -3,7 +3,8 @@ use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
-use std::sync::{LazyLock, Mutex, MutexGuard, Once, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Once, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -263,7 +264,7 @@ fn connect_and_authenticate(
     Ok((reader, writer))
 }
 
-fn spawn_server() -> Result<ServerProcess, NightingaleError> {
+fn spawn_server(cancel: Option<&AtomicBool>) -> Result<ServerProcess, NightingaleError> {
     let python = python_path();
     let script = analyzer_dir().join("server.py");
     let models = models_dir();
@@ -316,16 +317,45 @@ fn spawn_server() -> Result<ServerProcess, NightingaleError> {
             ));
         }
     };
-    let mut stdout_reader = BufReader::new(stdout);
-
-    let handshake = match read_ready_handshake(&mut stdout_reader) {
-        Ok(h) => h,
-        Err(e) => {
+    // Drain stderr during imports, and bound the pipe handshake itself (the
+    // TCP timeout only applies after Python has announced its port).
+    if let Some(stderr) = child.stderr.take() {
+        drain_lines_to_log(BufReader::new(stderr), "stderr");
+    }
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let reader = match std::thread::Builder::new().name("analyzer-handshake".into()).spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        let result = read_ready_handshake(&mut reader);
+        let _ = tx.send((result, reader));
+    }) {
+        Ok(reader) => reader,
+        Err(error) => {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(e);
+            return Err(error.into());
         }
     };
+    let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
+    let received = loop {
+        if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) || Instant::now() >= deadline {
+            break Err(NightingaleError::Other("Analyzer initialization cancelled or timed out".into()));
+        }
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok((result, reader)) => break result.map(|handshake| (handshake, reader)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(_) => break Err(NightingaleError::Other("Analyzer handshake reader exited".into())),
+        }
+    };
+    let (handshake, stdout_reader) = match received {
+        Ok(pair) => pair,
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = reader.join();
+            return Err(error);
+        }
+    };
+    let _ = reader.join();
     if let Some(device) = handshake.device.as_deref() {
         info!(
             "[analyzer] Handshake ok: device={device} port={}",
@@ -368,12 +398,16 @@ fn spawn_server() -> Result<ServerProcess, NightingaleError> {
 
 fn ensure_server(
     guard: &mut MutexGuard<'_, Option<ServerProcess>>,
+    cancel: Option<&AtomicBool>,
 ) -> Result<(), NightingaleError> {
     spawn_idle_watchdog();
+    if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        return Err(NightingaleError::Other("Analyzer initialization cancelled".into()));
+    }
     if guard.is_some() {
         return Ok(());
     }
-    let server = spawn_server()?;
+    let server = spawn_server(cancel)?;
     **guard = Some(server);
     Ok(())
 }
@@ -432,6 +466,7 @@ struct AnalyzerState {
     queue: VecDeque<String>,
     playback_requests: HashSet<String>,
     active_hash: Option<String>,
+    active_cancel: Option<Arc<AtomicBool>>,
     cancelled: HashSet<String>,
     worker_running: bool,
 }
@@ -454,6 +489,7 @@ static ANALYZER: LazyLock<Mutex<AnalyzerState>> = LazyLock::new(|| {
         queue: VecDeque::new(),
         playback_requests: HashSet::new(),
         active_hash: None,
+        active_cancel: None,
         cancelled: HashSet::new(),
         worker_running: false,
     })
@@ -700,6 +736,7 @@ pub fn cancel_analysis(target: SongTarget) -> Result<usize, String> {
         );
         if active || persisted_analyzing {
             state.cancelled.insert(hash.clone());
+            if active && let Some(cancel) = &state.active_cancel { cancel.store(true, Ordering::Relaxed); }
         }
         if persisted_analyzing || (active && has_active_row) {
             interrupt = true;
@@ -936,34 +973,38 @@ fn spawn_worker() {
         let cache = CacheDir::new();
 
         loop {
-            let file_hash = {
+            let (file_hash, cancel) = {
                 let mut state = lock_unpoisoned(&ANALYZER);
                 match state.pop_next() {
                     Some(hash) => {
                         state.active_hash = Some(hash.clone());
-                        hash
+                        let cancel = Arc::new(AtomicBool::new(false));
+                        state.active_cancel = Some(cancel.clone());
+                        (hash, cancel)
                     }
                     None => {
                         state.worker_running = false;
                         state.active_hash = None;
+                        state.active_cancel = None;
                         return;
                     }
                 }
             };
 
-            process_song(&file_hash, &cache);
+            process_song(&file_hash, &cache, &cancel);
 
             let mut state = lock_unpoisoned(&ANALYZER);
             state.active_hash = None;
+            state.active_cancel = None;
         }
     });
 }
 
-fn process_song(initial_hash: &str, cache: &CacheDir) {
+fn process_song(initial_hash: &str, cache: &CacheDir, cancel: &Arc<AtomicBool>) {
     let trace = Trace::new();
     let mut result_hash = initial_hash.to_owned();
     let mut completed = false;
-    process_song_inner(initial_hash, cache, &trace, &mut result_hash, &mut completed);
+    process_song_inner(initial_hash, cache, &trace, &mut result_hash, &mut completed, cancel);
     let queue = AnalysisQueue::load();
     let failure = match queue.entries.get(&result_hash) {
         Some(QueuedStatus::Failed(message)) => Some(message.as_str()),
@@ -981,7 +1022,7 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
     lock_unpoisoned(&LIVE).remove(&result_hash);
 }
 
-fn process_song_inner(initial_hash: &str, cache: &CacheDir, trace: &Trace, result_hash: &mut String, completed: &mut bool) {
+fn process_song_inner(initial_hash: &str, cache: &CacheDir, trace: &Trace, result_hash: &mut String, completed: &mut bool, cancel: &Arc<AtomicBool>) {
     let started = Instant::now();
     let Some(song) = library_db::load_song_by_hash(initial_hash).ok().flatten() else {
         if !discard_cancelled_job(initial_hash, initial_hash) {
@@ -1047,23 +1088,52 @@ fn process_song_inner(initial_hash: &str, cache: &CacheDir, trace: &Trace, resul
         force.remove(file_hash) | force.remove(initial_hash)
     };
     let skip_automatic_lyrics = stems_only || force_transcribe;
-    let lyrics_started = Instant::now();
-    let automatic = if skip_automatic_lyrics {
-        trace.event("lyrics", "lookup", "skipped", serde_json::json!({"reason": if stems_only { "Provided transcript" } else { "Force transcription" }}));
-        None
-    } else {
-        // Legacy progress values are phase markers, not a time estimate.
-        update_queue_status(file_hash, QueuedStatus::Analyzing(1));
-        fetch_automatic_lyrics(&song, cache, None, trace)
-    };
-
-    trace.event("stage", "lyrics_lookup", if skip_automatic_lyrics { "skipped" } else { "completed" }, serde_json::json!({"seconds": lyrics_started.elapsed().as_secs_f64()}));
-    let mut pending_short_edit = None;
+    // Initialization imports Python modules and establishes the IPC connection;
+    // no analysis/model inference is sent until the provider decision is known.
+    let (automatic, pending_short_edit, startup) = std::thread::scope(|scope| {
+        let initializer = scope.spawn(|| {
+            let lock_started = Instant::now();
+            let mut guard = lock_unpoisoned(&ANALYZER_SERVER);
+            let lock_wait = lock_started.elapsed().as_secs_f64();
+            let cold = guard.is_none();
+            let started_at = trace.elapsed();
+            let started = Instant::now();
+            let result = ensure_server(&mut guard, Some(cancel));
+            let ended_at = trace.elapsed();
+            trace.event("stage", "analyzer_initialization", if result.is_ok() { "completed" } else { "failed" }, serde_json::json!({"seconds": started.elapsed().as_secs_f64(), "lock_wait_seconds": lock_wait, "cold": cold, "background": true}));
+            (result, started_at, ended_at)
+        });
+        let lyrics_start_at = trace.elapsed();
+        let lyrics_started = Instant::now();
+        let automatic = if skip_automatic_lyrics {
+            trace.event("lyrics", "lookup", "skipped", serde_json::json!({"reason": if stems_only { "Provided transcript" } else { "Force transcription" }}));
+            None
+        } else {
+            update_queue_status(file_hash, QueuedStatus::Analyzing(1));
+            fetch_automatic_lyrics(&song, cache, None, trace, cancel)
+        };
+        let lyrics_end_at = trace.elapsed();
+        trace.event("stage", "lyrics_lookup", if skip_automatic_lyrics { "skipped" } else if cancel.load(Ordering::Relaxed) { "cancelled" } else { "completed" }, serde_json::json!({"seconds": lyrics_started.elapsed().as_secs_f64()}));
+        let (automatic, pending) = match automatic {
+            Some(AutomaticLyrics::ShortEdit(search)) if !cancel.load(Ordering::Relaxed) => (None, search.start(cache, trace)),
+            other => (other, None),
+        };
+        let wait = Instant::now();
+        let (startup, init_start, init_end) = initializer.join().unwrap_or_else(|_| (Err(NightingaleError::Other("Analyzer initialization worker panicked".into())), 0.0, 0.0));
+        let overlap = if skip_automatic_lyrics { 0.0 } else { (init_end.min(lyrics_end_at) - init_start.max(lyrics_start_at)).max(0.0) };
+        trace.event("stage", "analyzer_initialization_wait", "completed", serde_json::json!({"seconds": wait.elapsed().as_secs_f64(), "timing_kind": "wait", "lookup_overlap_seconds": overlap}));
+        (automatic, pending, startup)
+    });
+    if discard_cancelled_job(initial_hash, file_hash) {
+        *lock_unpoisoned(&ANALYZER_SERVER) = None;
+        return;
+    }
+    if let Err(error) = startup {
+        update_queue_status(file_hash, QueuedStatus::Failed(error.to_string()));
+        return;
+    }
     let (lyrics_path, instrumental) = match automatic {
-        Some(AutomaticLyrics::ShortEdit(search)) => {
-            pending_short_edit = search.start(cache, trace);
-            (None, false)
-        }
+        Some(AutomaticLyrics::ShortEdit(_)) => (None, false),
         Some(AutomaticLyrics::Lyrics(path)) => (Some(path), false),
         Some(AutomaticLyrics::Instrumental) => {
             // Keep an empty transcript in the usual format. The key-only
@@ -1145,7 +1215,7 @@ fn process_song_inner(initial_hash: &str, cache: &CacheDir, trace: &Trace, resul
         live_update(file_hash, |live| { live.provider = None; live.phase = Some("fetchingLyrics".into()); });
         update_queue_status(file_hash, QueuedStatus::Analyzing(1));
         let lookup_started = Instant::now();
-        let result = fetch_automatic_lyrics(&song, cache, Some(language.unwrap_or_default()), trace);
+        let result = fetch_automatic_lyrics(&song, cache, Some(language.unwrap_or_default()), trace, cancel);
         trace.event("stage", "caption_fallback_lookup", "completed", serde_json::json!({"seconds": lookup_started.elapsed().as_secs_f64(), "language": language}));
         match result {
             Some(AutomaticLyrics::Lyrics(path)) => {
@@ -1169,7 +1239,7 @@ fn process_song_inner(initial_hash: &str, cache: &CacheDir, trace: &Trace, resul
         let server_started = Instant::now();
         let mut guard = lock_unpoisoned(&ANALYZER_SERVER);
 
-        if let Err(e) = ensure_server(&mut guard) {
+        if let Err(e) = ensure_server(&mut guard, Some(cancel)) {
             if !discard_cancelled_job(initial_hash, file_hash) {
                 warn!("[analyzer] Failed to start server: {e}");
                 update_queue_status(file_hash, QueuedStatus::Failed(e.to_string()));
@@ -1404,7 +1474,7 @@ fn run_key_pass(
         if with_idle_song(file_hash, || ()).is_none() || !library_db::load_song_by_hash(file_hash).ok().flatten().is_some_and(|song| song.transcript_source == Some(TranscriptSource::Lrc) && song.no_stems) {
             return Err(NightingaleError::Other("LRC key pass superseded by another analysis".into()));
         }
-        ensure_server(&mut guard)?;
+        ensure_server(&mut guard, None)?;
         let server = guard
             .as_mut()
             .ok_or_else(|| NightingaleError::Other("analyzer server unavailable".into()))?;
@@ -1662,6 +1732,7 @@ fn playback_requests_run_before_background_analysis() {
         playback_requests: ["request-1", "request-2"]
             .into_iter().map(str::to_owned).collect(),
         active_hash: Some("current".into()),
+        active_cancel: None,
         cancelled: HashSet::new(),
         worker_running: true,
     };
