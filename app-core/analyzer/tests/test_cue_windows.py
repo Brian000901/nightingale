@@ -16,6 +16,37 @@ class CueWindowTests(unittest.TestCase):
     def test_nested_and_adjacent_cues(self):
         self.assertEqual(overlapping_indices([(1, 10), (1, 3), (5, 6), (10, 11), (13, 14)]), {0, 1, 2})
 
+    def test_global_gap_detection_requires_misplaced_word_not_low_score_or_pause(self):
+        import importlib
+        shim = types.SimpleNamespace(progress=Mock(), align_device_for=lambda d: d,
+                                     align_with_fallback=Mock(), get_align_backend=lambda: "wav2vec2")
+        with patch.dict(sys.modules, {"analyzer_compat": shim}):
+            align = importlib.import_module("align")
+            # An entirely acoustic pause between words is legitimate, even
+            # with very low scores. So are independent overlapping cues.
+            genuine = [{"words": [{"start": 3., "end": 4., "score": .001}, {"start": 21., "end": 22., "score": .001}]}]
+            self.assertEqual(align._suspicious_gap_alignment(genuine, [(5., 20.)]), [])
+            wrong = [{"words": [{"start": 12., "end": 13., "score": .9}, {"start": 21., "end": 22., "score": .9}]}]
+            self.assertEqual(len(align._suspicious_gap_alignment(wrong, [(5., 20.)])), 1)
+            sys.modules.pop("align", None)
+
+    def test_unverified_global_ctc_rejects_gap_misplacement_without_changing_scores(self):
+        import importlib
+        from wav2vec2_align import NoAlignmentError
+        shim = types.SimpleNamespace(progress=Mock(), align_device_for=lambda d: d,
+                                     align_with_fallback=Mock(return_value={"segments": []}), get_align_backend=lambda: "wav2vec2")
+        with patch.dict(sys.modules, {"analyzer_compat": shim}):
+            align = importlib.import_module("align")
+            wrong = [{"text": "two words", "start": 12., "end": 22., "words": [
+                {"word": "two", "start": 12., "end": 13., "score": .001},
+                {"word": "words", "start": 21., "end": 22., "score": .001}]}]
+            with patch.object(align, "_map_words_to_lines", return_value=wrong), \
+                 patch.object(align, "_trim_words_to_vocals", return_value=[(5., 20.)]):
+                with self.assertRaises(NoAlignmentError):
+                    align._align_prepared(["two words"], [[]], None, np.zeros(16000 * 25), 25., "en", 0., 25., "cpu", None, True)
+                self.assertFalse(wrong[0]["words"][0].get("estimated", False))
+            sys.modules.pop("align", None)
+
     def test_verified_overlapping_lrc_only_aligns_isolated_cues(self):
         import importlib
         shim = types.SimpleNamespace(progress=Mock(), align_device_for=lambda d: d,

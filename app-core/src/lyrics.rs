@@ -2053,6 +2053,36 @@ fn prepared_reference_search(hints: LyricsSearchHints, title: &str, artist: &str
     Some(ShortEditSearch { hints, queries, prepared, full_lookup, lookup_reason: if full_lookup { "Retained references do not preclude eligible full-version candidates" } else { "No eligible short-edit or version-reference hints" }, memo })
 }
 
+/// Earlier NetEase sidecars kept only YRC, losing the independent LRC timeline.
+/// Retrieve that same record once when its identity and original lyric text
+/// are still available. A failed lookup leaves the old cache usable.
+fn enrich_legacy_yrc(cache: &CacheDir, path: &Path, value: &serde_json::Value, trace: &Trace, cancel: &AtomicBool) {
+    if value["lyrics_provider"] != "netease" || value["timed_lyrics"]["format"] != "yrc"
+        || !value["timed_lyrics"]["line_timing"].is_null() || cancel.load(Ordering::Relaxed) { return; }
+    let Some(id) = value["lyrics_record"]["record_id"].as_str().filter(|id| !id.is_empty() && id.bytes().all(|c| c.is_ascii_digit())) else {
+        trace.event("lyrics", "legacy_yrc_line_timing", "skipped", serde_json::json!({"reason": "Cached record has no retained NetEase ID"}));
+        return;
+    };
+    let started = Instant::now();
+    let url = format!("https://music.163.com/api/song/lyric?id={id}&lv=1&yv=1");
+    let result = provider_json(LyricsProvider::Netease, &provider_agent(LyricsProvider::Netease), &url)
+        .map_err(|error| error.to_string()).and_then(|response| {
+            if netease_original_lines(&response).map(|lines| serde_json::json!(lines)).as_ref() != value.get("lines") {
+                return Err("Same-record LRC text differs from cached lyrics".into());
+            }
+            netease_line_timing(&response).ok_or_else(|| "No independent LRC available".into())
+        }).and_then(|lines| {
+            if cancel.load(Ordering::Relaxed) { return Err("Analysis cancelled".into()); }
+            let unchanged = std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok()).as_ref() == Some(value);
+            if !unchanged { return Err("Lyric cache changed during lookup".into()); }
+            let mut enriched = value.clone();
+            enriched["timed_lyrics"]["line_timing"] = lines;
+            write_song_json_atomic(cache, path, &enriched).map_err(|error| error.to_string())
+        });
+    trace.event("lyrics", "legacy_yrc_line_timing", if result.is_ok() { "completed" } else { "fallback" },
+        serde_json::json!({"record_id": id, "seconds": started.elapsed().as_secs_f64(), "reason": result.err()}));
+}
+
 pub(crate) fn fetch_automatic_lyrics(song: &Song, cache: &CacheDir, vocals_language: Option<&str>, trace: &Trace, job_cancel: &Arc<AtomicBool>) -> Option<AutomaticLyrics> {
     if job_cancel.load(Ordering::Relaxed) { return None; }
     let existing = cache.lyrics_path(&song.file_hash);
@@ -2093,6 +2123,7 @@ pub(crate) fn fetch_automatic_lyrics(song: &Song, cache: &CacheDir, vocals_langu
             }
         } else {
             trace.event("lyrics", "cache", "hit", serde_json::json!({"provider": provider.unwrap_or("provided"), "record": value.get("lyrics_record")}));
+            enrich_legacy_yrc(cache, &existing, &value, trace, job_cancel);
             return Some(AutomaticLyrics::Lyrics(existing));
         }
     }
@@ -2213,7 +2244,10 @@ fn netease_line_timing(value: &serde_json::Value) -> Option<serde_json::Value> {
     let data: Vec<_> = netease_original_segments(value)?.into_iter().map(|segment|
         serde_json::json!({"text": segment.text, "start": segment.start, "end": segment.end})
     ).collect();
-    Some(serde_json::json!({"format": "provider_line_windows", "data": data}))
+    // Plain LRC only states line onsets. Enhanced LRC may specify explicit
+    // word ends, so do not infer silence boundaries from that format.
+    let ends_inferred = value.pointer("/lrc/lyric").and_then(|v| v.as_str()).is_some_and(|lrc| !lrc.contains('<'));
+    Some(serde_json::json!({"format": "provider_line_windows", "data": data, "ends_inferred": ends_inferred}))
 }
 
 fn decode_html_entities(text: &str) -> String {
@@ -2846,7 +2880,13 @@ fn fetch_provider(provider: LyricsProvider, hints: &LyricsSearchHints, queries: 
 fn netease_record_timing(value: &serde_json::Value) -> Option<serde_json::Value> {
     value.pointer("/yrc/lyric").and_then(|v| v.as_str())
         .filter(|v| !v.trim().is_empty() && v.len() <= 1024 * 1024)
-        .map(|v| serde_json::json!({"format": "yrc", "data": v}))
+        .map(|v| {
+            let mut timing = serde_json::json!({"format": "yrc", "data": v});
+            if let Some(lines) = netease_line_timing(value) {
+                timing["line_timing"] = lines;
+            }
+            timing
+        })
         .or_else(|| netease_line_timing(value))
 }
 
@@ -3482,6 +3522,19 @@ mod lrclib_search_tests {
         assert!(hints.best(&[record("Artist", 200.0)]).is_none());
         assert!(hints.best(&[record("Artist", 181.0)]).unwrap().instrumental);
         assert!(!hints.best(&[record("Artist", 180.0), candidate("Distinct Song", "Artist", 181.0)]).unwrap().instrumental);
+    }
+
+    #[test]
+    fn netease_yrc_preserves_independent_lrc_even_when_positions_disagree() {
+        let raw = "[0,1000](0,1000,0)作詞 : Credit\n[2000,1000](2000,1000,0)First lyric line\n[5000,1000](5000,1000,0)Second lyric line";
+        let value = serde_json::json!({"code": 200, "yrc": {"lyric": raw}, "lrc": {"lyric":
+            "[00:00.00]作詞 : Credit\n[00:02.00]First lyric line\n[00:25.00]Second lyric line"}});
+        let timing = netease_record_timing(&value).unwrap();
+        assert_eq!(timing["format"], "yrc");
+        assert_eq!(timing["data"], raw);
+        assert_eq!(timing["line_timing"]["data"].as_array().unwrap().len(), 2);
+        assert_eq!(timing["line_timing"]["data"][1]["start"], 25.0);
+        assert_eq!(timing["line_timing"]["ends_inferred"], true);
     }
 
     #[test]

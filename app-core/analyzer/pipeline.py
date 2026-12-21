@@ -219,13 +219,22 @@ def transcribe_or_align(
             )
             event("lyrics", "provider_line_timing", "accepted" if windows_override is not None else "fallback", provider=provider)
         elif timing and not complex_lyrics:
-            from provider_timing import try_timed_lyrics
+            from provider_timing import try_timed_lyrics, independent_line_timing, calibrate_line_windows
             result = try_timed_lyrics(timing, vocals_path, device, language_override, pre_align_cleanup,
                                       expected_lines=lyrics_data.get("lines"))
             if result is not None:
                 result["lyrics_provider"] = lyrics_data.get("lyrics_provider")
                 return result
             event("lyrics", "provider_word_timing", "fallback", provider=provider, reason="Timings could not be verified")
+            line_timing = independent_line_timing(timing, lyrics_data.get("lines"))
+            if line_timing is not None:
+                event("lyrics", "provider_line_timing", "checking", provider=provider, reason="Independent LRC retained after YRC rejection")
+                windows_override = calibrate_line_windows(line_timing, vocals_path, device, language_override, pre_align_cleanup,
+                                                          expected_lines=lyrics_data.get("lines"))
+                event("lyrics", "provider_line_timing", "accepted" if windows_override is not None else "fallback", provider=provider,
+                      reason="Independent LRC acoustic verification" if windows_override is not None else "Independent LRC could not be verified")
+            elif isinstance(timing, dict) and timing.get("format") == "yrc":
+                event("lyrics", "provider_line_timing", "skipped", provider=provider, reason="No matching independent LRC retained")
             # Romanized Japanese cannot be force-aligned as written kana.
             # If its timing cannot be verified, use actual audio recognition.
             if timing.get("format") == "mugen" and timing.get("language_hint") == "ja":

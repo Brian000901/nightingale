@@ -89,7 +89,16 @@ def align_lyrics(
     if needs_multilingual(clean_lines):
         event("alignment", "multilingual", "selected")
         progress(58, "Multilingual lyrics detected...")
-        candidate = source_windows(lyrics_data.get("timed_lyrics"), clean_lines, duration_secs)
+        timing = lyrics_data.get("timed_lyrics")
+        candidate = source_windows(timing, clean_lines, duration_secs)
+        if isinstance(timing, dict) and timing.get("format") == "yrc":
+            from provider_timing import independent_line_timing, parse_timing, _crosscheck_yrc
+            independent = independent_line_timing(timing, clean_lines)
+            if independent is not None:
+                word_cues = parse_timing(timing)
+                if candidate is None or word_cues is None or _crosscheck_yrc(word_cues, independent, clean_lines) is None:
+                    candidate = source_windows(independent, clean_lines, duration_secs)
+                    event("lyrics", "provider_line_timing", "checking", reason="Independent LRC candidate for multilingual acoustic verification")
         result = align_multilingual_lyrics(clean_lines, audio, vocal_start, vocal_end,
                                             line_windows, pre_align_cleanup, candidate)
         progress(90, f"Multilingual alignment complete: {len(result['segments'])} lines")
@@ -125,6 +134,7 @@ def align_lyrics(
         print(f"[nightingale:LOG] Detected language: '{language}'", flush=True)
         progress(58, f"Detected language: {language}")
 
+    check_unverified_gaps = bool(lyrics_data.get("timed_lyrics")) and lyrics_data.get("lyrics_provider") in ("netease", "lrclib", "utaten", "youtube_manual")
     overlapping = overlapping_indices(line_windows) if line_windows is not None else set()
     if overlapping:
         # Verified concurrent cues have no reliable sequential acoustic target.
@@ -134,7 +144,7 @@ def align_lyrics(
         result = _align_prepared(
             [clean_lines[i] for i in isolated], [line_spans[i] for i in isolated],
             [line_windows[i] for i in isolated], audio, duration_secs, language,
-            vocal_start, vocal_end, a_device, pre_align_cleanup,
+            vocal_start, vocal_end, a_device, pre_align_cleanup, check_unverified_gaps,
         ) if isolated else {"language": language, "segments": [], "source": "lyrics"}
         for i in sorted(overlapping):
             start, end = line_windows[i]
@@ -146,11 +156,11 @@ def align_lyrics(
         event("alignment", "overlapping_source_cues", "preserved", count=len(overlapping))
         return result
     return _align_prepared(clean_lines, line_spans, line_windows, audio, duration_secs,
-                           language, vocal_start, vocal_end, a_device, pre_align_cleanup)
+                           language, vocal_start, vocal_end, a_device, pre_align_cleanup, check_unverified_gaps)
 
 
 def _align_prepared(clean_lines, line_spans, line_windows, audio, duration_secs,
-                    language, vocal_start, vocal_end, a_device, pre_align_cleanup):
+                    language, vocal_start, vocal_end, a_device, pre_align_cleanup, check_unverified_gaps=False):
     progress(75, f"Preparing alignment from {vocal_start:.1f}s...")
 
     if get_align_backend() == "qwen":
@@ -261,6 +271,9 @@ def _align_prepared(clean_lines, line_spans, line_windows, audio, duration_secs,
     else:
         raw_segments = [{"text": full_text, "start": vocal_start, "end": vocal_end}]
 
+    event("alignment", "window_selection", "selected", mode="per_line" if line_windows is not None else "global_vocal_region",
+          reason="Verified or supplied line windows" if line_windows is not None else "No verified per-line timing; vocal region gives outer bounds only",
+          windows=len(raw_segments), vocal_start=vocal_start, vocal_end=vocal_end)
     try:
         align_result = align_with_fallback(
             raw_segments, audio, cjk.align_lang_code(language), a_device, pre_align_cleanup,
@@ -273,6 +286,7 @@ def _align_prepared(clean_lines, line_spans, line_windows, audio, duration_secs,
         # None of the LRC windows (or the RMS-trimmed vocal region) could
         # produce a valid CTC path. Retry on the real full vocal track.
         print(f"[nightingale:LOG] {error}; retrying Japanese whole-song alignment", flush=True)
+        event("alignment", "window_selection", "fallback", reason="Japanese CTC yielded no usable path in supplied windows", mode="whole_audio")
         line_windows = None
         align_result = align_with_fallback(
             [{"text": full_text, "start": 0.0, "end": duration_secs}],
@@ -289,7 +303,15 @@ def _align_prepared(clean_lines, line_spans, line_windows, audio, duration_secs,
             align_result, clean_lines, line_spans, language, line_windows,
         )
 
-    _trim_words_to_vocals(segments, audio)
+    gaps = _trim_words_to_vocals(segments, audio)
+    if check_unverified_gaps and line_windows is None:
+        suspicious = _suspicious_gap_alignment(segments, gaps or [])
+        if suspicious:
+            event("quality", "global_alignment_vocal_gap", "rejected", reason="A lyric line places words deep inside a sustained low-vocal gap, separated from other words of that line", samples=suspicious[:24], count=len(suspicious))
+            # No verified cue window can safely recover the words. Use the
+            # existing automatic-provider ASR fallback instead of relabeling
+            # incorrect CTC timestamps as estimates.
+            raise NoAlignmentError("Global lyric alignment spans sustained low-vocal gaps with misplaced words")
 
     progress(90, f"Alignment complete: {len(segments)} segments, lang={language}")
     if segments:
@@ -774,7 +796,7 @@ def _trim_words_to_vocals(segments: list[dict], audio) -> None:
     """
     gaps = silent_gaps(audio)
     if not gaps:
-        return
+        return gaps
     trimmed = 0
     for seg in segments:
         words = seg.get("words") or []
@@ -802,7 +824,33 @@ def _trim_words_to_vocals(segments: list[dict], audio) -> None:
             seg["start"] = words[0]["start"]
             seg["end"] = max(seg["start"], words[-1]["end"])
     if trimmed:
+        event("quality", "vocal_silence_trim", "completed", trimmed_words=trimmed, detected_gaps=len(gaps))
         print(f"[nightingale:LOG] Trimmed {trimmed} words stretched over vocal silences", flush=True)
+    return gaps
+
+
+def _suspicious_gap_alignment(segments, gaps):
+    """Require structural and acoustic evidence, not a low CTC score alone.
+
+    Allow a real pause between words that are both outside the quiet region.
+    A word deep in a sustained gap, separated by at least the existing
+    three-second silence detection interval from the next/previous word of
+    the same line outside the gap, is incompatible with reliable global
+    word placement. The one-second margin tolerates approximate RMS edges.
+    """
+    suspicious = []
+    for index, segment in enumerate(segments):
+        for left, right in zip(segment.get("words", []), segment.get("words", [])[1:]):
+            if right["start"] - left["end"] < 3.0:
+                continue
+            for start, end in gaps:
+                left_inside = start + 1.0 <= left["start"] <= left["end"] <= end - 1.0
+                right_inside = start + 1.0 <= right["start"] <= right["end"] <= end - 1.0
+                if (left_inside and right["start"] >= end) or (right_inside and left["end"] <= start):
+                    suspicious.append({"line": index, "gap": [start, end], "left": [left["start"], left["end"]],
+                                       "right": [right["start"], right["end"]], "scores": [left.get("score"), right.get("score")]})
+                    break
+    return suspicious
 
 
 def _normalize(word: str) -> str:

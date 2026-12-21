@@ -7,7 +7,7 @@ import unicodedata
 
 from diagnostics import event, timed
 import cjk
-from audio import ALIGNMENT_SAMPLE_RATE, load_audio
+from audio import ALIGNMENT_SAMPLE_RATE, load_audio, silent_gaps
 from analyzer_compat import align_device_for, align_with_fallback, progress
 
 
@@ -171,29 +171,32 @@ def parse_timing(payload):
     }.get(payload.get("format"))
     if parser is None:
         return None
+    def rejected(reason, **details):
+        event("lyrics", "provider_word_parse", "rejected", format=payload.get("format"), reason=reason, **details)
+        return None
     try:
         segments = parser(payload["data"])
         if len(segments) < 2 or len(segments) > 1000:
-            return None
+            return rejected("Invalid cue count", cues=len(segments))
         previous_start = -0.001
-        for seg in segments:
+        for index, seg in enumerate(segments):
             if not seg["words"] or len(seg["words"]) > 2000:
-                return None
+                return rejected("Invalid word count", cue=index)
             # Distinct cues can overlap, but each cue must be internally ordered.
             if seg["start"] < previous_start:
-                return None
+                return rejected("Cue starts out of order", cue=index)
             previous = -0.001
-            for word in seg["words"]:
+            for word_index, word in enumerate(seg["words"]):
                 start, end = word["start"], word["end"]
                 if not (math.isfinite(start) and math.isfinite(end) and 0 <= start < end
                         and start >= previous - 0.03):
-                    return None
+                    return rejected("Invalid or overlapping word timestamps within cue", cue=index, word_index=word_index, start=start if math.isfinite(start) else None, end=end if math.isfinite(end) else None, previous_end=previous)
                 previous = end
             previous_start = seg["start"]
         return segments
     except Exception as error:
         print(f"[nightingale:LOG] Invalid provider word timing ({type(error).__name__}); realigning", flush=True)
-        return None
+        return rejected(str(error)[:300], error_type=type(error).__name__)
 
 
 
@@ -397,41 +400,134 @@ def _provider_line_offset(segments, audio, language, device, cleanup):
     return offset
 
 
+def independent_line_timing(payload, expected_lines):
+    """An independent LRC must match the actual lyric rows one for one."""
+    if not isinstance(payload, dict) or payload.get("format") != "yrc":
+        return None
+    candidate = payload.get("line_timing")
+    if not isinstance(candidate, dict) or candidate.get("format") != "provider_line_windows":
+        return None
+    try:
+        data = _youtube_cc(candidate["data"])
+        if not 2 <= len(data) <= 1000 or len(data) != len(expected_lines or []) or any(
+                _key(segment["text"]) != _key(line) for segment, line in zip(data, expected_lines)):
+            event("lyrics", "provider_line_timing", "rejected", stage="independent_source", reason="Independent LRC rows differ from selected lyrics")
+            return None
+        duration = float(payload["duration"])
+        if not math.isfinite(duration) or duration <= 0 or max(segment["end"] for segment in data) > duration + 8.0 or any(
+                right["start"] < left["start"] for left, right in zip(data, data[1:])):
+            event("lyrics", "provider_line_timing", "rejected", stage="independent_source", reason="Invalid independent LRC ordering or range")
+            return None
+        return dict(candidate, duration=duration)
+    except (TypeError, KeyError, ValueError) as error:
+        event("lyrics", "provider_line_timing", "rejected", stage="independent_source", reason=str(error)[:300])
+        return None
+
+
+def _netease_credit(text):
+    label = re.split(r"[:：]", text.strip(), maxsplit=1)
+    return (len(label) == 2 and label[0].strip().casefold() in {
+        "作词", "作詞", "作曲", "编曲", "編曲", "制作", "製作", "混音", "母带", "母帶", "演唱", "歌手",
+        "lyricist", "composer", "arranger", "producer"}) or text.strip().casefold().startswith(("纯音乐", "純音樂", "instrumental"))
+
+
+def _crosscheck_yrc(segments, line_timing, lines):
+    """Both formats describe the same recording; large relative shifts are contradictory.
+
+    Only remove explicit credits when the independent lyric rows corroborate
+    every remaining cue. A discrepancy cannot be resolved by the first-line
+    word-timing probe alone. LRC still requires acoustic verification separately.
+    """
+    source = _youtube_cc(line_timing["data"])
+    without_credits = [segment for segment in segments if not _netease_credit(segment["text"])]
+    if len(without_credits) != len(lines) or any(_key(segment["text"]) != _key(line)
+                                                for segment, line in zip(without_credits, lines)):
+        event("lyrics", "provider_word_timing", "rejected", stage="crosscheck", reason="YRC and independent LRC lyric rows differ",
+              word_cues=len(segments), lyric_cues=len(lines))
+        return None
+    offsets = [word["start"] - line["start"] for word, line in zip(without_credits, source)]
+    median = statistics.median(offsets)
+    conflicts = [{"line": i, "yrc_start": without_credits[i]["start"], "yrc_end": without_credits[i]["end"],
+                  "lrc_start": source[i]["start"], "lrc_end": source[i]["end"], "difference": round(offset, 3)}
+                 for i, offset in enumerate(offsets) if abs(offset - median) > 3.5]
+    if conflicts:
+        event("lyrics", "provider_word_timing", "rejected", stage="crosscheck", reason="YRC and LRC have inconsistent relative cue positions",
+              removed_credits=len(segments)-len(without_credits), median_offset=median, conflicting_lines=len(conflicts), samples=conflicts[:24])
+        return None
+    event("lyrics", "provider_word_timing", "checked", stage="crosscheck", removed_credits=len(segments)-len(without_credits), median_offset=median)
+    return without_credits
+
+
+def _restrict_inferred_line_ends(windows, audio):
+    """An LRC end inferred from the next onset is not a sung duration.
+
+    If a sustained low-vocal region reaches the next cue (within normal
+    one-second vocal-region padding), a preceding line should not search
+    that region or the next singer's attack. Explicitly overlapping windows
+    and pauses followed by vocals within the same cue are preserved.
+    """
+    from cue_windows import overlapping_indices
+    gaps = silent_gaps(audio)
+    concurrent = overlapping_indices([(window["start"], window["end"]) for window in windows])
+    changes = []
+    for i in range(len(windows) - 1):
+        if i in concurrent:
+            continue
+        start, end = windows[i]["start"], windows[i]["end"]
+        # This provider's plain LRC uses the next distinct start as its end.
+        if abs(end - windows[i+1]["start"]) > 0.001:
+            continue
+        for gap_start, gap_end in gaps:
+            if start + 0.25 <= gap_start < end and end - 1.0 <= gap_end <= end + 1.0:
+                windows[i]["end"] = round(gap_start, 3)
+                changes.append({"index": i, "original": [start, end], "restricted": [start, gap_start], "low_vocal_gap": [gap_start, gap_end]})
+                break
+    if changes:
+        event("alignment", "inferred_line_windows", "restricted", reason="Sustained low-vocal gap reaches next lyric onset", count=len(changes), samples=changes[:24])
+    return windows
+
+
 @timed("provider_line_verification")
 def calibrate_line_windows(payload, vocals_path, device, language_override=None, pre_align_cleanup=None, expected_lines=None):
     """Corroborate external lyric sources with distributed acoustic anchors."""
     if not isinstance(payload, dict) or payload.get("format") != "provider_line_windows":
         return None
+    def reject(reason, **fields):
+        event("lyrics", "provider_line_verification", "rejected", reason=reason, **fields)
+        return None
     try:
         segments = _youtube_cc(payload["data"])
     except Exception as error:
         print(f"[nightingale:LOG] Invalid caption line windows ({type(error).__name__}); using full alignment", flush=True)
-        return None
+        return reject(str(error)[:300], stage="parse")
     if len(segments) < 2 or len(segments) > 1000:
-        return None
+        return reject("Invalid cue count", cues=len(segments))
     if expected_lines:
         expected = _key("".join(expected_lines))
         actual = _key("".join(s["text"] for s in segments))
         if not expected or not actual or max(len(expected), len(actual)) > 15000:
-            return None
-        if SequenceMatcher(None, expected, actual, autojunk=False).ratio() < 0.97:
-            return None
+            return reject("Invalid normalized lyric length")
+        ratio = SequenceMatcher(None, expected, actual, autojunk=False).ratio()
+        if ratio < 0.97:
+            return reject("Line timing text differs from reference", similarity=ratio)
     audio = load_audio(vocals_path)
     duration = len(audio) / ALIGNMENT_SAMPLE_RATE
     try:
         recording = float(payload["duration"])
         if not math.isfinite(recording) or abs(recording - duration) > 8.0 or max(seg["end"] for seg in segments) > duration + 8.0:
-            return None
+            return reject("Recording duration or timing range incompatible", provider_duration=recording if math.isfinite(recording) else None, audio_duration=duration)
         language = _language("".join(s["text"] for s in segments), payload.get("language_hint"), language_override)
         progress(75, "Checking lyric line timing...")
         offset = _provider_line_offset(segments, audio, language, device, pre_align_cleanup)
         if offset is None or segments[0]["start"] + offset < -0.05 or segments[-1]["start"] + offset >= duration:
-            return None
+            return reject("Distributed acoustic anchors did not establish an in-range offset", offset_seconds=offset)
         windows = []
         for segment in segments:
             start = round(max(0.0, segment["start"] + offset), 3)
             end = round(min(duration, max(start + 0.05, segment["end"] + offset)), 3)
             windows.append({"start": start, "end": end})
+        if payload.get("ends_inferred") is True:
+            windows = _restrict_inferred_line_ends(windows, audio)
         from diagnostics import bounded_indices
         event("quality", "provider_line_windows", "calibrated", offset_seconds=offset, lines=len(windows),
               samples=[{"index": i, "source": [segments[i]["start"], segments[i]["end"]],
@@ -440,7 +536,7 @@ def calibrate_line_windows(payload, vocals_path, device, language_override=None,
         return windows
     except Exception as error:
         print(f"[nightingale:LOG] Could not calibrate caption line windows ({type(error).__name__}); using full alignment", flush=True)
-        return None
+        return reject(str(error)[:300], stage="verification")
 
 
 @timed("provider_word_verification")
@@ -448,20 +544,29 @@ def try_timed_lyrics(payload, vocals_path, device, language_override=None, pre_a
     if isinstance(payload, dict) and payload.get("format") in ("youtube_cc", "youtube_cc_lines"):
         audio = load_audio(vocals_path)
         return native_youtube_captions(payload, expected_lines, len(audio) / ALIGNMENT_SAMPLE_RATE, language_override)
+    def rejected(stage, reason, **details):
+        event("lyrics", "provider_word_timing", "rejected", stage=stage, reason=reason, **details)
+        return None
     segments = parse_timing(payload)
     if not segments:
-        return None
+        return rejected("parse", "No valid word timing cues")
+    independent = independent_line_timing(payload, expected_lines)
+    if independent is not None:
+        segments = _crosscheck_yrc(segments, independent, expected_lines)
+        if segments is None:
+            return None
     if payload.get("language_hint") == "ja" and not any(
             "ぁ" <= ch <= "ヶ" or cjk._is_kanji(ch)
             for seg in segments for ch in seg["text"]):
-        return None
+        return rejected("text", "Japanese timing contains no Japanese script")
     if expected_lines:
         expected = _key("".join(expected_lines))
         actual = _key("".join(s["text"] for s in segments))
         if not expected or not actual or max(len(expected), len(actual)) > 15000:
-            return None
-        if SequenceMatcher(None, expected, actual, autojunk=False).ratio() < 0.97:
-            return None
+            return rejected("text", "Invalid normalized lyric length")
+        ratio = SequenceMatcher(None, expected, actual, autojunk=False).ratio()
+        if ratio < 0.97:
+            return rejected("text", "Word timing text differs from selected lyrics", similarity=ratio, expected_lines=len(expected_lines), timed_lines=len(segments))
     audio = load_audio(vocals_path)
     duration = len(audio) / ALIGNMENT_SAMPLE_RATE
     try:
@@ -469,14 +574,14 @@ def try_timed_lyrics(payload, vocals_path, device, language_override=None, pre_a
         # An offset is not a tempo/arrangement correction. Only use trusted
         # word timing for essentially the same length and in-range timeline.
         if not math.isfinite(recording) or abs(recording - duration) > 3.0 or max(seg["end"] for seg in segments) > duration + 3.5:
-            return None
+            return rejected("duration", "Recording duration or cue range incompatible", provider_duration=recording if math.isfinite(recording) else None, audio_duration=duration)
         language = _language("".join(s["text"] for s in segments), payload.get("language_hint"), language_override)
         progress(75, "Checking first lyric line timing...")
         offset = _first_line_offset(segments[0], audio, language, device, pre_align_cleanup)
         if offset is None or segments[0]["start"] + offset < -0.05:
-            return None
+            return rejected("acoustic_anchor", "First lyric acoustic anchor failed or would start before audio", offset_seconds=offset)
         if max(seg["end"] for seg in segments) + offset > duration + 0.05:
-            return None
+            return rejected("range", "Corrected cue extends beyond audio", offset_seconds=offset)
         for segment in segments:
             for word in segment["words"]:
                 start = round(max(0., word["start"] + offset), 3)
@@ -492,4 +597,4 @@ def try_timed_lyrics(payload, vocals_path, device, language_override=None, pre_a
         return {"language": language, "segments": segments, "source": "lyrics"}
     except Exception as error:
         print(f"[nightingale:LOG] Could not verify provider timing ({type(error).__name__}); realigning", flush=True)
-        return None
+        return rejected("verification", str(error)[:300], error_type=type(error).__name__)

@@ -95,6 +95,48 @@ lines:
         self.assertEqual(result[0]["words"][1]["end"], 3)
         self.assertEqual(result[1]["start"], 5)
 
+    def test_yrc_credit_rows_and_disagreeing_lrc_are_not_word_timing(self):
+        payload = {"format": "yrc", "duration": 40., "data":
+            "[0,1000](0,1000,0)作詞 : Credit\n"
+            "[2000,1000](2000,1000,0)First line\n"
+            "[5000,1000](5000,1000,0)Second line\n"
+            "[8000,1000](8000,1000,0)Final line",
+            "line_timing": {"format": "provider_line_windows", "ends_inferred": True, "data": [
+                {"text": "First line", "start": 2., "end": 5.},
+                {"text": "Second line", "start": 5., "end": 30.},
+                {"text": "Final line", "start": 30., "end": 32.}]}}
+        lines = ["First line", "Second line", "Final line"]
+        with patch.object(timing, "load_audio") as load, patch.object(timing, "align_with_fallback") as align:
+            self.assertIsNone(timing.try_timed_lyrics(payload, "vocals", "cpu", expected_lines=lines))
+            load.assert_not_called()
+            align.assert_not_called()
+        independent = timing.independent_line_timing(payload, lines)
+        self.assertEqual(independent["data"][2]["start"], 30.)
+        self.assertEqual(independent["duration"], 40.)
+        # No conflict: the same metadata-only row can safely be discarded,
+        # and existing acoustic word-timing verification must still run.
+        payload["data"] = payload["data"].replace("8000", "30000")
+        with patch.object(timing, "load_audio", return_value=np.zeros(40 * SR)), \
+             patch.object(timing, "_first_line_offset", return_value=.2) as anchor:
+            result = timing.try_timed_lyrics(payload, "vocals", "cpu", expected_lines=lines)
+        anchor.assert_called_once()
+        self.assertEqual([segment["text"] for segment in result["segments"]], lines)
+        self.assertAlmostEqual(result["segments"][-1]["start"], 30.2)
+
+    def test_inferred_lrc_end_restricted_at_long_gap_before_next_cue(self):
+        windows = [{"start": 5., "end": 30.4}, {"start": 30.4, "end": 38.},
+                   {"start": 38., "end": 45.}, {"start": 42., "end": 50.}]
+        with patch.object(timing, "silent_gaps", return_value=[(8., 30.), (32., 35.), (40., 44.)]):
+            result = timing._restrict_inferred_line_ends(windows, None)
+        self.assertEqual(result, [{"start": 5., "end": 8.}, {"start": 30.4, "end": 38.},
+                                  {"start": 38., "end": 45.}, {"start": 42., "end": 50.}])
+
+    def test_concurrent_source_windows_are_preserved_across_low_vocal_gap(self):
+        windows = [{"start": 5., "end": 30.4}, {"start": 5., "end": 30.4}, {"start": 30.4, "end": 38.}]
+        with patch.object(timing, "silent_gaps", return_value=[(8., 30.)]):
+            self.assertEqual(timing._restrict_inferred_line_ends(windows, None), windows)
+            self.assertEqual(windows[1]["end"], 30.4)
+
     def test_romanized_only_japanese_is_not_accepted(self):
         self.payload["data"][1] = self.payload["data"][0].copy()
         self.payload["data"][1]["start"] = 8
