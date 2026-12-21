@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Settings2Icon } from 'lucide-react';
+import { ChevronDownIcon, ChevronUpIcon, FileTextIcon, Settings2Icon } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
 
@@ -9,7 +9,8 @@ import { createProfile, deleteProfile, loadProfiles, switchProfile } from '@/bri
 import { invoke } from '@/bridge/runtime';
 import { loadAnalysisQueue, loadSongs } from '@/bridge/songs';
 import { AlbumArt } from '@/features/library/components/song/album-art';
-import { analysisStageLabel } from '@/features/library/lib/analysis-stage';
+import { songAnalysisLabel } from '@/features/library/lib/analysis-stage';
+import { AnalysisDetails } from './analysis-details';
 import { RomanizationSettings } from '@/features/playback/components/romanization-settings';
 import { ChineseLyricsScriptSelect } from '@/features/playback/components/chinese-lyrics-script-select';
 import { autoContinueSeconds, MIN_AUTO_CONTINUE_SECONDS, MAX_AUTO_CONTINUE_SECONDS } from '@/features/playback/lib/queue-continuation';
@@ -109,16 +110,18 @@ function LibraryPanel() {
   const [filter, setFilter] = useState('all');
   const [page, setPage] = useState(0);
   const [selected, setSelected] = useState<string>();
+  const [details, setDetails] = useState<Song>();
   const [editing, setEditing] = useState<{ song: Song; text: string }>();
-  const { data, isFetching, isError, refetch } = useQuery({
+  const { data, isFetching, isPreviousData, isError, refetch } = useQuery({
     queryKey: [...SONGS, 'admin-library', search, filter, page],
     queryFn: () => loadSongs({ search: search || null, filters: { ...FILTERS, status: filter === 'all' ? null : filter }, sort: null, skip: page * 20, take: 20 }),
     refetchInterval: 3000,
+    keepPreviousData: true,
     retry: false,
   });
   const { data: queue } = useQuery({ queryKey: ANALYSIS_QUEUE, queryFn: loadAnalysisQueue, refetchInterval: 2000 });
   const { mutateAsync: add, isLoading: adding } = useAddPlaybackQueueEntry();
-  const requestCooldown = useQueueRequestCooldown(() => { setTerm(''); setSearch(''); setPage(0); setSelected(undefined); });
+  const requestCooldown = useQueueRequestCooldown(() => {});
   const queueSong = (song: Song) => {
     if (!requestCooldown.begin()) return;
     void add({ song, tempo: song.tempo, keyOffset: song.key_offset, position: 'bottom' }).then(
@@ -131,7 +134,7 @@ function LibraryPanel() {
   };
   const command = useMutation({
     mutationFn: ({ name, song }: { name: AnalysisCommand | 'trigger_scan'; song?: Song }) => invoke(name, song ? { target: songsByHashes([song.file_hash]) } : {}),
-    onSuccess: () => { refresh(); toast.success(t('remote.manage.requested')); },
+    onSuccess: (result) => { refresh(); if (result === 0) toast.info(t('remote.manage.noChanges')); else toast.success(t('remote.manage.requested')); },
     onError: (error: Error) => toast.error(error.message),
   });
   const lyrics = useMutation({
@@ -155,57 +158,95 @@ function LibraryPanel() {
       <Button disabled={save.isLoading || !editing.text.trim()} onClick={() => save.mutate(editing)}>{t('lyrics.actions.saveAndRealign')}</Button>
     </div>
   </div>;
+  const total = data?.processed_count ?? 0;
+  const canNext = !isPreviousData && (page + 1) * 20 < total;
+  const detailsStatus = details ? queue?.entries[details.file_hash] : undefined;
+  const detailsBusy = detailsStatus === 'Queued' || (typeof detailsStatus === 'object' && 'Analyzing' in detailsStatus);
   return <div className="grid gap-3">
-    <form className="flex gap-2" onSubmit={(event) => { event.preventDefault(); setSearch(term.trim()); setPage(0); }}>
-      <Input value={term} disabled={requestCooldown.submitting} onChange={(event) => setTerm(event.target.value)} placeholder={t('library.libraryToolbar.searchSongs')} aria-label={t('library.libraryToolbar.searchSongs')} />
+    {details && <AnalysisDetails song={details} busy={detailsBusy} onClose={() => setDetails(undefined)} />}
+    <form className="flex gap-2" onSubmit={(event) => { event.preventDefault(); setSearch(term.trim()); setPage(0); setSelected(undefined); }}>
+      <Input value={term} onChange={(event) => { setTerm(event.target.value); if (!event.target.value) { setSearch(''); setPage(0); } }} placeholder={t('library.libraryToolbar.searchSongs')} aria-label={t('library.libraryToolbar.searchSongs')} />
       <Button type="submit">{t('onlineSearch.submit')}</Button>
     </form>
     <QueueCooldownNotice seconds={requestCooldown.seconds} />
     <div className="flex gap-2">
-      <select aria-label={t('library.libraryToolbar.filterByAnalysisStatus')} className={selectClass} value={filter} onChange={(event) => { setFilter(event.target.value); setPage(0); }}>
+      <select aria-label={t('library.libraryToolbar.filterByAnalysisStatus')} className={selectClass} value={filter} onChange={(event) => { setFilter(event.target.value); setPage(0); setSelected(undefined); }}>
         {(['all', 'not_analyzed', 'queued', 'analyzing', 'analyzed', 'failed'] as const).map((value) => <option key={value} value={value}>{t(value === 'all' ? 'library.libraryToolbar.allStatuses' : value === 'not_analyzed' ? 'library.libraryToolbar.notAnalyzed' : `library.libraryToolbar.${value}`)}</option>)}
       </select>
       <Button variant="outline" disabled={command.isLoading} onClick={() => command.mutate({ name: 'trigger_scan' })}>{t('remote.manage.rescan')}</Button>
     </div>
-    {isError && <Button variant="outline" onClick={() => void refetch()}>{t('common.actions.retry')}</Button>}
-    {!data && isFetching && <p>{t('common.loading')}</p>}
-    {data?.processed.length === 0 && <p className="text-sm text-muted-foreground">{t('remote.queue.noResults')}</p>}
+    {isError && <div role="alert" className="flex items-center justify-between gap-2 rounded-md border p-3 text-sm">
+      <span>{t('common.errors.unknown')}</span>
+      <Button variant="outline" onClick={() => void refetch()}>{t('common.actions.retry')}</Button>
+    </div>}
+    {!data && isFetching && <p role="status" className="rounded-md border p-4 text-sm">{t('common.loading')}</p>}
+    {!isPreviousData && data?.processed.length === 0 && <p className="rounded-md border p-4 text-sm text-muted-foreground">{t('remote.queue.noResults')}</p>}
+    <div className={isPreviousData ? 'grid gap-2 opacity-60' : 'grid gap-2'} aria-busy={isPreviousData}>
     {data?.processed.map((song) => {
       const key = `${song.source_id ?? ''}:${song.file_hash}`;
       const status = queue?.entries[song.file_hash];
       const busy = status === 'Queued' || (typeof status === 'object' && 'Analyzing' in status);
-      const statusText = status === 'Queued' ? t('library.libraryToolbar.queued') : typeof status === 'object' && 'Analyzing' in status ? analysisStageLabel(status.Analyzing) : typeof status === 'object' && 'Failed' in status ? t('library.libraryToolbar.failed') : song.is_analyzed && song.lyrics_error ? t('library.songStatus.readyWithoutLyrics') : t(song.is_analyzed ? 'library.libraryToolbar.analyzed' : 'library.libraryToolbar.notAnalyzed');
-      return <section key={key} className="rounded-md border p-2">
-        <button className="flex w-full min-w-0 items-center gap-2 text-left" type="button" onClick={() => setSelected(selected === key ? undefined : key)} aria-expanded={selected === key}>
-          <AlbumArt song={song} className="size-10 rounded-sm" />
-          <span className="min-w-0 flex-1"><span className="block truncate font-medium">{song.title}</span><span className="block truncate text-xs text-muted-foreground">{song.artist} · {statusText}</span></span>
-          <span className="text-sm text-primary">{t('common.actions.label')}</span>
-        </button>
-        {selected === key && <div className="mt-2 flex flex-wrap gap-2">
-          {song.is_analyzed && !busy && song.lyrics_error && <details className="w-full text-xs">
+      const statusText = songAnalysisLabel(song, status, queue?.live?.[song.file_hash]);
+      const expanded = selected === key;
+      const failed = typeof status === 'object' && 'Failed' in status;
+      const disabled = command.isLoading || isPreviousData;
+      const editable = song.transcript_source !== 'Usdx' && song.transcript_source !== 'Lrc';
+      return <section key={key} className="min-w-0 rounded-lg border p-3">
+        <div className="flex min-w-0 items-center gap-3">
+          <AlbumArt song={song} className="size-11 rounded-md" />
+          <div className="min-w-0 flex-1">
+            <p className="line-clamp-2 text-sm font-semibold sm:truncate" title={song.title}>{song.title}</p>
+            <p className="truncate text-xs text-muted-foreground">{song.artist || '—'}{song.language ? ` · ${song.language.toUpperCase()}` : ''}</p>
+            <p className={failed || song.lyrics_error ? 'mt-1 text-xs text-destructive' : 'mt-1 text-xs text-muted-foreground'}>{statusText}</p>
+          </div>
+          <Button variant="ghost" size="icon" onClick={() => setSelected(expanded ? undefined : key)}
+            aria-label={t('common.actions.label')} aria-expanded={expanded}>
+            {expanded ? <ChevronUpIcon /> : <ChevronDownIcon />}
+          </Button>
+        </div>
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          {song.is_analyzed && !busy && <Button size="sm" disabled={adding || requestCooldown.blocked || isPreviousData} onClick={() => queueSong(song)}>{t('onlineSearch.queue')}</Button>}
+          {busy ? <Button size="sm" variant="outline" disabled={disabled} onClick={() => run('cancel_analysis', song)}>{t('library.songDetails.songActions.cancelAnalysis')}</Button>
+            : !song.is_analyzed && song.transcript_source !== 'Usdx' && <Button size="sm" disabled={disabled} onClick={() => run('enqueue', song)}>{t('library.songDetails.songActions.analyzeSong')}</Button>}
+          <Button size="sm" variant="outline" onClick={() => setDetails(song)} disabled={isPreviousData}><FileTextIcon />{t('analysis.details.title')}</Button>
+        </div>
+        {expanded && <div className="mt-3 grid gap-3 border-t pt-3">
+          {typeof status === 'object' && 'Failed' in status && <p className="whitespace-pre-wrap break-words text-xs text-destructive">{status.Failed}</p>}
+          {song.lyrics_error && <details className="text-xs">
             <summary className="cursor-pointer text-muted-foreground">{t('library.songStatus.lyricsFailureTitle')}</summary>
             <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-words">{song.lyrics_error}</pre>
           </details>}
-          {song.is_analyzed && !busy && <Button size="sm" disabled={adding || requestCooldown.blocked} onClick={() => queueSong(song)}>{t('onlineSearch.queue')}</Button>}
-          {busy ? <Button size="sm" variant="outline" disabled={command.isLoading} onClick={() => run('cancel_analysis', song)}>{t('library.songDetails.songActions.cancelAnalysis')}</Button>
-            : <>
-              <Button size="sm" variant="outline" disabled={command.isLoading} onClick={() => run(song.is_analyzed ? 'reanalyze_full' : 'enqueue', song, song.is_analyzed)}>{t(song.is_analyzed ? 'library.songDetails.songActions.fullReanalysis' : 'library.songDetails.songActions.analyzeSong')}</Button>
-              {song.is_analyzed && song.transcript_source !== 'Usdx' && <>
-                <Button size="sm" variant="outline" disabled={command.isLoading} onClick={() => run('realign', song)}>{t('library.songDetails.songActions.realign')}</Button>
-                <Button size="sm" variant="outline" disabled={command.isLoading} onClick={() => run('reanalyze_transcript', song)}>{t('library.songDetails.songActions.refetchLyricsAlign')}</Button>
-                <Button size="sm" variant="outline" disabled={command.isLoading} onClick={() => run('reanalyze_force_transcribe', song)}>{t('library.songDetails.songActions.forceTranscribe')}</Button>
-              </>}
-              {song.transcript_source !== 'Usdx' && song.transcript_source !== 'Lrc' && <Button size="sm" variant="outline" disabled={lyrics.isLoading || command.isLoading} onClick={() => lyrics.mutate(song)}>{t('lyrics.main.editLyrics')}</Button>}
-              <Button size="sm" variant="outline" disabled={command.isLoading} onClick={() => run('refresh_metadata', song)}>{t('library.songDetails.songActions.refreshMetadata')}</Button>
-              {song.is_analyzed && <Button size="sm" variant="outline" className="text-destructive" disabled={command.isLoading} onClick={() => run('delete_song_cache', song, true)}>{t('library.songDetails.songActions.deleteCache')}</Button>}
-            </>}
+          {!busy && <>
+            <div className="grid gap-2">
+              <h4 className="text-xs font-medium text-muted-foreground">{t('remote.manage.analysisActions')}</h4>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {song.is_analyzed && song.transcript_source !== 'Usdx' && <>
+                  <Button size="sm" variant="outline" className="h-auto min-h-9 justify-start whitespace-normal text-left" disabled={disabled} onClick={() => run('realign', song)}>{t('library.songDetails.songActions.realign')}</Button>
+                  <Button size="sm" variant="outline" className="h-auto min-h-9 justify-start whitespace-normal text-left" disabled={disabled} onClick={() => run('reanalyze_transcript', song)}>{t('library.songDetails.songActions.refetchLyricsAlign')}</Button>
+                  <Button size="sm" variant="outline" className="h-auto min-h-9 justify-start whitespace-normal text-left" disabled={disabled} onClick={() => run('reanalyze_force_transcribe', song)}>{t('library.songDetails.songActions.forceTranscribe')}</Button>
+                </>}
+                {editable && <Button size="sm" variant="outline" className="h-auto min-h-9 justify-start whitespace-normal text-left" disabled={lyrics.isLoading || disabled} onClick={() => lyrics.mutate(song)}>{t('lyrics.main.editLyrics')}</Button>}
+              </div>
+            </div>
+            <div className="grid gap-2 border-t pt-3">
+              <h4 className="text-xs font-medium text-muted-foreground">{t('remote.manage.maintenance')}</h4>
+              <div className="flex flex-wrap gap-2">
+                {song.transcript_source !== 'Usdx' && !song.path.toLowerCase().endsWith('.nge') && <Button size="sm" variant="outline" disabled={disabled} onClick={() => run('refresh_metadata', song)}>{t('library.songDetails.songActions.refreshMetadata')}</Button>}
+                {song.is_analyzed && song.transcript_source !== 'Usdx' && <>
+                  <Button size="sm" variant="outline" disabled={disabled} onClick={() => run('reanalyze_full', song, true)}>{t('library.songDetails.songActions.fullReanalysis')}</Button>
+                  <Button size="sm" variant="outline" className="text-destructive" disabled={disabled} onClick={() => run('delete_song_cache', song, true)}>{t('library.songDetails.songActions.deleteCache')}</Button>
+                </>}
+              </div>
+            </div>
+          </>}
         </div>}
       </section>;
     })}
+    </div>
     <div className="flex items-center justify-between gap-2">
-      <Button variant="outline" disabled={page === 0 || isFetching} onClick={() => setPage(page - 1)}>{t('common.actions.back')}</Button>
-      <span className="text-sm">{page + 1}</span>
-      <Button variant="outline" disabled={!data || data.processed.length < 20 || isFetching} onClick={() => setPage(page + 1)}>{t('remote.queue.more')}</Button>
+      <Button variant="outline" disabled={page === 0 || isPreviousData} onClick={() => { setPage(page - 1); setSelected(undefined); }}>{t('common.actions.back')}</Button>
+      <span className="text-center text-xs text-muted-foreground">{t('remote.manage.libraryCount', { start: total ? page * 20 + 1 : 0, end: Math.min((page + 1) * 20, total), total })}</span>
+      <Button variant="outline" disabled={!canNext} onClick={() => { setPage(page + 1); setSelected(undefined); }}>{t('remote.queue.more')}</Button>
     </div>
   </div>;
 }
@@ -239,7 +280,7 @@ export function RemoteManagement() {
   return <>
     <Button variant="outline" className="flex-1" onClick={() => setOpen(true)}><Settings2Icon />{t('remote.manage.title')}</Button>
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogContent className="flex max-h-[88dvh] min-w-0 flex-col overflow-y-auto sm:max-w-2xl">
+      <DialogContent className="flex max-h-[88dvh] min-w-0 flex-col overflow-y-auto sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>{t('remote.manage.title')}</DialogTitle>
           <DialogDescription>{t('remote.manage.description')}</DialogDescription>

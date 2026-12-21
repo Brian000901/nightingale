@@ -1,4 +1,5 @@
 mod analyzer;
+mod analysis_diagnostics;
 mod backgrounds;
 mod cache;
 mod config;
@@ -35,6 +36,7 @@ pub use analyzer::{
     realign, reanalyze_force_transcribe, reanalyze_full, reanalyze_transcript, refresh_metadata, shutdown_server,
     ModelDownloadProgress, load_model_download_progress,
 };
+pub use analysis_diagnostics::load_analysis_diagnostics;
 pub use backgrounds::{
     BackgroundSelection, CustomBackground, CustomBackgroundKind, CustomBackgroundSource,
     MAX_BACKGROUND_UPLOAD_BYTES, add_custom_background_url, custom_background_kind_for_name,
@@ -360,6 +362,7 @@ fn import_online_song_inner(raw_url: &str, auto_analyze: bool, temporary: bool, 
         },
         no_stems: false,
         lyrics_error: None,
+        lyrics_provider: None,
     };
 
     if let Err(error) = library_db::upsert_imported_song(&song) {

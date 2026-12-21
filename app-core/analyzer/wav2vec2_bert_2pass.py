@@ -20,6 +20,7 @@ import statistics
 
 from audio import detect_pause_chunks
 from gpu import cached_model
+from diagnostics import event, timed
 import wav2vec2_bert_align
 
 # hf-audio/wav2vec2-bert-CV16-en (see wav2vec2_bert_align.py) is fine-tuned
@@ -69,6 +70,7 @@ def merge_with_pass1(pass1_segments: list[dict], pass2_segments: list[dict]) -> 
     return merged
 
 
+@timed("bert_second_pass")
 def refine_with_pauses(
     pass1_segments: list[dict], audio, vocal_start: float, vocal_end: float, device: str,
 ) -> dict | None:
@@ -108,6 +110,7 @@ def refine_with_pauses(
         f"on {device}",
         flush=True,
     )
+    event("alignment", "wav2vec2_bert_2pass", "started", device=device, model=wav2vec2_bert_align.MODEL_ID)
     with cached_model(("wav2vec2-bert-2pass", device), device, lambda: wav2vec2_bert_align.load_model(device),
                       lambda value: value["model"], loading_bytes=3 * 1024 ** 3) as model_state:
         return wav2vec2_bert_align.wav2vec2_bert_align(chunk_transcript, model_state, audio, device)

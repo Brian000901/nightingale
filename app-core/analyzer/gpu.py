@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import gc
 import os
+import time
+from diagnostics import event
 from collections import OrderedDict
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -85,6 +87,7 @@ def _make_host_room(extra=0, *, storing=False, exclude=None):
         key, _ = candidates[0]
         del parked, candidates, _
         _models.pop(key)
+        event("model", str(key[0]), "evicted", reason="Host memory budget")
         print(f"[nightingale:LOG] Evicted parked model {key[0]}", flush=True)
         gc.collect()
 
@@ -116,6 +119,7 @@ def cached_model(key, device, loader, model_of, *, loading_bytes=0):
     if _active_key is not None and _active_key != key:
         hard_free_gpu("model_switch")
     entry = _models.pop(key, None)
+    started = time.perf_counter()
     try:
         if entry is None:
             _make_host_room(loading_bytes)
@@ -130,11 +134,13 @@ def cached_model(key, device, loader, model_of, *, loading_bytes=0):
                 return
             entry = _ModelEntry(value, model, _model_size(model), device)
             model.to(device).eval()
+            event("model", str(key[0]), "loaded", device=device, seconds=time.perf_counter()-started)
             print(f"[nightingale:LOG] Loaded model {key[0]}", flush=True)
         else:
             if entry.device != device:
                 entry.model.to(device).eval()
                 entry.device = device
+            event("model", str(key[0]), "reused", device=device, seconds=time.perf_counter()-started)
             print(f"[nightingale:LOG] Reusing model {key[0]} on {device}", flush=True)
         _models[key] = entry
         _active_key = key
@@ -206,6 +212,7 @@ def reset_peak_stats() -> None:
 
 def hard_free_gpu(tag: str = "") -> None:
     """Aggressively free GPU memory: gc x2, sync, empty_cache, (ipc_collect on CUDA)."""
+    started = time.perf_counter()
     _park_active()
     for _ in range(2):
         gc.collect()
@@ -235,6 +242,9 @@ def hard_free_gpu(tag: str = "") -> None:
             pass
     if tag:
         log_vram(f"after_free:{tag}")
+    elapsed = time.perf_counter() - started
+    if elapsed >= 0.05:
+        event("model", "gpu_cleanup", "completed", reason=tag or "phase boundary", seconds=elapsed)
 
 
 def move_to_cpu(model) -> None:

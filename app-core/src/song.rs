@@ -140,6 +140,8 @@ pub struct Song {
     /// Why lyric processing fell back to original-media playback, if applicable.
     #[serde(default)]
     pub lyrics_error: Option<String>,
+    #[serde(default)]
+    pub lyrics_provider: Option<String>,
 }
 
 fn default_tempo() -> f64 {
@@ -154,6 +156,7 @@ pub(crate) struct TranscriptMetaInfo {
     pub tempo: f64,
     pub no_stems: bool,
     pub lyrics_error: Option<String>,
+    pub lyrics_provider: Option<String>,
 }
 
 /// File-derived fields -- everything `Song::from_path` reads straight from
@@ -293,7 +296,7 @@ pub(crate) fn build_song(
     let file_hash = compute_file_hash(path)?;
 
     let is_analyzed = cache.transcript_exists(&file_hash);
-    let (transcript_source, language, key, tempo, no_stems, lyrics_error) = if is_analyzed {
+    let (transcript_source, language, key, tempo, no_stems, lyrics_error, lyrics_provider) = if is_analyzed {
         let meta = read_transcript_meta(cache, &file_hash);
         (
             Some(meta.source),
@@ -302,9 +305,10 @@ pub(crate) fn build_song(
             meta.tempo,
             meta.no_stems,
             meta.lyrics_error,
+            meta.lyrics_provider,
         )
     } else {
-        (None, None, None, default_tempo(), false, None)
+        (None, None, None, default_tempo(), false, None, None)
     };
 
     let FileDerivedFields {
@@ -338,6 +342,7 @@ pub(crate) fn build_song(
         origin: SongOrigin::LocalFile,
         no_stems,
         lyrics_error,
+        lyrics_provider,
     })
 }
 
@@ -426,11 +431,12 @@ pub(crate) fn build_nge_song(path: &Path, cache: &CacheDir) -> Result<Song, Nigh
             "nge: video metadata requires video.mp4".into(),
         ));
     }
-    let lyrics_error = if meta.is_analyzed {
+    let (lyrics_error, lyrics_provider) = if meta.is_analyzed {
         let transcript = nge.read_entry("transcript.json")?;
         let value = serde_json::from_slice::<serde_json::Value>(&transcript)?;
-        value.get("lyrics_error").and_then(serde_json::Value::as_str).map(str::to_owned)
-    } else { None };
+        (value.get("lyrics_error").and_then(serde_json::Value::as_str).map(str::to_owned),
+         value.get("lyrics_provider").and_then(serde_json::Value::as_str).map(str::to_owned))
+    } else { (None, None) };
 
     Ok(Song {
         path: path.to_path_buf(),
@@ -454,6 +460,7 @@ pub(crate) fn build_nge_song(path: &Path, cache: &CacheDir) -> Result<Song, Nigh
         origin: SongOrigin::LocalFile,
         no_stems: meta.no_stems,
         lyrics_error,
+        lyrics_provider,
     })
 }
 
@@ -481,6 +488,7 @@ pub(crate) fn read_transcript_meta(cache: &CacheDir, hash: &str) -> TranscriptMe
         tempo: default_tempo(),
         no_stems: false,
         lyrics_error: None,
+        lyrics_provider: None,
     })
 }
 
@@ -501,6 +509,8 @@ pub(crate) fn try_read_transcript_meta(cache: &CacheDir, hash: &str) -> Option<T
         no_stems: bool,
         #[serde(default)]
         lyrics_error: Option<String>,
+        #[serde(default)]
+        lyrics_provider: Option<String>,
     }
     let data = std::fs::read_to_string(cache.transcript_path(hash)).ok()?;
     let parsed = serde_json::from_str::<TranscriptMeta>(&data).ok()?;
@@ -517,6 +527,7 @@ pub(crate) fn try_read_transcript_meta(cache: &CacheDir, hash: &str) -> Option<T
         tempo: parsed.tempo,
         no_stems: parsed.no_stems,
         lyrics_error: parsed.lyrics_error,
+        lyrics_provider: parsed.lyrics_provider,
     })
 }
 

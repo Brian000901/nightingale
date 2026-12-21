@@ -36,6 +36,10 @@ impl CacheDir {
         self.path.join(format!("{hash}_transcript.json"))
     }
 
+    pub fn analysis_diagnostics_path(&self, hash: &str) -> PathBuf {
+        self.path.join(format!("{hash}_analysis.json"))
+    }
+
     pub fn variant_transcript_path(&self, hash: &str, tempo: f64) -> PathBuf {
         self.path
             .join(format!("{hash}_transcript_{}.json", format_tempo(tempo)))
@@ -73,11 +77,12 @@ impl CacheDir {
         self.path.join(format!("{hash}_vocals.ogg"))
     }
 
-    fn stems_exist(&self, hash: &str) -> bool {
-        (self.instrumental_path(hash).is_file() && self.vocals_path(hash).is_file())
-            || (self.legacy_instrumental_path(hash).is_file()
-                && self.legacy_vocals_path(hash).is_file())
-            || self.has_variant_stems(hash)
+    fn stems_exist(&self, hash: &str, key: Option<&str>, tempo: f64) -> bool {
+        (nonempty_file(&self.instrumental_path(hash)) && nonempty_file(&self.vocals_path(hash)))
+            || (nonempty_file(&self.legacy_instrumental_path(hash))
+                && nonempty_file(&self.legacy_vocals_path(hash)))
+            || key.is_some_and(|key| nonempty_file(&self.variant_instrumental_path(hash, key, tempo))
+                && nonempty_file(&self.variant_vocals_path(hash, key, tempo)))
     }
 
     pub fn has_variant_stems(&self, hash: &str) -> bool {
@@ -93,9 +98,9 @@ impl CacheDir {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             if let Some(suffix) = stem_suffix(&name, &inst_prefix) {
-                inst_suffixes.insert(suffix.to_string());
+                if nonempty_file(&entry.path()) { inst_suffixes.insert(suffix.to_string()); }
             } else if let Some(suffix) = stem_suffix(&name, &voc_prefix) {
-                voc_suffixes.insert(suffix.to_string());
+                if nonempty_file(&entry.path()) { voc_suffixes.insert(suffix.to_string()); }
             }
         }
 
@@ -123,7 +128,8 @@ impl CacheDir {
         }
         // Original-media transcripts are complete on their own, including
         // instrumental songs and lyric-processing fallbacks.
-        self.stems_exist(hash) || transcript_marks_no_stems(&transcript)
+        transcript_state(&transcript).is_some_and(|probe| probe.no_stems ||
+            self.stems_exist(hash, probe.key.as_deref(), probe.tempo.unwrap_or(1.0)))
     }
 
     pub fn delete_song_cache(&self, hash: &str) {
@@ -184,19 +190,49 @@ fn stem_suffix<'a>(name: &'a str, prefix: &str) -> Option<&'a str> {
         .and_then(|tail| tail.strip_suffix(".mp3"))
 }
 
-/// True when a transcript file was built from provided LRC without stem
-/// separation (`"no_stems": true`), meaning it is playable without stems.
-fn transcript_marks_no_stems(path: &Path) -> bool {
-    #[derive(serde::Deserialize)]
-    struct NoStemsProbe {
-        #[serde(default)]
-        no_stems: bool,
-    }
+fn nonempty_file(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() > 0)
+}
+
+#[derive(serde::Deserialize)]
+struct TranscriptState {
+    #[serde(default)]
+    no_stems: bool,
+    segments: Vec<serde::de::IgnoredAny>,
+    key: Option<String>,
+    tempo: Option<f64>,
+}
+
+fn transcript_state(path: &Path) -> Option<TranscriptState> {
     std::fs::read_to_string(path)
         .ok()
-        .and_then(|data| serde_json::from_str::<NoStemsProbe>(&data).ok())
-        .map(|probe| probe.no_stems)
-        .unwrap_or(false)
+        .and_then(|data| serde_json::from_str::<TranscriptState>(&data).ok())
+        .filter(|probe| probe.no_stems || !probe.segments.is_empty())
+}
+
+#[cfg(test)]
+#[test]
+fn invalid_transcript_or_empty_stems_are_not_cache_hits() {
+    let temp = crate::online_import::TempDirGuard::new_in(&std::env::temp_dir(), "transcript_integrity").unwrap();
+    let cache = CacheDir { path: temp.path().to_path_buf() };
+    let hash = "test";
+    std::fs::write(cache.transcript_path(hash), b"{").unwrap();
+    std::fs::write(cache.vocals_path(hash), b"vocals").unwrap();
+    std::fs::write(cache.instrumental_path(hash), b"instrumental").unwrap();
+    assert!(!cache.transcript_exists(hash));
+    std::fs::write(cache.transcript_path(hash), br#"{"segments":[{"text":"test"}]}"#).unwrap();
+    assert!(cache.transcript_exists(hash));
+    std::fs::write(cache.vocals_path(hash), b"").unwrap();
+    assert!(!cache.transcript_exists(hash));
+    std::fs::write(cache.transcript_path(hash), br#"{"segments":[{"text":"test"}],"key":"C"}"#).unwrap();
+    std::fs::write(cache.variant_vocals_path(hash, "D", 1.0), b"shifted").unwrap();
+    std::fs::write(cache.variant_instrumental_path(hash, "D", 1.0), b"shifted").unwrap();
+    assert!(!cache.transcript_exists(hash));
+    std::fs::write(cache.variant_vocals_path(hash, "C", 1.0), b"base").unwrap();
+    std::fs::write(cache.variant_instrumental_path(hash, "C", 1.0), b"base").unwrap();
+    assert!(cache.transcript_exists(hash));
+    std::fs::write(cache.transcript_path(hash), br#"{"segments":[],"no_stems":true}"#).unwrap();
+    assert!(cache.transcript_exists(hash));
 }
 
 fn is_variant_transcript_file(name: &str, hash: &str) -> bool {

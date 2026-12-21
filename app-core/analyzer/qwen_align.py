@@ -32,6 +32,7 @@ import torch
 
 from audio import ALIGNMENT_SAMPLE_RATE
 from gpu import cached_model
+from diagnostics import event, timed
 from analyzer_compat import detect_device, progress
 QWEN_MODEL_ID = "Qwen/Qwen3-ForcedAligner-0.6B-hf"
 
@@ -68,6 +69,7 @@ def _pick_dtype(device: str):
     return torch.bfloat16 if device == "cuda" else torch.float32
 
 
+@timed("qwen_alignment")
 def qwen_align(raw_segments, audio, language: str | None, device: str) -> dict:
     """Align ``raw_segments`` to ``audio`` with Qwen3-ForcedAligner.
 
@@ -120,6 +122,7 @@ def qwen_align(raw_segments, audio, language: str | None, device: str) -> dict:
     results: list[list | None] = [None] * len(prepared)
 
     if todo:
+        event("alignment", "qwen", "started", model=QWEN_MODEL_ID, device=device, language=language)
         dtype = _pick_dtype(device)
 
         def load():

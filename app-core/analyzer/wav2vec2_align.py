@@ -205,6 +205,7 @@ def align(transcript, audio, language, device, model_name=None, algorithm="auto"
     from analyzer_compat import progress
     from gpu import cached_model
 
+    from diagnostics import event
     started = time.perf_counter()
     model_id = model_name or MODELS.get(language)
     options = {}
@@ -225,6 +226,7 @@ def align(transcript, audio, language, device, model_name=None, algorithm="auto"
             )
         return processor, model
 
+    event("alignment", "wav2vec2", "model_selected", model=model_id, language=language, device=device, algorithm=algorithm)
     with cached_model((f"wav2vec2:{model_id}", language, device, tuple(options.items())), device, load,
                       lambda value: value[1], loading_bytes=int((4 if options else 1.3) * 1024 ** 3)) as (processor, model):
         return _align_loaded(transcript, audio, language, device, model_id, algorithm, model, processor, started)

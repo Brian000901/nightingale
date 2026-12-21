@@ -10,6 +10,7 @@ import torch
 
 from audio import run_ffmpeg
 from gpu import cached_model, gpu_model
+from diagnostics import event
 from model_download import report_separator_download, report_torch_downloads
 from analyzer_compat import progress
 
@@ -103,6 +104,7 @@ def separate_stems(audio_path: str, work_dir: str, device: str) -> tuple[str, st
     progress(50, "Stem separation complete")
     elapsed = time.perf_counter() - started
     if audio_seconds > 0:
+        event("separation", "demucs", "completed", model="htdemucs", device=str(actual_device), seconds=elapsed, audio_seconds=audio_seconds)
         print(f"[nightingale:LOG] Demucs separation: {elapsed:.2f}s for {audio_seconds:.2f}s audio (RTF={elapsed / audio_seconds:.3f})", flush=True)
     return vocals_path, instrumental_path
 
@@ -179,6 +181,7 @@ def separate_stems_uvr(audio_path: str, work_dir: str, models_dir: str) -> tuple
         except Exception as error:
             if not use_amp:
                 raise
+            event("separation", "karaoke", "fallback", reason=str(error)[:1000], precision="float32")
             print(f"[nightingale:LOG] Mixed-precision karaoke separation unavailable ({error}); retrying in float32", flush=True)
             _karaoke_amp_disabled = True
             output_files, vocals, instrumental = run(False)
@@ -192,5 +195,6 @@ def separate_stems_uvr(audio_path: str, work_dir: str, models_dir: str) -> tuple
     progress(50, "Stem separation complete")
     elapsed = time.perf_counter() - started
     if audio_seconds > 0:
+        event("separation", "karaoke", "completed", model=KARAOKE_MODEL, device="cuda" if torch.cuda.is_available() else "auto", seconds=elapsed, audio_seconds=audio_seconds, mixed_precision=torch.cuda.is_available() and not _karaoke_amp_disabled)
         print(f"[nightingale:LOG] Karaoke separation: {elapsed:.2f}s for {audio_seconds:.2f}s audio (RTF={elapsed / audio_seconds:.3f})", flush=True)
     return vocals, instrumental

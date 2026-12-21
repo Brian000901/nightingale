@@ -13,6 +13,7 @@ import tempfile
 import time
 import unicodedata
 
+from diagnostics import event, timed
 import cjk
 
 # Bounds for untrusted provider data and the quadratic DP. A TV edit should
@@ -269,6 +270,7 @@ def match_reference(lines, raw_segments, language):
     return max(candidates, key=lambda candidate: candidate[2], default=None)
 
 
+@timed("short_edit_reference_wait")
 def wait_for_references(path, timeout=REFERENCE_WAIT_SECONDS):
     """Rust publishes one atomic, job-local file, including an empty result."""
     deadline = time.monotonic() + timeout
@@ -280,6 +282,7 @@ def wait_for_references(path, timeout=REFERENCE_WAIT_SECONDS):
         except FileNotFoundError:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
+                event("lyrics", "short_edit_reference", "timeout")
                 print("[nightingale:LOG] Short-edit reference lookup timed out", flush=True)
                 return []
             time.sleep(min(0.15, remaining))
@@ -324,6 +327,7 @@ def _excerpt_offset(clip, recording):
     return offset
 
 
+@timed("recording_excerpt_verification")
 def verify_recording_excerpt(references, original_audio_path, duration, language_override=None):
     from audio import load_audio, ALIGNMENT_SAMPLE_RATE
 
@@ -332,20 +336,24 @@ def verify_recording_excerpt(references, original_audio_path, duration, language
             continue
         path, timing = reference.get("reference_audio"), reference.get("timing")
         if not isinstance(path, str) or not isinstance(timing, dict) or timing.get("format") not in ("provider_line_windows", "yrc"):
+            event("lyrics", "recording_excerpt", "skipped", provider=reference.get("provider"), reason="No compatible audio reference and timing")
             continue
         from provider_timing import _language, _youtube_cc, parse_timing
         try:
             source = load_audio(path)
             clip = load_audio(original_audio_path)
             if abs(len(source) / ALIGNMENT_SAMPLE_RATE - float(timing["duration"])) > 3.0:
+                event("lyrics", "recording_excerpt", "rejected", provider=reference.get("provider"), reason="Reference duration differs from provider timing")
                 continue
             if abs(len(clip) / ALIGNMENT_SAMPLE_RATE - duration) > 0.5:
                 continue
             offset = _excerpt_offset(clip, source)
             if offset is None:
+                event("lyrics", "recording_excerpt", "rejected", provider=reference.get("provider"), reason="No consistent waveform offset")
                 continue
             timed = _youtube_cc(timing["data"]) if timing["format"] == "provider_line_windows" else parse_timing(timing)
             if not timed or _key("".join(s["text"] for s in timed), "") != _key("".join(reference["lines"]), ""):
+                event("lyrics", "recording_excerpt", "rejected", provider=reference.get("provider"), reason="Timed text differs from reference lyrics")
                 continue
             segments = []
             for line in timed:
@@ -373,6 +381,7 @@ def verify_recording_excerpt(references, original_audio_path, duration, language
                         _reading(word)
             else:
                 language = _language("".join(s["text"] for s in segments), None, language_override)
+            event("lyrics", "recording_excerpt", "accepted", provider=reference.get("provider"), offset_seconds=offset)
             print(f"[nightingale:LOG] Verified identical recording excerpt (offset={offset:+.3f}s), "
                   f"{len(segments)} timed lines, language={language}", flush=True)
             result = {"language": language, "segments": segments, "source": "lyrics",
@@ -380,6 +389,7 @@ def verify_recording_excerpt(references, original_audio_path, duration, language
             cjk.fill_recording_excerpt_readings(result)
             return result
         except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
+            event("lyrics", "recording_excerpt", "failed", provider=reference.get("provider"), reason=str(error)[:1000])
             print(f"[nightingale:LOG] Reference recording verification failed: {error}", flush=True)
     return None
 
@@ -595,6 +605,7 @@ def refine_timed_lines(result, audio, device, cleanup=None, caption=False, origi
               + ", ".join(f"{reason}={count}" for reason, count in counts.most_common()), flush=True)
     elapsed = time.perf_counter() - started
     rtf = elapsed / audio_duration if audio_duration > 0 else 0.0
+    event("quality", "source_line_refinement", "measured", label=label, refined=refined, total=len(indices), reasons=dict(Counter(failures.values())), seconds=elapsed, audio_seconds=audio_duration)
     print(f"[nightingale:LOG] {label} word alignment: {refined}/{len(indices)} lines refined; "
           f"{len(indices) - refined} kept at source line timing; {elapsed:.2f}s (RTF={rtf:.3f})", flush=True)
     return result

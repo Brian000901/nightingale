@@ -32,4 +32,5 @@ export type Song = {
    * Why lyric processing fell back to original-media playback, if applicable.
    */
   lyrics_error: string | null;
+  lyrics_provider: string | null;
 };

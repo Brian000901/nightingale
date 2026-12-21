@@ -10,6 +10,8 @@ const playbackQueueEntrySchema = z.object({
   keyOffset: z.number(),
   requestedBy: z.string().nullable().optional(),
   instrumental: z.boolean().optional(),
+  analysisStatus: z.union([z.literal('Queued'), z.object({ Analyzing: z.number() }), z.object({ Failed: z.string() })]).nullable().optional(),
+  analysisLive: z.object({ provider: z.string().nullable(), phase: z.string().nullable() }).nullable().optional(),
 });
 const playbackQueueSchema = z.array(playbackQueueEntrySchema);
 

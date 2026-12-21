@@ -8,6 +8,7 @@ import { invoke } from '@/bridge/runtime';
 import { useTranslation } from '@/i18n';
 import { analysisStageLabel } from '@/features/library/lib/analysis-stage';
 import { Progress } from '@/shared/components/ui/progress';
+import type { AnalysisLive } from '@/types/AnalysisLive';
 
 type ModelDownloadProgress = {
   model: string;
@@ -34,7 +35,7 @@ export const ModelDownloadIndicator = () => {
   const { data: analysis } = useQuery({
     queryKey: ['room-analysis-progress'],
     enabled: !playback,
-    queryFn: () => invoke<{ title: string | null; percent: number } | null>('load_room_analysis_progress'),
+    queryFn: () => invoke<{ title: string | null; percent: number; live?: AnalysisLive | null } | null>('load_room_analysis_progress'),
     refetchInterval: 2000,
     retry: false,
   });
@@ -70,7 +71,7 @@ export const ModelDownloadIndicator = () => {
         <div className="flex items-center justify-between gap-1.5 text-xs font-medium">
           <span className="flex min-w-0 items-center gap-1.5">
             <Loader2Icon className="size-3.5 shrink-0 animate-spin text-primary" aria-hidden="true" />
-            {analysisStageLabel(analysis?.percent)}
+            {analysisStageLabel(analysis?.percent, analysis?.live)}
           </span>
           {toggle}
         </div>
@@ -117,7 +118,7 @@ export const ModelDownloadIndicator = () => {
       </div>
       {(percent !== null || model.phase === "downloading") && <Progress value={percent} className="h-1.5" />}
       {bytes && <div className="text-[11px] text-muted-foreground">{bytes}</div>}
-      {analysis && <div className="truncate text-[11px] text-muted-foreground">{analysisStageLabel(analysis.percent)}{analysis.title ? ` · ${analysis.title}` : ''}</div>}
+      {analysis && <div className="truncate text-[11px] text-muted-foreground">{analysisStageLabel(analysis.percent, analysis.live)}{analysis.title ? ` · ${analysis.title}` : ''}</div>}
     </div>
   );
 };

@@ -246,6 +246,7 @@ impl PlexSource {
             },
             no_stems: false,
             lyrics_error: None,
+            lyrics_provider: None,
         })
     }
 

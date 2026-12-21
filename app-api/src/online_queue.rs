@@ -83,8 +83,9 @@ pub(super) fn load(state: &CommandState, owner: Option<&str>) -> CmdResult {
             Some(QueuedStatus::Analyzing(percent)) => Some((*percent).min(100)),
             _ => None,
         });
+        let status = if r.status == "waiting_analysis" && percent.is_some() { "analyzing" } else { r.status };
         json!({
-        "id": r.id, "url": r.url, "title": r.title, "status": r.status, "canRemove": owned(r, owner), "errorCode": r.error_code, "instrumental": r.instrumental, "analysisProgress": percent, "downloadProgress": r.download_progress,
+        "id": r.id, "url": r.url, "title": r.title, "status": status, "canRemove": owned(r, owner), "errorCode": r.error_code, "instrumental": r.instrumental, "analysisProgress": percent, "analysisLive": r.hash.as_ref().and_then(|hash| analysis.live.get(hash)), "downloadProgress": r.download_progress,
         })
     }).collect::<Vec<_>>()))
 }
@@ -203,6 +204,7 @@ async fn run(state: &CommandState, id: &str, url: &str, owner: Option<&str>, ins
                 return Ok(());
             }
         }
+        if analysis_status.is_none() { return Err("analysis_cancelled".into()); }
         if matches!(analysis_status, Some(QueuedStatus::Failed(_))) || tokio::time::Instant::now() >= deadline { return Err("analysis_failed".into()); }
         tokio::time::sleep(Duration::from_secs(2)).await;
     }

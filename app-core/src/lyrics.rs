@@ -1,3 +1,4 @@
+use crate::analysis_diagnostics::Trace;
 use std::path::{Path, PathBuf};
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -10,7 +11,7 @@ use ts_rs::TS;
 use unicode_normalization::UnicodeNormalization;
 
 use crate::analyzer::{
-    enqueue_one, is_usdx_song, mark_stems_only, prepare_lrc_no_stems, update_song_analyzed,
+    enqueue_one, is_usdx_song, mark_stems_only, prepare_lrc_no_stems, update_song_analyzed, with_idle_song,
 };
 use crate::cache::CacheDir;
 use crate::library_db;
@@ -1458,7 +1459,7 @@ pub(crate) fn lrclib_candidates(song: &Song) -> Vec<LrclibCandidate> {
     let cancel = AtomicBool::new(false);
     let agent = lyrics_agent();
     let (mut records, mut references) =
-        search_provider(LyricsProvider::Lrclib, &agent, &hints, &queries, &cancel, Instant::now());
+        search_provider(LyricsProvider::Lrclib, &agent, &hints, &queries, &cancel, Instant::now(), None);
     records.append(&mut references);
     records.sort_by_key(|record| std::cmp::Reverse(hints.score(&record.candidate)));
     records.into_iter().map(|r| r.candidate).collect()
@@ -1637,21 +1638,24 @@ pub fn align_lrc_lyrics(file_hash: &str, lrc_text: &str) -> Result<(), String> {
 }
 
 fn store_lyrics_and_realign(file_hash: &str, lyrics: &LyricsFile) -> Result<(), String> {
-    let cache = CacheDir::new();
-    let previous_language = library_db::load_song_by_hash(file_hash)
-        .ok()
-        .flatten()
-        .and_then(|song| song.language);
-    let path = cache.lyrics_path(file_hash);
-    let mut value = serde_json::to_value(lyrics).map_err(|e| e.to_string())?;
-    value["lyrics_provider"] = serde_json::json!("provided");
-    write_automatic_lyrics_cache(&cache, &path, &value)
-        .map_err(|e| format!("Failed to write lyrics file: {e}"))?;
+    with_idle_song(file_hash, || -> Result<(), String> {
+        let cache = CacheDir::new();
+        let previous_language = library_db::load_song_by_hash(file_hash)
+            .ok()
+            .flatten()
+            .and_then(|song| song.language);
+        let path = cache.lyrics_path(file_hash);
+        let mut value = serde_json::to_value(lyrics).map_err(|e| e.to_string())?;
+        value["lyrics_provider"] = serde_json::json!("provided");
+        write_song_json_atomic(&cache, &path, &value)
+            .map_err(|e| format!("Failed to write lyrics file: {e}"))?;
 
-    let _ = std::fs::remove_file(cache.transcript_path(file_hash));
-    cache.delete_transcript_variants(file_hash);
+        let _ = std::fs::remove_file(cache.transcript_path(file_hash));
+        cache.delete_transcript_variants(file_hash);
 
-    update_song_analyzed(file_hash, false, previous_language, None, None, None);
+        update_song_analyzed(file_hash, false, previous_language, None, None, None);
+        Ok(())
+    }).ok_or_else(|| "Song analysis is still running".to_string())??;
     enqueue_one(file_hash);
     Ok(())
 }
@@ -1669,6 +1673,7 @@ fn build_lrc_transcript(
         // forced alignment language override (wav2vec2 has no "unknown" model).
         "language": language,
         "source": "lrc",
+        "lyrics_provider": "provided",
         "key": key,
         "tempo": tempo,
         "no_stems": no_stems,
@@ -1682,8 +1687,7 @@ fn write_transcript_json(
     value: &serde_json::Value,
 ) -> std::io::Result<()> {
     let out = cache.transcript_path(file_hash);
-    let json = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
-    std::fs::write(&out, json)
+    write_song_json_atomic(cache, &out, value)
 }
 
 /// Provide LRC / Enhanced LRC for a not-yet-analyzed song, building the
@@ -1697,33 +1701,36 @@ pub fn provide_lrc(file_hash: &str, lrc_text: &str, separate_stems: bool) -> Res
     }
 
     let parsed = lrc::parse_lrc(lrc_text)?;
+    with_idle_song(file_hash, || -> Result<(), String> {
 
-    let Some(song) = library_db::load_song_by_hash(file_hash).ok().flatten() else {
-        return Err("Song not found".to_string());
-    };
+        let Some(song) = library_db::load_song_by_hash(file_hash).ok().flatten() else {
+            return Err("Song not found".to_string());
+        };
 
-    let cache = CacheDir::new();
-    cache.delete_transcript_variants(file_hash);
-    let _ = std::fs::remove_file(cache.lyrics_path(file_hash));
+        let cache = CacheDir::new();
+        cache.delete_transcript_variants(file_hash);
+        let _ = std::fs::remove_file(cache.lyrics_path(file_hash));
 
-    let language = song.language.clone();
+        let language = song.language.clone();
 
+        if separate_stems {
+            let value = build_lrc_transcript(&parsed, language.as_deref(), None, 1.0, false);
+            write_transcript_json(&cache, file_hash, &value)
+                .map_err(|e| format!("Failed to write transcript: {e}"))?;
+            // Stays not-analyzed until stem separation finishes.
+            update_song_analyzed(file_hash, false, language, None, None, None);
+            mark_stems_only(file_hash);
+        } else {
+            let value = build_lrc_transcript(&parsed, language.as_deref(), None, 1.0, true);
+            write_transcript_json(&cache, file_hash, &value)
+                .map_err(|e| format!("Failed to write transcript: {e}"))?;
+        }
+        Ok(())
+    }).ok_or_else(|| "Song analysis is still running".to_string())??;
     if separate_stems {
-        let value = build_lrc_transcript(&parsed, language.as_deref(), None, 1.0, false);
-        write_transcript_json(&cache, file_hash, &value)
-            .map_err(|e| format!("Failed to write transcript: {e}"))?;
-        // Stays not-analyzed until stem separation finishes.
-        update_song_analyzed(file_hash, false, language, None, None, None);
-        mark_stems_only(file_hash);
         enqueue_one(file_hash);
     } else {
-        let value = build_lrc_transcript(&parsed, language.as_deref(), None, 1.0, true);
-        write_transcript_json(&cache, file_hash, &value)
-            .map_err(|e| format!("Failed to write transcript: {e}"))?;
-        // Playing over the original mix needs no separation. Prepare everything
-        // synchronously (materialize audio, detect the key) and only then mark
-        // the song ready — no status-queue pass, and no transient window where
-        // playback assets aren't in place yet.
+        // Publish the song as ready after audio preparation; key detection runs in the background.
         prepare_lrc_no_stems(file_hash).map_err(|e| e.to_string())?;
     }
 
@@ -1737,45 +1744,52 @@ pub fn apply_timed_lyrics(file_hash: &str, lrc_text: &str) -> Result<(), String>
         return Err("Cannot edit lyrics for USDX songs".to_string());
     }
 
+    let trace = Trace::new();
     let parsed = lrc::parse_lrc(lrc_text)?;
+    with_idle_song(file_hash, || -> Result<(), String> {
 
-    let Some(song) = library_db::load_song_by_hash(file_hash).ok().flatten() else {
-        return Err("Song not found".to_string());
-    };
+        let Some(song) = library_db::load_song_by_hash(file_hash).ok().flatten() else {
+            return Err("Song not found".to_string());
+        };
 
-    let cache = CacheDir::new();
-    let meta = read_transcript_meta(&cache, file_hash);
-    // Base (unshifted) key so timings line up with the canonical stems.
-    let key = song.key.clone().or(meta.key);
-    let no_stems = song.no_stems;
+        let cache = CacheDir::new();
+        let meta = read_transcript_meta(&cache, file_hash);
+        // Base (unshifted) key so timings line up with the canonical stems.
+        let key = song.key.clone().or(meta.key);
+        let no_stems = song.no_stems;
 
-    // Timing changed: drop any tempo-shifted transcript variants and the plain
-    // lyrics sidecar, and reset the song back to its base key/tempo.
-    cache.delete_transcript_variants(file_hash);
-    let _ = std::fs::remove_file(cache.lyrics_path(file_hash));
+        // Timing changed: drop any tempo-shifted transcript variants and the plain
+        // lyrics sidecar, and reset the song back to its base key/tempo.
+        cache.delete_transcript_variants(file_hash);
+        let _ = std::fs::remove_file(cache.lyrics_path(file_hash));
 
-    let value = build_lrc_transcript(
-        &parsed,
-        song.language.as_deref(),
-        key.as_deref(),
-        1.0,
-        no_stems,
-    );
-    write_transcript_json(&cache, file_hash, &value)
-        .map_err(|e| format!("Failed to write transcript: {e}"))?;
+        let value = build_lrc_transcript(
+            &parsed,
+            song.language.as_deref(),
+            key.as_deref(),
+            1.0,
+            no_stems,
+        );
+        write_transcript_json(&cache, file_hash, &value)
+            .map_err(|e| format!("Failed to write transcript: {e}"))?;
 
-    let mut updated = song;
-    updated.is_analyzed = true;
-    updated.transcript_source = Some(TranscriptSource::Lrc);
-    updated.key = key;
-    updated.override_key = None;
-    updated.tempo = 1.0;
-    updated.key_offset = 0;
-    updated.no_stems = no_stems;
-    updated.lyrics_error = None;
-    library_db::update_song_fields(file_hash, &updated).map_err(|e| e.to_string())?;
+        let mut updated = song;
+        updated.is_analyzed = true;
+        updated.transcript_source = Some(TranscriptSource::Lrc);
+        updated.key = key;
+        updated.override_key = None;
+        updated.tempo = 1.0;
+        updated.key_offset = 0;
+        updated.no_stems = no_stems;
+        updated.lyrics_error = None;
+        updated.lyrics_provider = Some("provided".into());
+        library_db::update_song_fields(file_hash, &updated).map_err(|e| e.to_string())?;
 
-    Ok(())
+        trace.event("lyrics", "manual_timed_lyrics", "accepted", serde_json::json!({"provider": "provided", "lines": parsed.segments.len()}));
+        trace.event("stage", "alignment", "skipped", serde_json::json!({"reason": "Provided timestamps"}));
+        trace.save(&cache, &updated, "ready", None);
+        Ok(())
+    }).ok_or_else(|| "Song analysis is still running".to_string())?
 }
 
 pub(crate) fn write_lyrics_file(
@@ -1799,13 +1813,13 @@ fn write_lyrics_json(
     lyrics: &LyricsFile,
 ) -> std::io::Result<PathBuf> {
     let out = cache.lyrics_path(file_hash);
-    let json = serde_json::to_vec_pretty(lyrics).map_err(std::io::Error::other)?;
-    std::fs::write(&out, json)?;
+    let json = serde_json::to_value(lyrics).map_err(std::io::Error::other)?;
+    write_song_json_atomic(cache, &out, &json)?;
     Ok(out)
 }
 
 // Publish a complete automatic lyric sidecar, including provenance, atomically.
-fn write_automatic_lyrics_cache(cache: &CacheDir, path: &Path, value: &serde_json::Value) -> std::io::Result<()> {
+pub(crate) fn write_song_json_atomic(cache: &CacheDir, path: &Path, value: &serde_json::Value) -> std::io::Result<()> {
     let temp = crate::online_import::TempDirGuard::new_in(&cache.path, "automatic_lyrics")
         .map_err(|e| std::io::Error::other(e.to_string()))?;
     let candidate = temp.path().join("lyrics.json");
@@ -1838,7 +1852,9 @@ pub(crate) struct PendingShortEdit {
 }
 
 impl ShortEditSearch {
-    pub(crate) fn start(self, cache: &CacheDir) -> Option<PendingShortEdit> {
+    pub(crate) fn start(self, cache: &CacheDir, trace: &Trace) -> Option<PendingShortEdit> {
+        let trace = trace.clone();
+        trace.event("lyrics", "short_edit_lookup", "started", serde_json::json!({}));
         let dir = std::sync::Arc::new(
             crate::online_import::TempDirGuard::new_in(&cache.path, "short_edit_lyrics").ok()?);
         let path = dir.path().join("references.json");
@@ -1847,6 +1863,7 @@ impl ShortEditSearch {
         // Search all providers concurrently. Preserve provider priority
         // at verification time, rather than cancelling the lower candidates.
         let _worker = std::thread::Builder::new().name("short-edit-lyrics".into()).spawn(move || {
+            let started = Instant::now();
             let cancel = AtomicBool::new(false);
             let ShortEditSearch { hints, queries, prepared } = self;
             let variant = if hints.version_reference { "remix_original" } else { "short_edit" };
@@ -1865,13 +1882,14 @@ impl ShortEditSearch {
                 let hints = &hints;
                 let queries = &queries;
                 let cancel = &cancel;
+                let trace = &trace;
                 [LyricsProvider::Netease, LyricsProvider::Lrclib, LyricsProvider::Utaten]
                     .into_iter()
                     .map(|provider| (provider, scope.spawn(move || {
                         if hints.version_reference && provider == LyricsProvider::Lrclib {
-                            return lrclib_version_references(hints, queries, cancel);
+                            return lrclib_version_references(hints, queries, cancel, trace);
                         }
-                        match fetch_provider(provider, hints, queries, cancel) {
+                        match fetch_provider(provider, hints, queries, cancel, trace) {
                             Some(FoundLyrics::Lines(FetchedLyrics { lines, .. })) => vec![lines],
                             _ => Vec::new(),
                         }
@@ -1881,6 +1899,7 @@ impl ShortEditSearch {
                             serde_json::json!({"provider": provider.provenance(), "lines": lines, "variant": variant}))
                     }).collect::<Vec<_>>()
             }) };
+            trace.event("lyrics", "short_edit_lookup", "completed", serde_json::json!({"seconds": started.elapsed().as_secs_f64(), "candidates": candidates.len()}));
             let tmp = worker_dir.path().join("references.tmp");
             let result = serde_json::to_vec(&candidates).map_err(std::io::Error::other)
                 .and_then(|bytes| std::fs::write(&tmp, bytes))
@@ -1890,7 +1909,7 @@ impl ShortEditSearch {
         Some(PendingShortEdit { _dir: dir, path })
     }
 }
-pub(crate) fn fetch_automatic_lyrics(song: &Song, cache: &CacheDir, vocals_language: Option<&str>) -> Option<AutomaticLyrics> {
+pub(crate) fn fetch_automatic_lyrics(song: &Song, cache: &CacheDir, vocals_language: Option<&str>, trace: &Trace) -> Option<AutomaticLyrics> {
     let existing = cache.lyrics_path(&song.file_hash);
     let explicit_instrumental = matches!(&song.origin, SongOrigin::OnlineVideo { .. })
         && instrumental_video_title(&song.title);
@@ -1902,10 +1921,12 @@ pub(crate) fn fetch_automatic_lyrics(song: &Song, cache: &CacheDir, vocals_langu
     {
         let provider = value.get("lyrics_provider").and_then(|provider| provider.as_str());
         if explicit_instrumental && provider.is_some_and(|provider| provider != "provided") {
+            trace.event("instrumental", "title", "detected", serde_json::json!({}));
             info!("[lyrics] Instrumental recording explicitly labeled in video title");
             return Some(AutomaticLyrics::Instrumental);
         }
         if provider == Some("youtube_auto") || (vocals_language.is_some() && provider == Some("youtube_manual")) {
+            trace.event("lyrics", "cache", "rejected", serde_json::json!({"provider": provider, "reason": "Automatic caption or previously rejected manual caption"}));
             let rejected_language = value.pointer("/timed_lyrics/language_hint").and_then(|v| v.as_str());
             if provider == Some("youtube_manual") && rejected_language == vocals_language {
                 // The matching language label was already rejected (e.g.
@@ -1926,13 +1947,17 @@ pub(crate) fn fetch_automatic_lyrics(song: &Song, cache: &CacheDir, vocals_langu
                 info!("[lyrics] Discarding rejected YouTube caption cache");
             }
         } else {
+            trace.event("lyrics", "cache", "hit", serde_json::json!({"provider": provider.unwrap_or("provided")}));
             return Some(AutomaticLyrics::Lyrics(existing));
         }
     }
+    trace.event("lyrics", "cache", "miss", serde_json::json!({}));
     if explicit_instrumental {
+        trace.event("instrumental", "title", "detected", serde_json::json!({}));
         info!("[lyrics] Instrumental recording explicitly labeled in video title");
         return Some(AutomaticLyrics::Instrumental);
     }
+    let caption_started = Instant::now();
     let captions = crate::youtube_captions::YoutubeCaptions::probe(song, caption_language);
     let track = captions.as_ref().and_then(|c| c.track_title.as_deref());
     let credits = captions.as_ref().map(|c| c.vocal_credits.as_slice()).unwrap_or_default();
@@ -1944,12 +1969,16 @@ pub(crate) fn fetch_automatic_lyrics(song: &Song, cache: &CacheDir, vocals_langu
         .with_short_edit_track(&song.title, track);
     if let Some(payload) = captions.as_ref().and_then(|captions| captions.download_payload(cache)) {
         let path = cache.lyrics_path(&song.file_hash);
-        if write_automatic_lyrics_cache(cache, &path, &payload).is_ok() {
+        if write_song_json_atomic(cache, &path, &payload).is_ok() {
+            trace.event("lyrics", "provider_lookup", "selected", serde_json::json!({"provider": "youtube_manual", "seconds": caption_started.elapsed().as_secs_f64()}));
             return Some(AutomaticLyrics::Lyrics(path));
         }
     }
+    if matches!(&song.origin, SongOrigin::OnlineVideo { platform: crate::online_import::OnlineVideoPlatform::YouTube, .. }) {
+        trace.event("lyrics", "provider_lookup", "no_usable_caption", serde_json::json!({"provider": "youtube_manual", "seconds": caption_started.elapsed().as_secs_f64(), "requested_language": caption_language}));
+    }
     let queries = hints.search_queries(&song.title, &song.artist);
-    if let Some((provider, found)) = parallel_lyrics(&hints, &queries) {
+    if let Some((provider, found)) = parallel_lyrics(&hints, &queries, trace) {
         match found {
             FoundLyrics::Reference(found) => {
                 return Some(AutomaticLyrics::ShortEdit(ShortEditSearch {
@@ -1965,7 +1994,7 @@ pub(crate) fn fetch_automatic_lyrics(song: &Song, cache: &CacheDir, vocals_langu
     }
     if let Some(longer) = hints.longer_remix_hints() {
         let queries = longer.search_queries(longer.titles.first()?, "");
-        if let Some((provider, FoundLyrics::Lines(found))) = parallel_lyrics(&longer, &queries) {
+        if let Some((provider, FoundLyrics::Lines(found))) = parallel_lyrics(&longer, &queries, trace) {
             return Some(AutomaticLyrics::ShortEdit(ShortEditSearch {
                 hints: longer, queries, prepared: Some((provider, found)),
             }));
@@ -1973,7 +2002,7 @@ pub(crate) fn fetch_automatic_lyrics(song: &Song, cache: &CacheDir, vocals_langu
     }
     if let Some(original) = hints.original_remix_hints() {
         let queries = original.search_queries(original.titles.first()?, "");
-        if let Some((provider, found)) = parallel_lyrics(&original, &queries) {
+        if let Some((provider, found)) = parallel_lyrics(&original, &queries, trace) {
             if let Some(result) = cache_provider_lyrics(
                 song, cache, provider, found, true,
             ) {
@@ -2455,7 +2484,7 @@ fn search_records(provider: LyricsProvider, value: serde_json::Value) -> Vec<Sea
 }
 
 fn search_provider(provider: LyricsProvider, agent: &ureq::Agent, hints: &LyricsSearchHints,
-    queries: &[SearchQuery], cancel: &AtomicBool, started: Instant) -> (Vec<SearchRecord>, Vec<SearchRecord>)
+    queries: &[SearchQuery], cancel: &AtomicBool, started: Instant, trace: Option<&Trace>) -> (Vec<SearchRecord>, Vec<SearchRecord>)
 {
     let mut results: Vec<SearchRecord> = Vec::new();
     let mut references: Vec<SearchRecord> = Vec::new();
@@ -2474,6 +2503,7 @@ fn search_provider(provider: LyricsProvider, agent: &ureq::Agent, hints: &Lyrics
             match provider_html(provider, agent, &url) {
                 Ok(html) => utaten_search_records(&html),
                 Err(e) => {
+                    if let Some(trace) = trace { trace.event("lyrics", "provider_request", "error", serde_json::json!({"provider": provider.provenance(), "reason": e.to_string()})); }
                     warn!(?provider, "[lyrics] Search request failed: {e}");
                     if search_try_next_query(&e) { continue; }
                     break;
@@ -2483,6 +2513,7 @@ fn search_provider(provider: LyricsProvider, agent: &ureq::Agent, hints: &Lyrics
             match provider_json(provider, agent, &url) {
                 Ok(value) => search_records(provider, value),
                 Err(e) => {
+                    if let Some(trace) = trace { trace.event("lyrics", "provider_request", "error", serde_json::json!({"provider": provider.provenance(), "reason": e.to_string()})); }
                     warn!(?provider, "[lyrics] Search request failed: {e}");
                     if search_try_next_query(&e) { continue; }
                     break;
@@ -2512,6 +2543,10 @@ fn search_provider(provider: LyricsProvider, agent: &ureq::Agent, hints: &Lyrics
         if index + 1 >= orientation_queries
             && hints.best(&candidates).is_some_and(|r| hints.confident(r)) { break; }
     }
+    if let Some(trace) = trace {
+        let accepted = results.iter().filter(|r| hints.acceptable(&r.candidate)).count();
+        trace.event("lyrics", "provider_search", "completed", serde_json::json!({"provider": provider.provenance(), "queries": seen.len(), "records": results.len(), "acceptable_records": accepted, "reference_records": references.len(), "seconds": started.elapsed().as_secs_f64(), "cancelled": cancel.load(Ordering::Relaxed)}));
+    }
     results.sort_by_key(|r| std::cmp::Reverse(hints.score(&r.candidate)));
     references.sort_by_key(|r| std::cmp::Reverse(hints.score(&r.candidate)));
     (results, references)
@@ -2534,11 +2569,11 @@ fn lrclib_reference(hints: &LyricsSearchHints, records: &[SearchRecord]) -> Opti
     Some(FoundLyrics::Reference(FetchedLyrics { lines, timing: None, record_id: record.id.clone() }))
 }
 
-fn lrclib_version_references(hints: &LyricsSearchHints, queries: &[SearchQuery], cancel: &AtomicBool)
+fn lrclib_version_references(hints: &LyricsSearchHints, queries: &[SearchQuery], cancel: &AtomicBool, trace: &Trace)
     -> Vec<Vec<String>>
 {
     let agent = lyrics_agent();
-    let (records, _) = search_provider(LyricsProvider::Lrclib, &agent, hints, queries, cancel, Instant::now());
+    let (records, _) = search_provider(LyricsProvider::Lrclib, &agent, hints, queries, cancel, Instant::now(), Some(trace));
     let mut result = Vec::new();
     // Covers often use a channel or performer different from the original
     // credit. Keep a small set of distinct exact-title hits from the same
@@ -2555,14 +2590,32 @@ fn lrclib_version_references(hints: &LyricsSearchHints, queries: &[SearchQuery],
 }
 
 fn fetch_provider(provider: LyricsProvider, hints: &LyricsSearchHints, queries: &[SearchQuery],
-    cancel: &AtomicBool) -> Option<FoundLyrics>
+    cancel: &AtomicBool, trace: &Trace) -> Option<FoundLyrics>
+{
+    let started = Instant::now();
+    trace.event("lyrics", "provider_lookup", "started", serde_json::json!({"provider": provider.provenance()}));
+    let result = fetch_provider_inner(provider, hints, queries, cancel, trace);
+    let outcome = match &result {
+        Some(FoundLyrics::Lines(_)) => "found",
+        Some(FoundLyrics::Instrumental) => "instrumental",
+        Some(FoundLyrics::Reference(_)) => "reference",
+        None if cancel.load(Ordering::Relaxed) => "cancelled",
+        None => "no_usable_lyrics",
+    };
+    trace.event("lyrics", "provider_lookup", outcome, serde_json::json!({"provider": provider.provenance(), "seconds": started.elapsed().as_secs_f64()}));
+    result
+}
+
+fn fetch_provider_inner(provider: LyricsProvider, hints: &LyricsSearchHints, queries: &[SearchQuery],
+    cancel: &AtomicBool, trace: &Trace) -> Option<FoundLyrics>
 {
     let started = Instant::now();
     let agent = provider_agent(provider);
-    let (records, references) = search_provider(provider, &agent, hints, queries, cancel, started);
+    let (records, references) = search_provider(provider, &agent, hints, queries, cancel, started, Some(trace));
     let candidates: Vec<_> = records.iter().map(|r| r.candidate.clone()).collect();
     let Some(best) = hints.best(&candidates) else {
         for candidate in candidates.iter().filter(|candidate| hints.primary_title_matches(&candidate.track_name)).take(3) {
+            trace.event("lyrics", "candidate", "rejected", serde_json::json!({"provider": provider.provenance(), "track": candidate.track_name, "artist": candidate.artist_name, "duration": candidate.duration_secs, "expected_duration": hints.duration, "artist_match": hints.candidate_artist_matches(candidate), "acceptable": hints.acceptable(candidate), "reason": "No unambiguous eligible match"}));
             info!(?provider, track=%candidate.track_name, artist=%candidate.artist_name,
                 duration=candidate.duration_secs, expected=hints.duration,
                 artist_match=hints.candidate_artist_matches(candidate),
@@ -2592,6 +2645,7 @@ fn fetch_provider(provider: LyricsProvider, hints: &LyricsSearchHints, queries: 
                 let value = match provider_json(provider, &agent, &url) {
                     Ok(value) => value,
                     Err(e) => {
+                        trace.event("lyrics", "provider_request", "error", serde_json::json!({"provider": provider.provenance(), "reason": e.to_string()}));
                         warn!(?provider, "[lyrics] Lyric request failed: {e}");
                         if search_try_next_query(&e) { continue; }
                         break;
@@ -2624,6 +2678,7 @@ fn fetch_provider(provider: LyricsProvider, hints: &LyricsSearchHints, queries: 
                 let html = match provider_html(provider, &agent, &url) {
                     Ok(html) => html,
                     Err(e) => {
+                        trace.event("lyrics", "provider_request", "error", serde_json::json!({"provider": provider.provenance(), "reason": e.to_string()}));
                         warn!(?provider, "[lyrics] Lyric request failed: {e}");
                         if search_try_next_query(&e) { continue; }
                         break;
@@ -2674,9 +2729,14 @@ fn parallel_providers<T: Send, F: Fn(LyricsProvider, &AtomicBool) -> Option<T> +
     })
 }
 
-fn parallel_lyrics(hints: &LyricsSearchHints, queries: &[SearchQuery]) -> Option<(LyricsProvider, FoundLyrics)> {
-    parallel_providers(|provider, cancel| fetch_provider(provider, hints, queries, cancel),
-        |found| matches!(found, FoundLyrics::Reference(_)))
+fn parallel_lyrics(hints: &LyricsSearchHints, queries: &[SearchQuery], trace: &Trace) -> Option<(LyricsProvider, FoundLyrics)> {
+    let result = parallel_providers(|provider, cancel| fetch_provider(provider, hints, queries, cancel, trace),
+        |found| matches!(found, FoundLyrics::Reference(_)));
+    if let Some((provider, found)) = &result {
+        trace.event("lyrics", "provider_selection", "selected", serde_json::json!({"provider": provider.provenance(),
+            "type": match found { FoundLyrics::Reference(_) => "reference", FoundLyrics::Instrumental => "instrumental", FoundLyrics::Lines(_) => "lyrics" }}));
+    }
+    result
 }
 
 fn cache_provider_lyrics(song: &Song, cache: &CacheDir, provider: LyricsProvider, found: FoundLyrics,
@@ -2691,13 +2751,13 @@ fn cache_provider_lyrics(song: &Song, cache: &CacheDir, provider: LyricsProvider
             // A remix's original lyrics are a hypothesis, not authoritative.
             // Mark the cache so that retries also verify them against ASR.
             let result = if remix {
-                write_automatic_lyrics_cache(cache, &path, &serde_json::json!({
+                write_song_json_atomic(cache, &path, &serde_json::json!({
                     "lines": lines,
                     "verify_remix": true,
                     "lyrics_provider": provider.provenance(),
                 })).map(|()| path)
             } else {
-                write_automatic_lyrics_cache(cache, &path, &serde_json::json!({
+                write_song_json_atomic(cache, &path, &serde_json::json!({
                     "lines": lines, "lyrics_provider": provider.provenance(), "timed_lyrics": timing,
                 })).map(|()| path)
             };

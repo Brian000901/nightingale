@@ -257,19 +257,25 @@ def _with_cpu_retry(audio, chunks, device, language, *, language_only=False, son
         # Do not hide download, decoding, or configuration failures.
         if device == "cpu" or not is_oom(exc):
             raise
+        from diagnostics import event
+        event("asr", "fallback", "retry", reason="GPU out of memory", device="cpu")
         print("[nightingale:LOG] Qwen3-ASR GPU out of memory; retrying on CPU", flush=True)
     hard_free_gpu("qwen3_asr_oom")
     return _run(audio, chunks, "cpu", language, language_only=language_only, song_title=song_title)
 
 
 def transcribe(audio, device, language_override=None, *, song_title=None):
+    from diagnostics import event
+    event("asr", "transcription", "started", model=MODEL_ID, device=device, language_override=language_override)
     chunks = vocal_chunks(audio)
     if not chunks:
+        event("asr", "transcription", "skipped", reason="No vocal chunks")
         return [], language_code(language_override) or "unknown"
     started = time.perf_counter()
     result = _with_cpu_retry(audio, chunks, device, language_override, song_title=song_title)
     elapsed = time.perf_counter() - started
     seconds = sum(end - start for start, end in chunks) / ALIGNMENT_SAMPLE_RATE
+    event("asr", "transcription", "completed", model=MODEL_ID, seconds=elapsed, audio_seconds=seconds, language=result[1], chunks=len(chunks))
     print(f"[nightingale:LOG] Qwen3-ASR transcription: {elapsed:.2f}s for {seconds:.2f}s audio (RTF={elapsed / seconds:.3f})", flush=True)
     return result
 
@@ -316,6 +322,8 @@ def _language_probe_chunks(audio, chunks):
 def detect_language(audio, device):
     # Supplied lyrics need only a bounded language probe, never a second
     # whole-song transcription. Vote over every selected region.
+    from diagnostics import event
+    event("asr", "language_probe", "started", model=MODEL_ID, device=device)
     chunks = _language_probe_chunks(audio, vocal_chunks(audio))
     if not chunks:
         raise NoRecognizedLanguageError("No vocals found to detect language; set the song language manually.")
@@ -323,5 +331,6 @@ def detect_language(audio, device):
     language = _with_cpu_retry(audio, chunks, device, None, language_only=True)[1]
     elapsed = time.perf_counter() - started
     seconds = sum(end - start for start, end in chunks) / ALIGNMENT_SAMPLE_RATE
+    event("asr", "language_probe", "completed", model=MODEL_ID, seconds=elapsed, audio_seconds=seconds, language=language, chunks=len(chunks))
     print(f"[nightingale:LOG] Qwen3-ASR language probe: {elapsed:.2f}s for {seconds:.2f}s audio (RTF={elapsed / seconds:.3f})", flush=True)
     return language

@@ -11,11 +11,12 @@ use tracing::{info, warn};
 use ts_rs::TS;
 
 use crate::cache::{CacheDir, models_dir};
+use crate::analysis_diagnostics::Trace;
 use crate::config::AppConfig;
 use crate::error::NightingaleError;
 use crate::library_db;
 use crate::library_model::{LibraryMenuFilters, SongTarget};
-use crate::lyrics::{AutomaticLyrics, fetch_automatic_lyrics, write_lyrics_file};
+use crate::lyrics::{AutomaticLyrics, fetch_automatic_lyrics, write_lyrics_file, write_song_json_atomic};
 use crate::song::{Song, SongOrigin, TranscriptSource, compute_file_hash, read_transcript_meta};
 use crate::source::{remote_media_path, source_for_song};
 
@@ -33,11 +34,55 @@ pub enum QueuedStatus {
 #[ts(export)]
 pub struct AnalysisQueue {
     pub entries: HashMap<String, QueuedStatus>,
+    #[serde(default)]
+    pub live: HashMap<String, AnalysisLive>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AnalysisLive {
+    pub provider: Option<String>,
+    pub phase: Option<String>,
+}
+
+static LIVE: LazyLock<Mutex<HashMap<String, AnalysisLive>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn live_update(hash: &str, update: impl FnOnce(&mut AnalysisLive)) {
+    update(lock_unpoisoned(&LIVE).entry(hash.to_owned()).or_default());
+}
+
+fn set_live_provider(hash: &str, path: Option<&Path>) {
+    let provider = path.and_then(|path| std::fs::read(path).ok())
+        .and_then(|data| serde_json::from_slice::<serde_json::Value>(&data).ok())
+        .and_then(|value| value["lyrics_provider"].as_str().map(str::to_owned));
+    live_update(hash, |live| { live.provider = provider; });
+}
+
+fn observe_live(hash: &str, event: &serde_json::Value) {
+    let category = event["category"].as_str().unwrap_or_default();
+    let name = event["name"].as_str().unwrap_or_default();
+    let outcome = event["outcome"].as_str().unwrap_or_default();
+    let provider = event["data"]["provider"].as_str().map(str::to_owned);
+    live_update(hash, |live| {
+        if category == "asr" && name == "transcription" && outcome == "started" {
+            live.provider = None;
+            live.phase = Some("transcribing".into());
+        } else if category == "lyrics" {
+            if matches!(outcome, "rejected" | "fallback") && matches!(name, "candidate" | "remix" | "short_edit") {
+                live.provider = None;
+            } else if matches!(outcome, "checking" | "accepted" | "accepted_for_alignment" | "started") && provider.is_some() {
+                live.provider = provider;
+            }
+            if outcome == "checking" || name == "caption_language" {
+                live.phase = Some("checking".into());
+            }
+        }
+    });
 }
 
 impl AnalysisQueue {
     pub fn load() -> Self {
-        let entries = library_db::analysis_queue_load_rows()
+        let entries: HashMap<String, QueuedStatus> = library_db::analysis_queue_load_rows()
             .map(|rows| {
                 rows.into_iter()
                     .map(|(h, st, pct, msg)| {
@@ -52,7 +97,9 @@ impl AnalysisQueue {
                     .collect()
             })
             .unwrap_or_default();
-        Self { entries }
+        let live = lock_unpoisoned(&LIVE).iter().filter(|(hash, _)| matches!(entries.get(*hash), Some(QueuedStatus::Analyzing(_))))
+            .map(|(hash, status)| (hash.clone(), status.clone())).collect();
+        Self { entries, live }
     }
 
     pub fn save(&self) {
@@ -446,6 +493,7 @@ fn update_queue_status(file_hash: &str, status: QueuedStatus) {
 }
 
 fn remove_from_queue(file_hash: &str) {
+    lock_unpoisoned(&LIVE).remove(file_hash);
     let _ = library_db::analysis_queue_delete(file_hash);
 }
 
@@ -494,6 +542,7 @@ pub(crate) fn update_song_analyzed(
         let meta = read_transcript_meta(&CacheDir::new(), file_hash);
         song.no_stems = meta.no_stems;
         song.lyrics_error = meta.lyrics_error;
+        song.lyrics_provider = meta.lyrics_provider;
     } else {
         song.key = None;
         song.override_key = None;
@@ -501,6 +550,7 @@ pub(crate) fn update_song_analyzed(
         song.key_offset = 0;
         song.no_stems = false;
         song.lyrics_error = None;
+        song.lyrics_provider = None;
     }
     library_db::update_song_fields(file_hash, &song).is_ok()
 }
@@ -585,11 +635,10 @@ fn enqueue_hashes(mut hashes: Vec<String>, skip_persisted: bool, playback_reques
     if should_start {
         state.worker_running = true;
     }
-    drop(state);
-
     for hash in &newly_queued {
         let _ = library_db::analysis_queue_upsert_row(hash, "queued", None, None);
     }
+    drop(state);
 
     if should_start {
         spawn_worker();
@@ -688,10 +737,12 @@ fn delete_cache_one(file_hash: &str) -> bool {
     if is_usdx_song(file_hash) {
         return false;
     }
-    let cache = CacheDir::new();
-    cache.delete_song_cache(file_hash);
-    update_song_analyzed(file_hash, false, None, None, None, None);
-    true
+    with_idle_song(file_hash, || {
+        let cache = CacheDir::new();
+        cache.delete_song_cache(file_hash);
+        let _ = std::fs::remove_file(cache.analysis_diagnostics_path(file_hash));
+        update_song_analyzed(file_hash, false, None, None, None, None);
+    }).is_some()
 }
 
 pub fn delete_cache(target: SongTarget) -> Result<usize, String> {
@@ -703,19 +754,8 @@ pub fn delete_cache(target: SongTarget) -> Result<usize, String> {
 }
 
 fn reanalyze_transcript_one(file_hash: &str, language: Option<String>) -> bool {
-    if is_usdx_song(file_hash) {
-        return false;
-    }
-
-    if let Some(lang) = language
-        && !lang.is_empty()
-    {
-        let mut config = AppConfig::load();
-        config.set_language_override(file_hash.to_string(), lang);
-        config.save();
-    }
-    reanalyze(file_hash, false);
-    true
+    if is_usdx_song(file_hash) { return false; }
+    reanalyze(file_hash, false, false, language)
 }
 
 pub fn reanalyze_transcript(target: SongTarget, language: Option<String>) -> Result<usize, String> {
@@ -731,8 +771,7 @@ fn reanalyze_full_one(file_hash: &str) -> bool {
         return false;
     }
 
-    reanalyze(file_hash, true);
-    true
+    reanalyze(file_hash, true, false, None)
 }
 
 pub fn reanalyze_full(target: SongTarget) -> Result<usize, String> {
@@ -748,30 +787,32 @@ fn realign_one(file_hash: &str, language: Option<String>) -> bool {
         return false;
     }
 
-    if let Some(lang) = language.as_ref().filter(|lang| !lang.is_empty()) {
-        let mut config = AppConfig::load();
-        config.set_language_override(file_hash.to_string(), lang.clone());
-        config.save();
-    }
+    let changed = with_idle_song(file_hash, || {
+        if let Some(lang) = language.as_ref().filter(|lang| !lang.is_empty()) {
+            let mut config = AppConfig::load();
+            config.set_language_override(file_hash.to_string(), lang.clone());
+            config.save();
+        }
 
-    let cache = CacheDir::new();
-    let previous_language = library_db::load_song_by_hash(file_hash)
-        .ok()
-        .flatten()
-        .and_then(|song| song.language);
-    materialize_lyrics_from_transcript(&cache, file_hash);
-    let _ = std::fs::remove_file(cache.transcript_path(file_hash));
-    cache.delete_transcript_variants(file_hash);
-    update_song_analyzed(
-        file_hash,
-        false,
-        language.or(previous_language),
-        None,
-        None,
-        None,
-    );
-    enqueue_one(file_hash);
-    true
+        let cache = CacheDir::new();
+        let previous_language = library_db::load_song_by_hash(file_hash)
+            .ok()
+            .flatten()
+            .and_then(|song| song.language);
+        materialize_lyrics_from_transcript(&cache, file_hash);
+        let _ = std::fs::remove_file(cache.transcript_path(file_hash));
+        cache.delete_transcript_variants(file_hash);
+        update_song_analyzed(
+            file_hash,
+            false,
+            language.or(previous_language),
+            None,
+            None,
+            None,
+        );
+    }).is_some();
+    if changed { enqueue_one(file_hash); }
+    changed
 }
 
 pub fn realign(target: SongTarget, language: Option<String>) -> Result<usize, String> {
@@ -787,10 +828,7 @@ fn reanalyze_force_transcribe_one(file_hash: &str) -> bool {
         return false;
     }
 
-    lock_unpoisoned(&FORCE_TRANSCRIBE).insert(file_hash.to_string());
-
-    reanalyze(file_hash, false);
-    true
+    reanalyze(file_hash, false, true, None)
 }
 
 pub fn reanalyze_force_transcribe(target: SongTarget) -> Result<usize, String> {
@@ -827,17 +865,26 @@ pub fn refresh_metadata(target: SongTarget) -> Result<usize, String> {
     )
 }
 
-fn reanalyze(file_hash: &str, full: bool) {
-    let cache = CacheDir::new();
-    if full {
-        cache.delete_song_cache(file_hash);
-    } else {
-        let _ = std::fs::remove_file(cache.transcript_path(file_hash));
-        cache.delete_transcript_variants(file_hash);
-        let _ = std::fs::remove_file(cache.lyrics_path(file_hash));
-    }
-    update_song_analyzed(file_hash, false, None, None, None, None);
-    enqueue_one(file_hash);
+fn reanalyze(file_hash: &str, full: bool, force: bool, language: Option<String>) -> bool {
+    let changed = with_idle_song(file_hash, || {
+        if let Some(lang) = language.filter(|lang| !lang.is_empty()) {
+            let mut config = AppConfig::load();
+            config.set_language_override(file_hash.to_string(), lang);
+            config.save();
+        }
+        if force { lock_unpoisoned(&FORCE_TRANSCRIBE).insert(file_hash.to_string()); }
+        let cache = CacheDir::new();
+        if full {
+            cache.delete_song_cache(file_hash);
+        } else {
+            let _ = std::fs::remove_file(cache.transcript_path(file_hash));
+            cache.delete_transcript_variants(file_hash);
+            let _ = std::fs::remove_file(cache.lyrics_path(file_hash));
+        }
+        update_song_analyzed(file_hash, false, None, None, None, None);
+    }).is_some();
+    if changed { enqueue_one(file_hash); }
+    changed
 }
 
 fn materialize_lyrics_from_transcript(cache: &CacheDir, file_hash: &str) {
@@ -913,6 +960,28 @@ fn spawn_worker() {
 }
 
 fn process_song(initial_hash: &str, cache: &CacheDir) {
+    let trace = Trace::new();
+    let mut result_hash = initial_hash.to_owned();
+    let mut completed = false;
+    process_song_inner(initial_hash, cache, &trace, &mut result_hash, &mut completed);
+    let queue = AnalysisQueue::load();
+    let failure = match queue.entries.get(&result_hash) {
+        Some(QueuedStatus::Failed(message)) => Some(message.as_str()),
+        _ => None,
+    };
+    if let Ok(Some(song)) = library_db::load_song_by_hash(&result_hash) {
+        let status = if failure.is_some() { "failed" }
+            else if !completed { "cancelled" }
+            else if song.lyrics_error.is_some() { "ready_without_lyrics" }
+            else if song.no_stems && song.transcript_source == Some(TranscriptSource::Generated) { "ready_instrumental" }
+            else { "ready" };
+        trace.save(cache, &song, status, failure.or_else(|| completed.then_some(song.lyrics_error.as_deref()).flatten()));
+    }
+    lock_unpoisoned(&LIVE).remove(initial_hash);
+    lock_unpoisoned(&LIVE).remove(&result_hash);
+}
+
+fn process_song_inner(initial_hash: &str, cache: &CacheDir, trace: &Trace, result_hash: &mut String, completed: &mut bool) {
     let started = Instant::now();
     let Some(song) = library_db::load_song_by_hash(initial_hash).ok().flatten() else {
         if !discard_cancelled_job(initial_hash, initial_hash) {
@@ -922,9 +991,11 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
     };
 
     update_queue_status(initial_hash, QueuedStatus::Analyzing(0));
+    let prepare_started = Instant::now();
     let (song, local_path, file_hash_owned) = match prepare_audio_for_analysis(&song, cache) {
         Ok(out) => out,
         Err(e) => {
+            trace.event("stage", "audio_preparation", "failed", serde_json::json!({"seconds": prepare_started.elapsed().as_secs_f64(), "reason": e.to_string()}));
             if !discard_cancelled_job(initial_hash, initial_hash) {
                 warn!("[analyzer] Failed to prepare audio for analysis: {e}");
                 update_queue_status(
@@ -936,6 +1007,12 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
         }
     };
     let file_hash = file_hash_owned.as_str();
+    *result_hash = file_hash_owned.clone();
+    if file_hash != initial_hash {
+        let mut state = lock_unpoisoned(&ANALYZER);
+        if state.active_hash.as_deref() == Some(initial_hash) { state.active_hash = Some(file_hash_owned.clone()); }
+    }
+    trace.event("stage", "audio_preparation", "completed", serde_json::json!({"seconds": prepare_started.elapsed().as_secs_f64(), "rekeyed": file_hash != initial_hash}));
 
     if discard_cancelled_job(initial_hash, file_hash) {
         return;
@@ -953,7 +1030,7 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
     // The intent may have been keyed by the pre-rekey hash for remote songs.
     let stems_only = {
         let mut set = lock_unpoisoned(&STEMS_ONLY);
-        set.remove(file_hash) || set.remove(initial_hash)
+        set.remove(file_hash) | set.remove(initial_hash)
     };
     if stems_only && file_hash != initial_hash {
         // Move the pre-written transcript to the rekeyed hash so the pass can
@@ -965,28 +1042,34 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
     }
 
     let config = AppConfig::load();
-    let force_transcribe = lock_unpoisoned(&FORCE_TRANSCRIBE).remove(file_hash);
+    let force_transcribe = {
+        let mut force = lock_unpoisoned(&FORCE_TRANSCRIBE);
+        force.remove(file_hash) | force.remove(initial_hash)
+    };
     let skip_automatic_lyrics = stems_only || force_transcribe;
+    let lyrics_started = Instant::now();
     let automatic = if skip_automatic_lyrics {
+        trace.event("lyrics", "lookup", "skipped", serde_json::json!({"reason": if stems_only { "Provided transcript" } else { "Force transcription" }}));
         None
     } else {
         // Legacy progress values are phase markers, not a time estimate.
         update_queue_status(file_hash, QueuedStatus::Analyzing(1));
-        fetch_automatic_lyrics(&song, cache, None)
+        fetch_automatic_lyrics(&song, cache, None, trace)
     };
 
+    trace.event("stage", "lyrics_lookup", if skip_automatic_lyrics { "skipped" } else { "completed" }, serde_json::json!({"seconds": lyrics_started.elapsed().as_secs_f64()}));
     let mut pending_short_edit = None;
     let (lyrics_path, instrumental) = match automatic {
         Some(AutomaticLyrics::ShortEdit(search)) => {
-            pending_short_edit = search.start(cache);
+            pending_short_edit = search.start(cache, trace);
             (None, false)
         }
         Some(AutomaticLyrics::Lyrics(path)) => (Some(path), false),
         Some(AutomaticLyrics::Instrumental) => {
             // Keep an empty transcript in the usual format. The key-only
             // Python pass stamps the key/tempo without loading any stem/ASR model.
-            let result = std::fs::write(cache.transcript_path(file_hash),
-                serde_json::json!({"language": "unknown", "source": "generated", "segments": [], "no_stems": true}).to_string());
+            let result = write_song_json_atomic(cache, &cache.transcript_path(file_hash),
+                &serde_json::json!({"language": "unknown", "source": "generated", "segments": [], "no_stems": true}));
             if let Err(error) = result {
                 update_queue_status(file_hash, QueuedStatus::Failed(error.to_string()));
                 return;
@@ -996,6 +1079,7 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
         None => (None, false),
     };
 
+    set_live_provider(file_hash, lyrics_path.as_deref());
     let mut cmd_json = serde_json::json!({
         "type": "analyze",
         "audio_path": local_path.to_string_lossy(),
@@ -1034,6 +1118,7 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
             let normalized = lang.trim().to_ascii_lowercase();
             !normalized.is_empty() && normalized != "unknown" && normalized != "und" && normalized != "auto"
         });
+    trace.event("general", "configuration", "configured", serde_json::json!({"language_override": language_hint, "force_transcribe": force_transcribe, "stems_only": stems_only, "separator": config.separator(), "align_backend": config.align_backend()}));
     if let Some(lang) = language_hint {
         cmd_json["language"] = serde_json::json!(lang);
     }
@@ -1057,11 +1142,19 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
     let mut pending_caption_fallback = None;
     let mut caption_fallback = |language: Option<&str>| {
         info!(?language, "[analyzer] Searching lyrics after caption language mismatch");
-        match fetch_automatic_lyrics(&song, cache, Some(language.unwrap_or_default())) {
-            Some(AutomaticLyrics::Lyrics(path)) => serde_json::json!({"lyrics": path}),
+        live_update(file_hash, |live| { live.provider = None; live.phase = Some("fetchingLyrics".into()); });
+        update_queue_status(file_hash, QueuedStatus::Analyzing(1));
+        let lookup_started = Instant::now();
+        let result = fetch_automatic_lyrics(&song, cache, Some(language.unwrap_or_default()), trace);
+        trace.event("stage", "caption_fallback_lookup", "completed", serde_json::json!({"seconds": lookup_started.elapsed().as_secs_f64(), "language": language}));
+        match result {
+            Some(AutomaticLyrics::Lyrics(path)) => {
+                set_live_provider(file_hash, Some(&path));
+                serde_json::json!({"lyrics": path})
+            },
             Some(AutomaticLyrics::Instrumental) => serde_json::json!({"instrumental": true}),
             Some(AutomaticLyrics::ShortEdit(search)) => {
-                pending_caption_fallback = search.start(cache);
+                pending_caption_fallback = search.start(cache, trace);
                 pending_caption_fallback.as_ref().map(|pending| serde_json::json!({
                     "short_edit_references": pending.path,
                     "short_edit_lyrics_output": cache.lyrics_path(file_hash),
@@ -1073,6 +1166,7 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
 
     loop {
         update_queue_status(file_hash, QueuedStatus::Analyzing(2));
+        let server_started = Instant::now();
         let mut guard = lock_unpoisoned(&ANALYZER_SERVER);
 
         if let Err(e) = ensure_server(&mut guard) {
@@ -1083,6 +1177,7 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
             return;
         }
 
+        trace.event("stage", "analyzer_start", "completed", serde_json::json!({"seconds": server_started.elapsed().as_secs_f64(), "retry": retried}));
         if discard_cancelled_job(initial_hash, file_hash) {
             *guard = None;
             return;
@@ -1095,7 +1190,7 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
             );
             return;
         };
-        match send_and_monitor(server, &json_str, Some(file_hash), Some(initial_hash), Some(&mut caption_fallback)) {
+        match send_and_monitor(server, &json_str, Some(file_hash), Some(initial_hash), Some(&mut caption_fallback), Some(trace)) {
             Ok(SongResult::Done) => {
                 let mut state = lock_unpoisoned(&ANALYZER);
                 let cancelled =
@@ -1110,7 +1205,9 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
                     lock_unpoisoned(&STEMS_ONLY).remove(file_hash);
                     *guard = None;
                 } else {
-                    finalize_song(file_hash, cache);
+                    let finalize_started = Instant::now();
+                    *completed = finalize_song(file_hash, cache, trace);
+                    trace.event("stage", "finalization", if *completed { "completed" } else { "failed" }, serde_json::json!({"seconds": finalize_started.elapsed().as_secs_f64()}));
                     if song.duration_secs.is_finite() && song.duration_secs > 0.0 {
                         let elapsed = started.elapsed().as_secs_f64();
                         info!("[analyzer] Full analysis: {elapsed:.2}s for {:.2}s audio (RTF={:.3})",
@@ -1130,6 +1227,7 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
 
                 if !retried {
                     retried = true;
+                    trace.event("fallback", "analyzer_restart", "retry", serde_json::json!({"reason": msg}));
                     info!("[analyzer] Respawning server and retrying with clean GPU");
                     update_queue_status(file_hash, QueuedStatus::Analyzing(0));
                     continue;
@@ -1152,6 +1250,7 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
 
                 if !retried {
                     retried = true;
+                    trace.event("fallback", "analyzer_restart", "retry", serde_json::json!({"reason": e.to_string()}));
                     info!("[analyzer] Respawning server and retrying");
                     update_queue_status(file_hash, QueuedStatus::Analyzing(0));
                     continue;
@@ -1166,17 +1265,17 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
     }
 }
 
-fn finalize_song(file_hash: &str, cache: &CacheDir) {
+fn finalize_song(file_hash: &str, cache: &CacheDir, trace: &Trace) -> bool {
     if cache.transcript_exists(file_hash) {
         if let Err(err) = crate::playback::ensure_playable_source_video(file_hash) {
+            trace.event("warning", "playable_video_conversion", "failed", serde_json::json!({"reason": err.to_string()}));
             warn!("[analyzer] Playable source-video conversion failed for {file_hash}: {err}");
         }
         let meta = read_transcript_meta(cache, file_hash);
         if let Some(error) = meta.lyrics_error.as_deref() {
             warn!("[analyzer] Lyrics unavailable for {file_hash}; original media is playable: {error}");
         }
-        remove_from_queue(file_hash);
-        update_song_analyzed(
+        let updated = update_song_analyzed(
             file_hash,
             true,
             meta.language,
@@ -1184,12 +1283,19 @@ fn finalize_song(file_hash: &str, cache: &CacheDir) {
             meta.key,
             Some(meta.tempo),
         );
+        if !updated {
+            update_queue_status(file_hash, QueuedStatus::Failed("Could not update library analysis".into()));
+            return false;
+        }
+        remove_from_queue(file_hash);
         info!("[analyzer] Analysis complete for {file_hash}");
+        true
     } else {
         update_queue_status(
             file_hash,
-            QueuedStatus::Failed("Transcript file not found after analysis".into()),
+            QueuedStatus::Failed("Transcript missing, invalid or incomplete after analysis".into()),
         );
+        false
     }
 }
 
@@ -1207,6 +1313,7 @@ fn finalize_song(file_hash: &str, cache: &CacheDir) {
 /// the analyzer server) and patched in once it lands, so the key/tempo controls
 /// unlock later without blocking playback.
 pub(crate) fn prepare_lrc_no_stems(file_hash: &str) -> Result<(), NightingaleError> {
+    let trace = Trace::new();
     let cache = CacheDir::new();
     let Some(song) = library_db::load_song_by_hash(file_hash).ok().flatten() else {
         return Err(NightingaleError::Other("Song not found".into()));
@@ -1236,24 +1343,33 @@ pub(crate) fn prepare_lrc_no_stems(file_hash: &str) -> Result<(), NightingaleErr
     song.key_offset = 0;
     song.no_stems = true;
     song.lyrics_error = None;
+    song.lyrics_provider = Some("provided".into());
     library_db::update_song_fields(&real_hash, &song)
         .map_err(|e| NightingaleError::Other(e.to_string()))?;
     let _ = crate::playback::ensure_playable_source_video(&real_hash);
+    trace.event("lyrics", "manual_timed_lyrics", "accepted", serde_json::json!({"provider": "provided"}));
+    trace.event("stage", "stems_and_alignment", "skipped", serde_json::json!({"reason": "Provided timestamps, original audio"}));
+    trace.save(&cache, &song, "ready", None);
 
     // Detect the key off-queue in the background; patch it onto the row once it
     // lands so the key/tempo shift controls unlock without blocking playback.
     std::thread::spawn(move || {
         let cache = CacheDir::new();
-        if let Err(e) = run_key_pass(&cache, &local_path, &real_hash) {
+        if let Err(e) = run_key_pass(&cache, &local_path, &real_hash, &trace) {
+            trace.event("stage", "musical_key", "failed", serde_json::json!({"reason": e.to_string()}));
             warn!("[analyzer] LRC key detection failed for {real_hash}: {e}");
-            return;
         }
         let meta = read_transcript_meta(&cache, &real_hash);
         if let Some(mut updated) = library_db::load_song_by_hash(&real_hash).ok().flatten() {
-            updated.key = meta.key;
-            let _ = library_db::update_song_fields(&real_hash, &updated);
+            if updated.transcript_source == Some(TranscriptSource::Lrc) && updated.no_stems {
+                updated.key = meta.key;
+                let _ = library_db::update_song_fields(&real_hash, &updated);
+                if updated.is_analyzed {
+                    trace.save(&cache, &song, "ready", None);
+                }
+            }
         }
-        info!("[analyzer] LRC key detection complete for {real_hash}");
+        info!("[analyzer] LRC key pass finished for {real_hash}");
     });
     Ok(())
 }
@@ -1265,6 +1381,7 @@ fn run_key_pass(
     cache: &CacheDir,
     local_path: &Path,
     file_hash: &str,
+    trace: &Trace,
 ) -> Result<(), NightingaleError> {
     let config = AppConfig::load();
     let cmd_json = serde_json::json!({
@@ -1284,12 +1401,15 @@ fn run_key_pass(
     let mut retried = false;
     loop {
         let mut guard = lock_unpoisoned(&ANALYZER_SERVER);
+        if with_idle_song(file_hash, || ()).is_none() || !library_db::load_song_by_hash(file_hash).ok().flatten().is_some_and(|song| song.transcript_source == Some(TranscriptSource::Lrc) && song.no_stems) {
+            return Err(NightingaleError::Other("LRC key pass superseded by another analysis".into()));
+        }
         ensure_server(&mut guard)?;
         let server = guard
             .as_mut()
             .ok_or_else(|| NightingaleError::Other("analyzer server unavailable".into()))?;
         // `None` progress hash keeps this off the status pipe (no queue rows).
-        match send_and_monitor(server, &json_str, None, None, None) {
+        match send_and_monitor(server, &json_str, None, None, None, Some(trace)) {
             Ok(SongResult::Done) => return Ok(()),
             Ok(SongResult::Cancelled) => {
                 return Err(NightingaleError::Other("key detection cancelled".into()));
@@ -1413,6 +1533,7 @@ enum ServerEvent {
         #[serde(default)]
         msg: String,
     },
+    Diagnostic { event: serde_json::Value },
     CaptionFallback {
         language: Option<String>,
     },
@@ -1433,6 +1554,7 @@ fn send_and_monitor(
     progress_hash: Option<&str>,
     initial_hash: Option<&str>,
     mut caption_fallback: Option<&mut dyn FnMut(Option<&str>) -> serde_json::Value>,
+    trace: Option<&Trace>,
 ) -> Result<SongResult, NightingaleError> {
     let _clear_download = ClearModelDownloadOnExit;
     server.writer.write_all(json_cmd.as_bytes())?;
@@ -1483,8 +1605,13 @@ fn send_and_monitor(
                     info!("[analyzer] progress {pct}% {msg}");
                 }
                 if let Some(hash) = progress_hash {
+                    live_update(hash, |live| { live.phase = None; });
                     update_queue_status(hash, QueuedStatus::Analyzing(pct as usize));
                 }
+            }
+            ServerEvent::Diagnostic { event } => {
+                if let Some(hash) = progress_hash { observe_live(hash, &event); }
+                if let Some(trace) = trace { trace.record(event); }
             }
             ServerEvent::ModelDownload { progress, active } => {
                 *lock_unpoisoned(&MODEL_DOWNLOAD_PROGRESS) = active.then_some(progress);

@@ -546,6 +546,7 @@ pub(crate) fn build_usdx_song(path: &Path, cache: &CacheDir) -> Result<Song, Nig
         origin: crate::song::SongOrigin::LocalFile,
         no_stems: false,
         lyrics_error: None,
+        lyrics_provider: None,
     };
 
     Ok(song)

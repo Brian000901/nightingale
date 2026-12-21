@@ -29,6 +29,7 @@ const FILES: &[(&str, &str)] = &[
     ("analyze.py", ANALYZE_PY),
     ("server.py", SERVER_PY),
     ("pipeline.py", PIPELINE_PY),
+    ("diagnostics.py", include_str!("../analyzer/diagnostics.py")),
     ("key_detect.py", KEY_DETECT_PY),
     ("stems.py", STEMS_PY),
     ("model_download.py", MODEL_DOWNLOAD_PY),

@@ -7,11 +7,13 @@ import re
 import statistics
 
 import cjk
+from diagnostics import event, timed
 from audio import ALIGNMENT_SAMPLE_RATE, detect_vocal_region, silent_gaps, load_audio
 from analyzer_compat import progress, align_device_for, align_with_fallback, get_align_backend
 from wav2vec2_align import NoAlignmentError
 
 
+@timed("supplied_lyrics_alignment")
 def align_lyrics(
     lyrics_path: str,
     vocals_path: str,
@@ -19,6 +21,7 @@ def align_lyrics(
     language_override: str | None = None,
     pre_align_cleanup=None,
     windows_override=None,
+    detected_language=None,
 ) -> dict:
     """Align pre-existing lyrics to vocals audio using wav2vec2.
 
@@ -83,6 +86,7 @@ def align_lyrics(
 
     from multilingual import needs_multilingual, align_multilingual_lyrics, source_windows
     if needs_multilingual(clean_lines):
+        event("alignment", "multilingual", "selected")
         progress(58, "Multilingual lyrics detected...")
         candidate = source_windows(lyrics_data.get("timed_lyrics"), clean_lines, duration_secs)
         result = align_multilingual_lyrics(clean_lines, audio, vocal_start, vocal_end,
@@ -97,10 +101,13 @@ def align_lyrics(
         progress(58, f"Language override: {language}")
     elif _looks_japanese(clean_lines):
         language = "ja"
+        event("lyrics", "language", "detected_from_script", language=language)
         print("[nightingale:LOG] Japanese kana detected in supplied lyrics", flush=True)
     else:
         progress(58, "Detecting language...")
-        detected = qwen_asr.detect_language(audio, device)
+        detected = detected_language or qwen_asr.detect_language(audio, device)
+        if detected_language:
+            event("asr", "language_probe", "reused", language=detected_language)
         language = _reconcile_script_language(clean_lines, detected)
         if language != detected:
             print(
@@ -126,6 +133,7 @@ def align_lyrics(
                 print(f"[nightingale:LOG] First segment: '{qwen_segments[0]['text'][:100]}'", flush=True)
                 print(f"[nightingale:LOG] Last segment: '{qwen_segments[-1]['text'][:100]}'", flush=True)
             return {"language": language, "segments": qwen_segments, "source": "lyrics"}
+        event("alignment", "qwen", "fallback", reason="No usable Qwen result")
         print(
             "[nightingale:LOG] Qwen lyrics alignment unavailable; falling back to wav2vec2 path",
             flush=True,
@@ -154,6 +162,7 @@ def align_lyrics(
                     pass1_segments, audio, vocal_start, vocal_end, a_device,
                 )
             except Exception as e:
+                event("alignment", "bert_second_pass", "fallback", reason=str(e)[:1000])
                 print(
                     f"[nightingale:LOG] wav2vec2-bert-2pass: pass 2 failed ({e}); "
                     f"using pass 1 (wav2vec2) timing only",
@@ -1228,6 +1237,9 @@ def _map_words_to_lines(
                 cur["end"] = cur["start"]
 
     total_words = sum(len(s["words"]) for s in segments)
+    event("quality", "reference_alignment", "measured", lines=len(segments),
+          words=total_words, interpolated_from_nan=interpolated_drops,
+          unmatched_lyric_words=missed_lyric_words)
     print(
         f"[nightingale:LOG] Lyrics alignment: {len(segments)} lines preserved, "
         f"{total_words} words ({interpolated_drops} interpolated from NaN, "

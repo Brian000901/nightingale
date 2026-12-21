@@ -6,6 +6,7 @@ import unicodedata
 from collections import Counter
 
 import cjk
+from diagnostics import event
 
 
 def _script(char, japanese=False):
@@ -174,6 +175,8 @@ def _corroborate_source_windows(candidate, segments, duration):
     windows = [(max(0.0, start + offset), min(duration, end + offset)) for start, end in candidate]
     if any(end <= start for start, end in windows):
         return None
+    event("quality", "multilingual_source_timeline", "accepted",
+          corroborated_lines=len(consensus), total_lines=len(candidate), offset_seconds=offset)
     print(f"[nightingale:LOG] Multilingual source timeline corroborated by {len(consensus)} "
           f"acoustic lines (offset={offset:+.2f}s)", flush=True)
     return windows
@@ -248,7 +251,9 @@ def _align_candidate_windows(lines, audio, candidate, duration, align, cleanup):
                 observations.append({"start": units[0]["start"], "end": units[-1]["end"], "words": units})
     verified = _corroborate_source_windows(candidate, observations, duration)
     if verified is None:
+        event("alignment", "multilingual_source_timeline", "fallback", reason="Distributed acoustic anchors did not corroborate source times")
         return None
+    event("stage", "whole_song_alignment", "skipped", reason="Verified multilingual source timeline")
     print("[nightingale:LOG] Skipping whole-song alignment after source timeline verification", flush=True)
     return _align_windows(lines, audio, verified, align, cleanup, observations)
 

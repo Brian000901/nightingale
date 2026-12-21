@@ -43,6 +43,7 @@ from analyzer_compat import detect_device, is_oom, set_progress_sink, set_align_
 from audio import set_vocal_threshold_pct
 from model_download import set_download_sink
 from pipeline import run_pipeline
+from diagnostics import set_sink, event
 
 
 def process_song(cmd, device, caption_fallback=None):
@@ -55,6 +56,9 @@ def process_song(cmd, device, caption_fallback=None):
     skip_transcription = bool(cmd.get("skip_transcription", False))
     skip_separation = bool(cmd.get("skip_separation", False))
     detect_instrumental = bool(cmd.get("detect_instrumental", True))
+    event("general", "analyzer_configuration", "configured", device=device,
+          language_override=language_override, separator=separator,
+          align_backend=cmd.get("align_backend", "wav2vec2"))
 
     set_vocal_threshold_pct(cmd.get("vocal_detection_threshold_pct"))
     set_align_backend(cmd.get("align_backend", "wav2vec2"))
@@ -187,6 +191,7 @@ def main():
             if ctype == "quit":
                 break
             if ctype == "analyze":
+                set_sink(lambda payload: _send(wfile, {"type": "diagnostic", "event": payload}))
                 try:
                     def caption_fallback(language):
                         _send(wfile, {"type": "caption_fallback", "language": language})
@@ -213,6 +218,8 @@ def main():
                         kind = "generic"
                     msg = _clip_error(traceback.format_exc())
                     _send(wfile, {"type": "error", "kind": kind, "msg": msg})
+                finally:
+                    set_sink(None)
             else:
                 _send(wfile, {"type": "error", "kind": "generic", "msg": f"Unknown command: {ctype!r}"})
     finally:

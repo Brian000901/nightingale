@@ -633,6 +633,12 @@ class IntegrationTests(unittest.TestCase):
                 self.assertIn("invalid lyric payload", result["lyrics_error"])
                 with patch.object(pipeline, "separate_and_cache", side_effect=RuntimeError("separator failed")):
                     pipeline.run_pipeline("original.mp4", tmp, "separation", "cpu")
+                    with self.assertRaisesRegex(ValueError, "Provided transcript"):
+                        pipeline.run_pipeline("original.mp4", tmp, "missing", "cpu", skip_transcription=True)
+                    (Path(tmp) / "stems_only_transcript.json").write_text(
+                        json.dumps({"source": "lrc", "segments": [{"text": "one line", "start": 0, "end": 1}]}),
+                        encoding="utf-8",
+                    )
                     with self.assertRaisesRegex(RuntimeError, "separator failed"):
                         pipeline.run_pipeline("original.mp4", tmp, "stems_only", "cpu", skip_transcription=True)
                 result = json.loads((Path(tmp) / "separation_transcript.json").read_text())

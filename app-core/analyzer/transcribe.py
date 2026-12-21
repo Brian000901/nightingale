@@ -8,12 +8,14 @@ import unicodedata
 from difflib import SequenceMatcher
 
 import cjk
+from diagnostics import event, timed
 from audio import load_audio, ALIGNMENT_SAMPLE_RATE, detect_vocal_region, highpass_filter, normalize_rms, confidently_instrumental, sparse_vocal_leakage
 from gpu import hard_free_gpu
 from hallucination import is_hallucination, remove_hallucinated_words
 from analyzer_compat import progress, align_with_fallback, get_align_backend
 
 
+@timed("vocal_transcription")
 def transcribe_vocals(
     vocals_path: str,
     original_audio_path: str,
@@ -41,15 +43,20 @@ def transcribe_vocals(
         try:
             original_audio = load_audio(original_audio_path)
             if confidently_instrumental(full_audio, original_audio):
+                event("instrumental", "vocal_energy", "detected")
                 progress(90, "Nearly silent vocal stem; skipping transcription")
                 _discard_unverified_remix(remix_lyrics_path)
                 return {"language": "unknown", "segments": [], "source": "generated", "no_stems": True}
             weak_vocals = sparse_vocal_leakage(full_audio, original_audio)
+            event("instrumental", "vocal_energy", "weak_vocals" if weak_vocals else "vocals_present")
             del original_audio
         except (OSError, RuntimeError) as error:
+            event("instrumental", "vocal_energy", "inconclusive", reason=str(error)[:1000])
             print(f"[nightingale:LOG] Instrumental check inconclusive: {error}", flush=True)
+    if not detect_instrumental:
+        event("instrumental", "vocal_energy", "skipped", reason="Forced transcription")
     progress(56, "Detecting vocal region...")
-    references = []
+    references = None
     if short_edit_references and short_edit_lyrics_output:
         import short_edit
         if os.path.isfile(short_edit_references):
@@ -79,7 +86,7 @@ def transcribe_vocals(
         if checked is not None:
             return checked
     if short_edit_references and short_edit_lyrics_output:
-        if not references:
+        if references is None:
             references = short_edit.wait_for_references(short_edit_references)
             verified = short_edit.verify_recording_excerpt(references, original_audio_path, duration_secs, language_override)
             if verified is not None:
@@ -95,6 +102,7 @@ def transcribe_vocals(
     if weak_vocals and sum(ch.isalnum() for seg in raw_segments
                            if not is_hallucination(seg) and not _nonlexical_vocalization(seg.get("text", ""))
                            for ch in seg.get("text", "")) < 12:
+        event("instrumental", "asr_and_vocal_energy", "detected", reason="Sparse leakage and insufficient recognized vocals")
         print("[nightingale:LOG] No substantial recognized vocals and only sparse stem leakage; using original mix", flush=True)
         return {"language": "unknown", "segments": [], "source": "generated", "no_stems": True}
     result = _build_result_from_raw_segments(
@@ -117,11 +125,12 @@ def _nonlexical_vocalization(text):
 
 
 def _try_short_edit_lyrics(references_path, lyrics_output, raw_segments, full_audio,
-                          language, duration_secs, device, pre_align_cleanup):
+                          language, duration_secs, device, pre_align_cleanup, *, references=None):
     import short_edit
 
     progress(74, "Checking full-version lyrics against recognized vocals...")
-    references = short_edit.wait_for_references(references_path)
+    if references is None:
+        references = short_edit.wait_for_references(references_path)
     if not references:
         return None
     good = _filter_hallucinations(raw_segments, duration_secs)
@@ -138,8 +147,10 @@ def _try_short_edit_lyrics(references_path, lyrics_output, raw_segments, full_au
         seen.add(key)
         match = short_edit.match_reference(lines, good, language)
         if match is None:
+            event("lyrics", "short_edit", "rejected", provider=reference.get("provider"), reason="Reference lyrics did not match recognized vocals")
             continue
         selected, corrected, quality = match
+        event("lyrics", "short_edit", "accepted_for_alignment", provider=reference.get("provider"), matched_lines=len(selected), reference_lines=len(lines), text_match=quality)
         print(f"[nightingale:LOG] Short-edit reference {reference.get('provider', 'unknown')}: "
               f"selected {len(selected)}/{len(lines)} lines, confidence={quality:.0%}", flush=True)
         try:
@@ -164,6 +175,7 @@ def _try_short_edit_lyrics(references_path, lyrics_output, raw_segments, full_au
         except Exception as error:
             # Do not load another alignment model for each alternate provider
             # once acoustics reject the best text. Reuse original ASR instead.
+            event("lyrics", "short_edit", "fallback", provider=reference.get("provider"), reason=str(error)[:1000])
             print(f"[nightingale:LOG] Short-edit alignment failed ({error}); using original ASR", flush=True)
             return None
     print("[nightingale:LOG] No full-version reference matched; using original ASR", flush=True)
@@ -216,6 +228,7 @@ def _try_remix_lyrics(path, raw_segments, duration_secs, vocals_path, device,
         if _remix_words_match(reference.get("lines", []),
                               _filter_hallucinations(raw_segments, duration_secs)):
             from align import align_lyrics
+            event("lyrics", "remix", "accepted_for_alignment", provider=reference.get("lyrics_provider"))
             print("[nightingale:LOG] Original lyrics match remix vocals; realigning without source timings", flush=True)
             result = align_lyrics(path, vocals_path, device, language_override=language_override,
                                   pre_align_cleanup=pre_align_cleanup)
@@ -230,8 +243,10 @@ def _try_remix_lyrics(path, raw_segments, duration_secs, vocals_path, device,
                 result["lyrics_provider"] = provider
                 result["lyrics_variant"] = "remix_original"
             return result
+        event("lyrics", "remix", "rejected", provider=reference.get("lyrics_provider"), reason="Original lyric text differs from ASR")
         print("[nightingale:LOG] Original lyrics do not match remix vocals; using existing ASR", flush=True)
     except Exception as error:
+        event("lyrics", "remix", "fallback", provider=reference.get("lyrics_provider"), reason=str(error)[:1000])
         print(f"[nightingale:LOG] Remix lyric verification/alignment failed: {error}; using existing ASR", flush=True)
     _discard_unverified_remix(path)
     return None
@@ -1018,6 +1033,7 @@ def _interpolate_words(output_segments: list[dict]) -> list[dict]:
                 word_entry["estimated"] = True
             all_words.append(word_entry)
 
+    event("quality", "alignment_word_stats", "measured", aligned=total_aligned, interpolated=total_interpolated, total=len(all_words))
     print(f"[nightingale:LOG] Word stats: {total_aligned} aligned, {total_interpolated} interpolated, {len(all_words)} total", flush=True)
     return all_words
 

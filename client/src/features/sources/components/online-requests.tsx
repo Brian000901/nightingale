@@ -10,13 +10,16 @@ import { analysisStageLabel } from '@/features/library/lib/analysis-stage';
 import { ONLINE_REQUESTS } from '@/shared/query-keys';
 import { OnlineDownloadProgress } from './online-download-progress';
 import type { OnlineImportProgress } from '@/types/OnlineImportProgress';
+import type { AnalysisLive } from '@/types/AnalysisLive';
 
-type OnlineRequest = { id: string; url: string; title: string | null; status: 'queued' | 'downloading' | 'waiting_analysis' | 'analyzing' | 'failed'; canRemove: boolean; instrumental?: boolean; errorCode?: string | null; analysisProgress?: number | null; downloadProgress?: OnlineImportProgress | null };
+type OnlineRequest = { id: string; url: string; title: string | null; status: 'queued' | 'downloading' | 'waiting_analysis' | 'analyzing' | 'failed'; canRemove: boolean; instrumental?: boolean; errorCode?: string | null; analysisProgress?: number | null; analysisLive?: AnalysisLive | null; downloadProgress?: OnlineImportProgress | null };
 function onlineRequestStatus(request: OnlineRequest): string {
   if (request.status === 'analyzing') {
-    return analysisStageLabel(request.analysisProgress);
+    return analysisStageLabel(request.analysisProgress, request.analysisLive);
   }
   if (request.status === 'failed' && request.errorCode) {
+    if (request.errorCode === 'analysis_failed') return t('analysis.details.failed');
+    if (request.errorCode === 'analysis_cancelled') return t('analysis.details.cancelled');
     const error = parseOnlineImportError(`[${request.errorCode}]`, null);
     if (error.code !== 'unknown') return t(error.titleKey);
   }

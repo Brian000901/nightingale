@@ -49,7 +49,7 @@ fn is_song_artifact(name: &str, hash: &str) -> bool {
     let Some(suffix) = name.strip_prefix(hash).and_then(|name| name.strip_prefix('_')) else {
         return false;
     };
-    matches!(suffix, "transcript.json" | "lyrics.json" | "instrumental.mp3" | "vocals.mp3" | "instrumental.ogg" | "vocals.ogg" | "cover.jpg" | "cover.png" | "cover.webp")
+    matches!(suffix, "transcript.json" | "lyrics.json" | "analysis.json" | "instrumental.mp3" | "vocals.mp3" | "instrumental.ogg" | "vocals.ogg" | "cover.jpg" | "cover.png" | "cover.webp")
         || (suffix.starts_with("transcript_") && suffix.ends_with(".json"))
         || ((suffix.starts_with("instrumental_") || suffix.starts_with("vocals_")) && suffix.ends_with(".mp3"))
 }

@@ -20,6 +20,7 @@ import { GripVerticalIcon, Trash2Icon } from 'lucide-react';
 
 import type { PlaybackQueueEntry } from '@/bridge/playback-queue';
 import { AlbumArt } from '@/features/library/components/song/album-art';
+import { songAnalysisLabel } from '@/features/library/lib/analysis-stage';
 import { t } from '@/i18n';
 import { Button } from '@/shared/components/ui/button';
 import { cn } from '@/shared/utils/cn';
@@ -98,6 +99,9 @@ function QueueItem({ entry, index, disabled, onRemove, dragFromRow, readOnly, al
           ) : null}
         </div>
         <p className="truncate text-xs text-muted-foreground">{entry.song.artist || '—'}{entry.instrumental ? ` · ${t('onlineSearch.instrumental')}` : ''}</p>
+        <p className="truncate text-xs text-muted-foreground">{entry.instrumental
+          ? `${t('library.songStatus.ready')} · ${t('analysis.result.instrumental')}`
+          : songAnalysisLabel(entry.song, entry.analysisStatus ?? undefined, entry.analysisLive ?? undefined)}</p>
       </div>
       {!allowRemove ? null : (
         <Button

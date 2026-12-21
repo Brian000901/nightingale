@@ -401,7 +401,7 @@ async fn dispatch_inner(state: CommandState, name: &str, payload: Value, owner: 
             let active = queue.entries.iter().find_map(|(hash, status)| {
                 if let app_core::QueuedStatus::Analyzing(percent) = status {
                     let title = SongsStore::load_by_hash(hash, None).map(|song| song.title);
-                    Some(json!({"title": title, "percent": (*percent).min(100)}))
+                    Some(json!({"title": title, "percent": (*percent).min(100), "live": queue.live.get(hash)}))
                 } else {
                     None
                 }
@@ -551,7 +551,28 @@ async fn dispatch_inner(state: CommandState, name: &str, payload: Value, owner: 
         "release_playback_song" => online_queue::change_playback_lease(&state, payload, true),
         "load_playback_queue" => {
             let entries = state.playback_queue.entries().map_err(ApiError::internal)?;
-            Ok(serde_json::to_value(entries).map_err(serde_err)?)
+            let hashes = entries.iter().map(|entry| entry.song.file_hash.clone()).collect::<Vec<_>>();
+            let songs = SongsStore::load_by_hashes(&hashes);
+            let analysis = AnalysisQueue::load();
+            let mut result = Vec::with_capacity(entries.len());
+            for mut entry in entries {
+                if let Some(song) = songs.iter().find(|song| song.file_hash == entry.song.file_hash
+                    && song.source_id == entry.song.source_id) {
+                    entry.song = song.clone();
+                }
+                let hash = entry.song.file_hash.clone();
+                let mut value = serde_json::to_value(entry).map_err(serde_err)?;
+                // The public queue only needs a status flag; the failure
+                // message and complete diagnostic history stay admin-only.
+                let status = analysis.entries.get(&hash).map(|status| match status {
+                    app_core::QueuedStatus::Failed(_) => app_core::QueuedStatus::Failed(String::new()),
+                    other => other.clone(),
+                });
+                value["analysisStatus"] = serde_json::to_value(status).map_err(serde_err)?;
+                value["analysisLive"] = serde_json::to_value(analysis.live.get(&hash)).map_err(serde_err)?;
+                result.push(value);
+            }
+            Ok(Value::Array(result))
         }
         "add_playback_queue_entry" => {
             #[derive(Deserialize)]
@@ -856,6 +877,13 @@ async fn dispatch_inner(state: CommandState, name: &str, payload: Value, owner: 
             )
         }
         "load_songs_meta" => Ok(serde_json::to_value(SongsStore::load_meta()).map_err(serde_err)?),
+        "load_analysis_diagnostics" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Args { file_hash: String }
+            let args: Args = deserialize(payload)?;
+            Ok(app_core::load_analysis_diagnostics(&args.file_hash).unwrap_or(Value::Null))
+        }
         "load_analysis_queue" => {
             Ok(serde_json::to_value(AnalysisQueue::load()).map_err(serde_err)?)
         }
@@ -1420,6 +1448,7 @@ mod room_permission_tests {
         assert!(user_command_allowed("load_playback_progress"));
         assert!(user_command_allowed("load_room_analysis_progress"));
         assert!(!user_command_allowed("load_analysis_queue"));
+        assert!(!user_command_allowed("load_analysis_diagnostics"));
         assert!(user_command_allowed("search_online_videos"));
         for command in ["clear_playback_queue", "move_playback_queue_entry", "request_playback_control", "reserve_playback_song", "renew_playback_song", "release_playback_song", "load_remote_admin_settings", "patch_remote_admin_settings", "remove_remote_background", "enqueue", "cancel_analysis", "reanalyze_full", "save_lyrics", "trigger_scan", "create_profile", "delete_profile", "save_config", "select_remote_background", "load_config", "import_online_song", "online_auth_get_overview", "online_auth_set_browser", "online_auth_import_cookies_text", "online_auth_bilibili_qr_start", "ensure_tool", "set_tool_override_path"] {
             assert!(!user_command_allowed(command));

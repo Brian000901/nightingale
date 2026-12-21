@@ -5,6 +5,7 @@ import statistics
 from difflib import SequenceMatcher
 import unicodedata
 
+from diagnostics import event, timed
 import cjk
 from audio import ALIGNMENT_SAMPLE_RATE, load_audio
 from analyzer_compat import align_device_for, align_with_fallback, progress
@@ -388,11 +389,13 @@ def _provider_line_offset(segments, audio, language, device, cleanup):
     if len(consensus) < required or consensus[-1][0] - consensus[0][0] < duration * 0.35:
         return None
     offset = statistics.median(item[1] for item in consensus)
+    event("quality", "provider_anchor_consensus", "accepted", matched=len(consensus), attempted=len(candidates), offset_seconds=offset)
     print(f"[nightingale:LOG] Provider lyric timing corroborated by {len(consensus)}/{len(candidates)} "
           f"acoustic anchors (offset={offset:+.2f}s)", flush=True)
     return offset
 
 
+@timed("provider_line_verification")
 def calibrate_line_windows(payload, vocals_path, device, language_override=None, pre_align_cleanup=None, expected_lines=None):
     """Corroborate external lyric sources with distributed acoustic anchors."""
     if not isinstance(payload, dict) or payload.get("format") != "provider_line_windows":
@@ -434,6 +437,7 @@ def calibrate_line_windows(payload, vocals_path, device, language_override=None,
         return None
 
 
+@timed("provider_word_verification")
 def try_timed_lyrics(payload, vocals_path, device, language_override=None, pre_align_cleanup=None, expected_lines=None):
     if isinstance(payload, dict) and payload.get("format") in ("youtube_cc", "youtube_cc_lines"):
         audio = load_audio(vocals_path)
@@ -477,6 +481,7 @@ def try_timed_lyrics(payload, vocals_path, device, language_override=None, pre_a
             if cjk.is_supported_lang(language) and (language != "ja" or any(
                     "ぁ" <= c <= "ヶ" or cjk._is_kanji(c) for c in segment["text"])):
                 cjk.attach_reading(segment["words"], language, line=segment["text"])
+        event("lyrics", "provider_word_timing", "accepted", offset_seconds=offset)
         progress(90, f"Provider word timings verified ({offset:+.2f}s offset)")
         return {"language": language, "segments": segments, "source": "lyrics"}
     except Exception as error:

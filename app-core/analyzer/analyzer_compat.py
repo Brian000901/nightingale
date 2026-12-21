@@ -1,6 +1,7 @@
 """PyTorch / device compatibility helpers for Nightingale analyzer."""
 
 import torch
+from diagnostics import event, timed
 
 from gpu import hard_free_gpu, log_vram, reset_peak_stats, vram_snapshot, gpu_model
 
@@ -66,6 +67,7 @@ def free_gpu():
     hard_free_gpu()
 
 
+@timed("forced_alignment")
 def _run_align(raw_segments, audio, language, device, model_name=None):
     from wav2vec2_align import align
     if get_align_backend() == "whisperx":
@@ -74,9 +76,11 @@ def _run_align(raw_segments, audio, language, device, model_name=None):
         try:
             import whisperx
         except Exception as e:
+            event("alignment", "whisperx", "fallback", reason=str(e)[:1000])
             print(f"[nightingale:LOG] WhisperX unavailable ({e}); using direct wav2vec2 Viterbi", flush=True)
         else:
             try:
+                event("alignment", "whisperx", "started", device=device, language=language, model=model_name)
                 with gpu_model(f"whisperx:{model_name or language}:{device}") as held:
                     progress(80, "Loading WhisperX alignment model...")
                     align_model, metadata = whisperx.load_align_model(
@@ -87,7 +91,9 @@ def _run_align(raw_segments, audio, language, device, model_name=None):
             except Exception as e:
                 if is_oom(e):
                     raise
+                event("alignment", "whisperx", "fallback", reason=str(e)[:1000])
                 print(f"[nightingale:LOG] WhisperX failed ({e}); using direct wav2vec2 Viterbi", flush=True)
+    event("alignment", "wav2vec2", "started", device=device, language=language, model=model_name)
     return align(raw_segments, audio, language, device, model_name,
                  algorithm="viterbi" if get_align_backend() == "whisperx" else "auto")
 
@@ -103,6 +109,7 @@ def align_with_fallback(raw_segments, audio, language, device, pre_align_cleanup
     except Exception as e:
         if not is_oom(e):
             raise
+        event("alignment", "fallback", "retry", reason="GPU out of memory", device=device)
         log_vram("oom:align_attempt1")
 
     if pre_align_cleanup:
