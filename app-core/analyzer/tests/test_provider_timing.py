@@ -187,6 +187,36 @@ lines:
         self.assertTrue(result["segments"][0]["words"][0]["estimated"])
         self.assertEqual(result["segments"][1]["words"], payload["data"][1]["words"])
 
+    def test_native_concurrent_captions_keep_text_windows_and_deduplicate(self):
+        data = [
+            {"text": "Original lyric", "start": 2., "end": 10.},
+            {"text": "Original lyric", "start": 2., "end": 10., "words": [
+                {"word": "Original", "start": 2., "end": 4.},
+                {"word": "lyric", "start": 4., "end": 10.}]},
+            {"text": "Original lyric", "start": 2., "end": 10., "words": [
+                {"word": "Original", "start": 3., "end": 5.},
+                {"word": "lyric", "start": 5., "end": 10.}]},
+            {"text": "Translation", "start": 2., "end": 5.},
+            {"text": "Echo", "start": 6., "end": 8.},
+        ]
+        result = timing.native_youtube_captions({"format": "youtube_cc_lines", "duration": 20., "data": data},
+                                                [cue["text"] for cue in data], 20.)
+        self.assertEqual([(s["text"], s["start"], s["end"]) for s in result["segments"]],
+                         [("Original lyric", 2., 10.), ("Original lyric", 2., 10.),
+                          ("Translation", 2., 5.), ("Echo", 6., 8.)])
+        self.assertEqual(result["segments"][0]["words"], data[1]["words"])
+        self.assertEqual(result["segments"][1]["words"], data[2]["words"])
+        self.assertTrue(result["segments"][2]["words"][0]["estimated"])
+
+    def test_external_word_timing_allows_overlaps_but_not_invalid_words(self):
+        payload = {"format": "yrc", "data":
+                   "[1000,5000](1000,2000,0)Original (3000,3000,0)line\n"
+                   "[2000,2000](2000,1000,0)Second (3000,1000,0)line"}
+        parsed = timing.parse_timing(payload)
+        self.assertEqual([(s["start"], s["end"]) for s in parsed], [(1., 6.), (2., 4.)])
+        payload["data"] = payload["data"].replace("(3000,1000,0)", "(2500,1000,0)")
+        self.assertIsNone(timing.parse_timing(payload))
+
     def test_provider_line_timing_uses_distributed_anchors_when_intro_is_noisy(self):
         data = [{"text": f"Test lyric line {index}", "start": start, "end": start + 2.5}
                 for index, start in enumerate((1.0, 5.0, 9.0, 13.0, 17.0))]

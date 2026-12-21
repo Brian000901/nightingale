@@ -36,6 +36,7 @@ const FILES: &[(&str, &str)] = &[
     ("transcribe.py", TRANSCRIBE_PY),
     ("short_edit.py", SHORT_EDIT_PY),
     ("provider_timing.py", PROVIDER_TIMING_PY),
+    ("cue_windows.py", include_str!("../analyzer/cue_windows.py")),
     ("qwen_asr.py", QWEN_ASR_PY),
     ("align.py", ALIGN_PY),
     ("qwen_align.py", QWEN_ALIGN_PY),

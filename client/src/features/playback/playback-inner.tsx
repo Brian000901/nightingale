@@ -48,7 +48,7 @@ import {
 } from '@/features/playback/providers';
 import { usePlaybackStartupState } from '@/features/playback/providers/playback-startup-context';
 import { romanizationEnabled } from '@/features/playback/utils/romanization';
-import { findCurrentSegment } from '@/features/playback/utils/lyrics-gap';
+import { selectPlaybackCues } from '@/features/playback/utils/cue-timeline';
 import { t } from '@/i18n';
 import type { AppConfig } from '@/types/AppConfig';
 import type { Song } from '@/types/Song';
@@ -163,7 +163,15 @@ function PlaybackLayout({
   // read live, everything else follows the host providers directly.
   const readProgress = (): PlaybackProgress => {
     const position = Math.max(0, getCurrentTime());
-    const line = segments.length > 0 ? findCurrentSegment(segments, position, 0) : -1;
+    const selection = segments.length > 0 ? selectPlaybackCues(segments, position, 0) : null;
+    let previous = (selection?.index ?? 0) - 1;
+    while (
+      selection &&
+      previous >= 0 &&
+      segments[previous].start === segments[selection.index].start
+    ) {
+      previous--;
+    }
 
     return {
       active: true,
@@ -176,10 +184,10 @@ function PlaybackLayout({
       durationMs: Math.round(duration * 1000),
       skipIntro: segments.length > 0 && position < transcript.firstSegmentStart - transcript.introSkipLeadSec,
       skipOutro: segments.length > 0 && !result.open && position > transcript.lastSegmentEnd + 1,
-      previousLineMs: line > 0 ? Math.round(segments[line - 1].start * 1000) : null,
+      previousLineMs: previous >= 0 ? Math.round(segments[previous].start * 1000) : null,
       nextLineMs:
-        line >= 0 && line < segments.length - 1
-          ? Math.round(segments[line + 1].start * 1000)
+        selection && selection.nextIndex < segments.length
+          ? Math.round(segments[selection.nextIndex].start * 1000)
           : null,
     };
   };

@@ -5,6 +5,8 @@
 
 import type { Segment } from '@/types/Transcript';
 
+import { overlappingCueIndices } from './cue-timeline';
+
 /** Seconds before the first lyric that "Skip intro" still applies (keyboard + HUD). */
 export const INTRO_SKIP_LEAD_SEC = 3;
 
@@ -19,8 +21,9 @@ export function splitLongSegments(
   maxWords: number = DEFAULT_CHUNK_WORDS,
 ): Segment[] {
   const result: Segment[] = [];
-  for (const seg of segments) {
-    if (seg.words.length <= maxWords) {
+  const overlapping = overlappingCueIndices(segments);
+  for (const [index, seg] of segments.entries()) {
+    if (seg.words.length <= maxWords || overlapping.has(index)) {
       result.push(seg);
       continue;
     }

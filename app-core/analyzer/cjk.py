@@ -232,9 +232,6 @@ def tokenize_japanese_with_reading(text: str, spans=()) -> list[tuple[str, str]]
             continue
         surface = text[start:start + len(surface)]
         kana = "".join(frags[start:start + len(surface)])
-        if not kana:
-            out.append((surface, ""))
-            continue
         hira = _katakana_to_hiragana(kana)
         # Keep hiragana + long-mark only; slplab vocab is hiragana-based and
         # anything else (kanji that slipped through, latin, digits) would be
@@ -243,7 +240,14 @@ def tokenize_japanese_with_reading(text: str, spans=()) -> list[tuple[str, str]]
             ch for ch in hira
             if "ぁ" <= ch <= "ゖ" or ch == "ー"
         )
-        out.append((surface, hira_only))
+        # UniDic can split an unknown iteration compound into a kanji
+        # morpheme and a standalone mark. Its contextual reading belongs to
+        # the entire compound, just like a dictionary-known compound.
+        if surface.startswith("々") and out and start > 0 and _is_kanji(text[start - 1]):
+            previous, previous_reading = out[-1]
+            out[-1] = (previous + surface, previous_reading + hira_only)
+        else:
+            out.append((surface, hira_only))
     return out
 
 
@@ -407,6 +411,40 @@ def _japanese_char_kana(text: str, spans=()) -> list[str]:
                     frags[start + r_start + j] = ch
             else:
                 frags[start + r_start] = next(groups)
+    # An iteration mark with no dictionary reading must be resolved with
+    # its preceding written character and word context. Known compounds
+    # already have their UniDic reading (including rendaku and irregular
+    # readings), so only recover unknown iteration morphemes here.
+    recovered_end = -1
+    for i, (start, morpheme) in enumerate(tagged):
+        surface = morpheme.surface
+        if start < 0 or start < recovered_end or "々" not in surface or _morpheme_kana(morpheme):
+            continue
+        first = start
+        if surface.startswith("々") and i > 0 and start > 0 and _is_kanji(text[start - 1]):
+            previous_start, previous = tagged[i - 1]
+            if previous_start >= 0 and previous_start + len(previous.surface) == start:
+                first = previous_start
+        end = start + len(surface)
+        while end < len(text) and text[end] == "々":
+            end += 1
+        original = text[first:end]
+        expanded = ""
+        for char in original:
+            expanded += expanded[-1] if char == "々" and expanded and _is_kanji(expanded[-1]) else char
+        if expanded == original or "々" in expanded:
+            continue
+        try:
+            # Try the original spelling first, then expand the *orthography*
+            # and let the dictionary choose the reading of the whole span.
+            for spelling in (original, expanded):
+                kana = _katakana_to_hiragana("".join(item.get("hira", "") for item in _get_pykakasi().convert(spelling)))
+                if kana and _is_kana_reading(kana):
+                    frags[first:end] = [kana] + [""] * (end - first - 1)
+                    recovered_end = end
+                    break
+        except Exception:
+            pass
     return _apply_reading_spans(frags, _compound_spans(text) + list(spans))
 
 

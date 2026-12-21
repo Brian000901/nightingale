@@ -7,16 +7,17 @@ import {
 } from '@/features/playback/providers';
 import {
   BUBBLE_COUNTDOWN_SEC,
-  findCurrentSegment,
   GAP_THRESHOLD_SEC,
   LYRICS_LEAD,
   SEGMENT_LINGER,
   WORD_HIGHLIGHT_LEAD,
 } from '@/features/playback/utils/lyrics-gap';
-import { cn } from '@/shared/utils/cn';
 import { romanizationEnabled } from '@/features/playback/utils/romanization';
+import { cn } from '@/shared/utils/cn';
 import type { AppConfig } from '@/types/AppConfig';
 import type { Segment, Word } from '@/types/Transcript';
+
+import { selectPlaybackCues, previousCueEnd } from '../utils/cue-timeline';
 
 type WordStyle = {
   rgb: string;
@@ -122,7 +123,15 @@ type WordTokenProps = {
   style: WordStyle;
 };
 
-function WordToken({ word, hasReading, reading, isLast, readingClass, refSetter, style }: WordTokenProps) {
+function WordToken({
+  word,
+  hasReading,
+  reading,
+  isLast,
+  readingClass,
+  refSetter,
+  style,
+}: WordTokenProps) {
   return (
     <span
       ref={refSetter}
@@ -192,17 +201,19 @@ type SegmentVisibility = {
 };
 
 const segmentEdges = (segments: readonly Segment[], index: number) => ({
-  gapBefore: index === 0 ? segments[index].start : segments[index].start - segments[index - 1].end,
-  nextStart: index + 1 < segments.length ? segments[index + 1].start : Infinity,
+  gapBefore:
+    index === 0 ? segments[index].start : segments[index].start - previousCueEnd(segments, index),
 });
 
 function segmentVisibility(
   segments: readonly Segment[],
   index: number,
   time: number,
+  nextIndex: number,
 ): SegmentVisibility {
   const segment = segments[index];
-  const { gapBefore, nextStart } = segmentEdges(segments, index);
+  const { gapBefore } = segmentEdges(segments, index);
+  const nextStart = segments[nextIndex]?.start ?? Infinity;
   const timeUntil = segment.start - time;
   const isActive = time >= segment.start - LYRICS_LEAD && time <= segment.end + SEGMENT_LINGER;
   const showCountdown =
@@ -211,7 +222,7 @@ function segmentVisibility(
     time > segment.end + SEGMENT_LINGER && nextStart - segment.end < GAP_THRESHOLD_SEC;
   const showCurrent = isActive || showCountdown || bridgeShortGap;
   const nextIsContinuous =
-    index + 1 < segments.length && nextStart - segment.end < GAP_THRESHOLD_SEC;
+    nextIndex < segments.length && nextStart - segment.end < GAP_THRESHOLD_SEC;
   const inLongGap = gapBefore >= GAP_THRESHOLD_SEC && timeUntil > LYRICS_LEAD;
   const showNext = [showCurrent, nextIsContinuous, !inLongGap || showCountdown].every(Boolean);
 
@@ -240,6 +251,10 @@ const lyricPositions = (props: LyricsDisplayProps) => ({
   horizontal: props.horizontalPosition ?? 'center',
 });
 
+function selectionKey(value: ReturnType<typeof selectPlaybackCues>) {
+  return `${value.index}:${value.indices.join(',')}:${value.nextIndex}`;
+}
+
 function LyricsDisplayImpl(props: LyricsDisplayProps) {
   const { segments, showRomanization } = props;
   const { vertical, horizontal } = lyricPositions(props);
@@ -250,15 +265,14 @@ function LyricsDisplayImpl(props: LyricsDisplayProps) {
   const { subscribe, getCurrentTime } = usePlaybackTransportActions();
   const animate = isPlaying && !paused;
 
-  const [segIdx, setSegIdx] = useState(() =>
-    segments.length === 0 ? 0 : findCurrentSegment(segments, getCurrentTime(), 0),
+  const [selection, setSelection] = useState(() =>
+    selectPlaybackCues(segments, getCurrentTime(), 0),
   );
-
-  const hintRef = useRef(0);
-  const renderedIdxRef = useRef(segIdx);
-  const appliedIdxRef = useRef<number | null>(null);
+  const hintRef = useRef(selection.index);
+  const renderedSelectionRef = useRef(selectionKey(selection));
+  const pendingSelectionRef = useRef(renderedSelectionRef.current);
   const applyRef = useRef<((time: number) => void) | null>(null);
-  const wordRefs = useRef<(HTMLSpanElement | null)[]>([]);
+  const wordRefs = useRef(new Map<number, (HTMLSpanElement | null)[]>());
   const countdownRef = useRef<HTMLSpanElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const nextContainerRef = useRef<HTMLDivElement>(null);
@@ -272,18 +286,18 @@ function LyricsDisplayImpl(props: LyricsDisplayProps) {
     let cancelled = false;
 
     const apply = (time: number) => {
-      const idx = findCurrentSegment(segments, time, hintRef.current);
-      if (idx !== hintRef.current) {
-        hintRef.current = idx;
-        setSegIdx(idx);
+      const current = selectPlaybackCues(segments, time, hintRef.current);
+      const idx = current.index;
+      hintRef.current = idx;
+      const key = selectionKey(current);
+      if (key !== pendingSelectionRef.current) {
+        pendingSelectionRef.current = key;
+        setSelection(current);
       }
+      // Wait for React to commit the selected cues before updating their DOM.
+      if (key !== renderedSelectionRef.current) return;
 
-      // Wait for React to render the new segment before mutating its visibility.
-      if (idx !== renderedIdxRef.current) {
-        return;
-      }
-
-      const visibility = segmentVisibility(segments, idx, time);
+      const visibility = segmentVisibility(segments, idx, time, current.nextIndex);
 
       if (containerRef.current) {
         containerRef.current.style.display = visibility.showCurrent ? '' : 'none';
@@ -295,13 +309,16 @@ function LyricsDisplayImpl(props: LyricsDisplayProps) {
       updateCountdown(countdownRef.current, visibility.showCountdown, visibility.timeUntil);
       // Bridged finished lines are past every word's end, so treating them as
       // active keeps the already-sung colors instead of dropping to unsung.
-      updateWordSpans(
-        wordRefs.current,
-        visibility.segment.words,
-        time,
-        visibility.isActive || visibility.bridgeShortGap,
-      );
-      appliedIdxRef.current = idx;
+      for (const index of current.indices) {
+        const cue = segments[index];
+        updateWordSpans(
+          wordRefs.current.get(index) ?? [],
+          cue.words,
+          time,
+          (time >= cue.start - LYRICS_LEAD && time <= cue.end + SEGMENT_LINGER) ||
+            (index === idx && visibility.bridgeShortGap),
+        );
+      }
     };
 
     applyRef.current = apply;
@@ -311,7 +328,6 @@ function LyricsDisplayImpl(props: LyricsDisplayProps) {
       cancelAnimationFrame(raf);
       if (applyRef.current === apply) {
         applyRef.current = null;
-        appliedIdxRef.current = null;
       }
     };
 
@@ -339,23 +355,22 @@ function LyricsDisplayImpl(props: LyricsDisplayProps) {
 
   // Synchronize visibility with the committed segment before paint.
   useLayoutEffect(() => {
-    renderedIdxRef.current = segIdx;
-    if (appliedIdxRef.current !== segIdx) {
-      applyRef.current?.(getCurrentTime());
-    }
-  }, [segIdx, getCurrentTime]);
+    renderedSelectionRef.current = selectionKey(selection);
+    applyRef.current?.(getCurrentTime());
+  }, [selection, getCurrentTime]);
 
   if (segments.length === 0) {
     return null;
   }
 
-  const seg = segments[segIdx];
-  const nextSeg = segIdx + 1 < segments.length ? segments[segIdx + 1] : null;
+  const nextSeg = segments[selection.nextIndex] ?? null;
 
-  const visibleReading = (word: Word) => showRomanization && hasReading(word)
-    && (!word.language || romanizationEnabled(word.language, props.romanizationSettings))
-    ? word.reading : undefined;
-  const segHasReading = seg.words.some((word) => visibleReading(word) !== undefined);
+  const visibleReading = (word: Word) =>
+    showRomanization &&
+    hasReading(word) &&
+    (!word.language || romanizationEnabled(word.language, props.romanizationSettings))
+      ? word.reading
+      : undefined;
   const nextHasReading = nextSeg?.words.some((word) => visibleReading(word) !== undefined) ?? false;
 
   return (
@@ -372,32 +387,43 @@ function LyricsDisplayImpl(props: LyricsDisplayProps) {
         style={{ display: 'none' }}
       >
         <span ref={countdownRef} className={COUNTDOWN_CLASS} style={{ display: 'none' }} />
-        {seg.words.length > 0 && (
-          <p
-            className={lineClass(
-              segHasReading,
-              'leading-tight font-bold',
-              'gap-x-3 gap-y-1',
-              horizontal,
-            )}
-            style={{ fontSize: currentFontSize }}
-          >
-            {seg.words.map((word, wi) => (
-              <WordToken
-                key={wordKey(word)}
-                word={word}
-                hasReading={segHasReading}
-                reading={visibleReading(word)}
-                isLast={wi === seg.words.length - 1}
-                readingClass="text-[0.4em]"
-                refSetter={(el) => {
-                  wordRefs.current[wi] = el;
-                }}
-                style={STYLES.unsung}
-              />
-            ))}
-          </p>
-        )}
+        {selection.indices.map((index) => {
+          const seg = segments[index];
+          if (!seg?.words.length) return null;
+          const segHasReading = seg.words.some((word) => visibleReading(word) !== undefined);
+          return (
+            <p
+              key={index}
+              className={lineClass(
+                segHasReading,
+                'leading-tight font-bold',
+                'gap-x-3 gap-y-1',
+                horizontal,
+              )}
+              style={{ fontSize: currentFontSize }}
+            >
+              {seg.words.map((word, wi) => (
+                <WordToken
+                  key={wordKey(word)}
+                  word={word}
+                  hasReading={segHasReading}
+                  reading={visibleReading(word)}
+                  isLast={wi === seg.words.length - 1}
+                  readingClass="text-[0.4em]"
+                  refSetter={(el) => {
+                    let refs = wordRefs.current.get(index);
+                    if (!refs) {
+                      refs = [];
+                      wordRefs.current.set(index, refs);
+                    }
+                    refs[wi] = el;
+                  }}
+                  style={STYLES.unsung}
+                />
+              ))}
+            </p>
+          );
+        })}
       </div>
 
       {nextSeg && (

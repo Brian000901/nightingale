@@ -184,14 +184,20 @@ def _corroborate_source_windows(candidate, segments, duration):
 
 def _align_windows(lines, audio, windows, align, cleanup, outputs=None):
     if outputs is None:
-        raw = [{"text": _alignment_text(line), "start": start, "end": end}
-               for line, (start, end) in zip(lines, windows)]
+        from cue_windows import overlapping_indices
+        overlapping = overlapping_indices(windows)
+        indices = [i for i in range(len(lines)) if i not in overlapping]
+        raw = [{"text": _alignment_text(lines[i]), "start": windows[i][0], "end": windows[i][1]}
+               for i in indices]
+        outputs = [{} for _ in lines]
         try:
-            result = align(raw, audio, None, cleanup)
-            outputs = result.get("segments", [])
+            result = align(raw, audio, None, cleanup) if raw else {}
+            aligned = result.get("segments", [])
+            if len(aligned) == len(indices):
+                for i, output in zip(indices, aligned):
+                    outputs[i] = output
         except Exception as error:
             print(f"[nightingale:LOG] Multilingual word alignment unavailable: {error}; preserving verified line times", flush=True)
-            outputs = []
     if len(outputs) != len(lines):
         outputs = [{} for _ in lines]
     return [_line_from_units(line, output.get("words", []), *window)
@@ -220,13 +226,25 @@ def _group_units(lines, units):
 
 def _align_candidate_windows(lines, audio, candidate, duration, align, cleanup):
     """Align bounded groups of nearby lines, then verify the source timeline."""
+    from cue_windows import overlapping_indices
+    overlapping = overlapping_indices(candidate)
     groups = []
-    first = 0
-    for index in range(1, len(lines)):
-        if candidate[index][1] - candidate[first][0] > 24 or candidate[index][0] - candidate[index - 1][1] > 3:
+    first = None
+    for index in range(len(lines)):
+        if index in overlapping:
+            if first is not None:
+                groups.append((first, index))
+                first = None
+            continue
+        if first is None:
+            first = index
+        elif candidate[index][1] - candidate[first][0] > 24 or candidate[index][0] - candidate[index - 1][1] > 3:
             groups.append((first, index))
             first = index
-    groups.append((first, len(lines)))
+    if first is not None:
+        groups.append((first, len(lines)))
+    if not groups:
+        return None
     raw = [{"text": "\n".join(_alignment_text(line) for line in lines[first:last]),
             "start": max(0.0, candidate[first][0] - 1.5),
             "end": min(duration, candidate[last - 1][1] + 1.5)} for first, last in groups]
@@ -237,18 +255,18 @@ def _align_candidate_windows(lines, audio, candidate, duration, align, cleanup):
         return None
     if len(outputs) != len(groups):
         return None
-    observations = []
+    observations = [{"start": 0.0, "end": 0.0, "words": []} for _ in lines]
     for (first, last), output in zip(groups, outputs):
         grouped = _group_units(lines[first:last], output.get("words", []))
         if grouped is None:
             grouped = [[] for _ in range(first, last)]
-        for units in grouped:
+        for i, units in enumerate(grouped, first):
             usable = (units and all(isinstance(word.get("start"), (int, float)) and isinstance(word.get("end"), (int, float))
                                     and math.isfinite(word["start"] + word["end"]) for word in units))
             if not usable or units[-1]["end"] - units[0]["start"] < min(0.1 * len(units), 0.5):
-                observations.append({"start": 0.0, "end": 0.0, "words": []})
+                continue
             else:
-                observations.append({"start": units[0]["start"], "end": units[-1]["end"], "words": units})
+                observations[i] = {"start": units[0]["start"], "end": units[-1]["end"], "words": units}
     verified = _corroborate_source_windows(candidate, observations, duration)
     if verified is None:
         event("alignment", "multilingual_source_timeline", "fallback", reason="Distributed acoustic anchors did not corroborate source times")
@@ -272,6 +290,10 @@ def align_multilingual_lyrics(lines, audio, vocal_start, vocal_end, line_windows
                                             qwen_align_with_cpu_fallback, cleanup)
                     if candidate_windows is not None else None)
     if segments is None:
+        from cue_windows import overlapping_indices
+        if candidate_windows is not None and overlapping_indices(candidate_windows):
+            from wav2vec2_align import NoAlignmentError
+            raise NoAlignmentError("Overlapping lyric cues have unverified source timing")
         # Without provider timings, derive the per-line boundaries from a
         # single acoustic pass and require that all source characters survived.
         raw = [{"text": "\n".join(_alignment_text(line) for line in lines),

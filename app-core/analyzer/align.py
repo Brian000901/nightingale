@@ -85,6 +85,7 @@ def align_lyrics(
     a_device = align_device_for(device)
 
     from multilingual import needs_multilingual, align_multilingual_lyrics, source_windows
+    from cue_windows import overlapping_indices
     if needs_multilingual(clean_lines):
         event("alignment", "multilingual", "selected")
         progress(58, "Multilingual lyrics detected...")
@@ -93,6 +94,13 @@ def align_lyrics(
                                             line_windows, pre_align_cleanup, candidate)
         progress(90, f"Multilingual alignment complete: {len(result['segments'])} lines")
         return result
+
+    if line_windows is None:
+        candidate = source_windows(lyrics_data.get("timed_lyrics"), clean_lines, duration_secs)
+        if candidate is not None and overlapping_indices(candidate):
+            # The source times were not corroborated. Its concurrent lines
+            # still cannot be interpreted as an ordered lyric sequence.
+            raise NoAlignmentError("Overlapping lyric cues have unverified source timing")
 
     import qwen_asr
     if language_override and language_override.strip().lower() not in ("unknown", "und", "auto", ""):
@@ -117,6 +125,32 @@ def align_lyrics(
         print(f"[nightingale:LOG] Detected language: '{language}'", flush=True)
         progress(58, f"Detected language: {language}")
 
+    overlapping = overlapping_indices(line_windows) if line_windows is not None else set()
+    if overlapping:
+        # Verified concurrent cues have no reliable sequential acoustic target.
+        # Keep them as individual source-timed lines and align the rest once
+        # with the same backend and fallback policy.
+        isolated = [i for i in range(len(clean_lines)) if i not in overlapping]
+        result = _align_prepared(
+            [clean_lines[i] for i in isolated], [line_spans[i] for i in isolated],
+            [line_windows[i] for i in isolated], audio, duration_secs, language,
+            vocal_start, vocal_end, a_device, pre_align_cleanup,
+        ) if isolated else {"language": language, "segments": [], "source": "lyrics"}
+        for i in sorted(overlapping):
+            start, end = line_windows[i]
+            word = {"word": clean_lines[i], "start": start, "end": end, "estimated": True}
+            if cjk.is_supported_lang(language):
+                cjk.attach_reading([word], language, line=clean_lines[i], spans=line_spans[i])
+            result["segments"].append({"text": clean_lines[i], "start": start, "end": end, "words": [word]})
+        result["segments"].sort(key=lambda segment: segment["start"])
+        event("alignment", "overlapping_source_cues", "preserved", count=len(overlapping))
+        return result
+    return _align_prepared(clean_lines, line_spans, line_windows, audio, duration_secs,
+                           language, vocal_start, vocal_end, a_device, pre_align_cleanup)
+
+
+def _align_prepared(clean_lines, line_spans, line_windows, audio, duration_secs,
+                    language, vocal_start, vocal_end, a_device, pre_align_cleanup):
     progress(75, f"Preparing alignment from {vocal_start:.1f}s...")
 
     if get_align_backend() == "qwen":

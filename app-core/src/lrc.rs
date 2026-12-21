@@ -14,7 +14,7 @@ use serde::Serialize;
 /// derived from a following line.
 const LAST_SEGMENT_SECS: f64 = 4.0;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct LrcWord {
     pub word: String,
     pub start: f64,
@@ -40,6 +40,8 @@ struct RawEntry {
     text: String,
     /// `Some` when the line was enhanced (word tokens parsed from `<...>` tags).
     word_tokens: Option<Vec<(f64, String)>>,
+    /// An empty final word tag can explicitly end the cue.
+    word_end: Option<f64>,
 }
 
 /// Parse a fractional part expressed as decimal digits (e.g. `"45"` -> 0.45).
@@ -76,7 +78,7 @@ fn parse_timestamp(body: &str) -> Option<f64> {
 
 /// Split enhanced-line content on `<mm:ss.xx>` tags into `(start, text)` tokens.
 /// Text before the first tag (rare) is discarded, matching common LRC tooling.
-fn parse_word_tokens(content: &str) -> Vec<(f64, String)> {
+fn parse_word_tokens(content: &str) -> (Vec<(f64, String)>, Option<f64>) {
     let mut tokens: Vec<(f64, String)> = Vec::new();
     let mut cur_ts: Option<f64> = None;
     let mut cur_text = String::new();
@@ -107,14 +109,17 @@ fn parse_word_tokens(content: &str) -> Vec<(f64, String)> {
         i += ch.len_utf8();
     }
 
+    let mut end = None;
     if let Some(ts) = cur_ts {
         let text = cur_text.trim().to_string();
         if !text.is_empty() {
             tokens.push((ts, text));
+        } else if !tokens.is_empty() {
+            end = Some(ts);
         }
     }
 
-    tokens
+    (tokens, end)
 }
 
 /// Extract leading `[...]` tags from a line, returning the parsed line-level
@@ -176,15 +181,15 @@ pub(crate) fn parse_lrc(text: &str) -> Result<ParsedLrc, String> {
             continue;
         }
 
-        let word_tokens = if content.contains('<') {
-            let tokens = parse_word_tokens(&content);
+        let (word_tokens, word_end) = if content.contains('<') {
+            let (tokens, end) = parse_word_tokens(&content);
             if tokens.is_empty() {
-                None
+                (None, None)
             } else {
-                Some(tokens)
+                (Some(tokens), end)
             }
         } else {
-            None
+            (None, None)
         };
 
         // Plain display text (word tags stripped) for the segment label.
@@ -202,6 +207,7 @@ pub(crate) fn parse_lrc(text: &str) -> Result<ParsedLrc, String> {
                 start: (ts + offset_secs).max(0.0),
                 text: display_text.clone(),
                 word_tokens: word_tokens.clone(),
+                word_end,
             });
         }
     }
@@ -222,15 +228,20 @@ pub(crate) fn parse_lrc(text: &str) -> Result<ParsedLrc, String> {
     boundaries.extend(breaks.iter().copied());
     boundaries.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
 
-    let mut segments = Vec::with_capacity(entries.len());
+    let mut segments: Vec<LrcSegment> = Vec::with_capacity(entries.len());
 
     for entry in &entries {
         let seg_start = entry.start;
-        let seg_end = boundaries
-            .iter()
-            .copied()
-            .find(|&b| b > seg_start + 1e-6)
-            .unwrap_or(seg_start + LAST_SEGMENT_SECS);
+        // If enhanced LRC specifies a final timestamp, it belongs to this
+        // line even when another cue begins earlier. Otherwise infer the
+        // end from the first boundary after the latest known word start.
+        let last_word_start = entry.word_tokens.as_ref().and_then(|tokens| tokens.last())
+            .map_or(seg_start, |(start, _)| (start + offset_secs).max(seg_start));
+        let seg_end = entry.word_end.map(|end| end + offset_secs)
+            .filter(|&end| end > last_word_start)
+            .unwrap_or_else(|| boundaries.iter().copied()
+                .find(|&b| b > last_word_start + 1e-6)
+                .unwrap_or(last_word_start + LAST_SEGMENT_SECS));
 
         let words = match &entry.word_tokens {
             Some(tokens) => {
@@ -256,6 +267,11 @@ pub(crate) fn parse_lrc(text: &str) -> Result<ParsedLrc, String> {
             }],
         };
 
+        if segments.iter().rev().take_while(|line| line.start == seg_start)
+            .any(|line| line.text == entry.text && line.end == seg_end && line.words == words)
+        {
+            continue;
+        }
         segments.push(LrcSegment {
             text: entry.text.clone(),
             start: seg_start,
@@ -265,4 +281,27 @@ pub(crate) fn parse_lrc(text: &str) -> Result<ParsedLrc, String> {
     }
 
     Ok(ParsedLrc { segments })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enhanced_lrc_preserves_explicit_end_across_next_cue() {
+        let parsed = parse_lrc("[00:01.00]<00:01.00>Original <00:04.00>lyric<00:06.00>\n[00:03.00]Translation\n[00:07.00]Next line").unwrap();
+        assert_eq!((parsed.segments[0].start, parsed.segments[0].end), (1.0, 6.0));
+        assert_eq!((parsed.segments[0].words[1].start, parsed.segments[0].words[1].end), (4.0, 6.0));
+        assert_eq!((parsed.segments[1].start, parsed.segments[1].end), (3.0, 7.0));
+    }
+
+    #[test]
+    fn simultaneous_lrc_rows_share_the_next_distinct_boundary() {
+        let parsed = parse_lrc("[00:01.00]Original lyric\n[00:01.00]Translation\n[00:01.00]Original lyric\n[00:04.00]Next line").unwrap();
+        assert_eq!(parsed.segments.len(), 3);
+        assert_eq!(parsed.segments[0].text, "Original lyric");
+        assert_eq!(parsed.segments[1].text, "Translation");
+        assert_eq!((parsed.segments[0].start, parsed.segments[0].end), (1.0, 4.0));
+        assert_eq!((parsed.segments[1].start, parsed.segments[1].end), (1.0, 4.0));
+    }
 }

@@ -60,6 +60,32 @@ class MultilingualTests(unittest.TestCase):
         self.assertEqual(result["language"], "mul")
         self.assertEqual([s["text"] for s in result["segments"]], lines)
 
+    def test_verified_overlaps_do_not_become_sequential_targets(self):
+        lines = ["Hello 안녕", "Translation", "Salut セーノ"]
+        windows = [(1., 5.), (2., 4.), (8., 10.)]
+        model = Mock(return_value={"segments": [{"words": [
+            {"word": "Salut", "start": 8., "end": 9.}, {"word": "セーノ", "start": 9., "end": 10.}]}]})
+        with patch.dict(sys.modules, {"qwen_align": types.SimpleNamespace(qwen_align_with_cpu_fallback=model)}), \
+             patch.object(multilingual.cjk, "attach_reading"):
+            result = multilingual.align_multilingual_lyrics(lines, np.zeros(16000 * 11), 0., 11., windows)
+        self.assertEqual([cue["text"] for cue in result["segments"]], lines)
+        self.assertEqual([(cue["start"], cue["end"]) for cue in result["segments"]], windows)
+        self.assertEqual(len(model.call_args.args[0]), 1)
+        self.assertEqual(model.call_args.args[0][0]["text"], "Salut セーノ")
+        self.assertTrue(all(cue["words"][0]["estimated"] for cue in result["segments"][:2]))
+
+    def test_unverified_concurrent_cues_never_get_whole_song_target(self):
+        from wav2vec2_align import NoAlignmentError
+        lines = ["Hello 안녕", "Translation", "Salut セーノ"]
+        windows = [(1., 5.), (2., 4.), (8., 10.)]
+        model = Mock(return_value={"segments": []})
+        with patch.dict(sys.modules, {"qwen_align": types.SimpleNamespace(qwen_align_with_cpu_fallback=model)}):
+            with self.assertRaises(NoAlignmentError):
+                multilingual.align_multilingual_lyrics(lines, np.zeros(16000 * 11), 0., 11., None,
+                                                        candidate_windows=windows)
+        model.assert_called_once()
+        self.assertEqual([cue["text"] for cue in model.call_args.args[0]], ["Salut セーノ"])
+
     def test_source_window_consensus_ignores_misaligned_interlude(self):
         windows = [(1., 4.), (10., 13.), (20., 23.), (30., 33.), (40., 43.)]
         segments = [{"start": s + .4, "end": e + .4, "words": [{"word": "test"}]} for s, e in windows]

@@ -481,6 +481,10 @@ def refine_timed_lines(result, audio, device, cleanup=None, caption=False, origi
                if len(segment.get("words", [])) == 1 and segment["words"][0].get("estimated")]
     if not indices:
         return result
+    from cue_windows import overlapping_indices
+    overlapping = overlapping_indices([(segment["start"], segment["end"]) for segment in segments])
+    source_indices = indices
+    indices = [index for index in indices if index not in overlapping]
     language = result["language"]
     from analyzer_compat import align_device_for, align_with_fallback, progress
     from audio import ALIGNMENT_SAMPLE_RATE
@@ -492,7 +496,7 @@ def refine_timed_lines(result, audio, device, cleanup=None, caption=False, origi
     started = time.perf_counter()
     audio_duration = len(audio) / ALIGNMENT_SAMPLE_RATE
     progress(75, f"Aligning words within {label.lower()} lines...")
-    failures = {}
+    failures = {index: "overlapping source cues" for index in source_indices if index in overlapping}
 
     def align_group(group, use_ctc, source_audio):
         if not group:
@@ -605,9 +609,9 @@ def refine_timed_lines(result, audio, device, cleanup=None, caption=False, origi
               + ", ".join(f"{reason}={count}" for reason, count in counts.most_common()), flush=True)
     elapsed = time.perf_counter() - started
     rtf = elapsed / audio_duration if audio_duration > 0 else 0.0
-    event("quality", "source_line_refinement", "measured", label=label, refined=refined, total=len(indices), reasons=dict(Counter(failures.values())), seconds=elapsed, audio_seconds=audio_duration)
-    print(f"[nightingale:LOG] {label} word alignment: {refined}/{len(indices)} lines refined; "
-          f"{len(indices) - refined} kept at source line timing; {elapsed:.2f}s (RTF={rtf:.3f})", flush=True)
+    event("quality", "source_line_refinement", "measured", label=label, refined=refined, total=len(source_indices), reasons=dict(Counter(failures.values())), seconds=elapsed, audio_seconds=audio_duration)
+    print(f"[nightingale:LOG] {label} word alignment: {refined}/{len(source_indices)} lines refined; "
+          f"{len(source_indices) - refined} kept at source line timing; {elapsed:.2f}s (RTF={rtf:.3f})", flush=True)
     return result
 
 

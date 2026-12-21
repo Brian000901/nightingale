@@ -181,6 +181,24 @@ class ShortEditTests(unittest.TestCase):
         self.assertTrue(segments[2]["words"][0]["estimated"])
         self.assertEqual(len(segments[3]["words"]), 2)
 
+    def test_overlapping_line_cues_are_preserved_without_model_or_retry(self):
+        segments = [{"text": text, "start": start, "end": end, "words": [
+            {"word": text, "start": start, "end": end, "estimated": True}]}
+            for text, start, end in [("Long lyric", 1., 8.), ("Translated text", 1., 4.), ("Echo", 6., 7.)]]
+        model = Mock()
+        result = {"language": "en", "segments": segments}
+        with patch.dict(sys.modules, {
+            "analyzer_compat": types.SimpleNamespace(align_device_for=lambda d: d,
+                align_with_fallback=model, progress=Mock(), get_align_backend=lambda: "wav2vec2"),
+            "align": types.SimpleNamespace(_map_chars_to_lines_cjk=Mock(), _trim_words_to_vocals=Mock(), _window_segments=Mock()),
+        }), patch("audio.load_audio") as load:
+            short_edit.refine_timed_lines(result, np.zeros(16000 * 10), "cpu", caption=True, original_audio_path="original")
+        model.assert_not_called()
+        load.assert_not_called()
+        self.assertEqual([(s["text"], s["start"], s["end"]) for s in segments],
+                         [("Long lyric", 1., 8.), ("Translated text", 1., 4.), ("Echo", 6., 7.)])
+        self.assertTrue(all(s["words"][0]["estimated"] for s in segments))
+
     def test_japanese_caption_lines_use_ctc_independently_and_retry_original_audio(self):
         def cue(text, start, end, words=None):
             return {"text": text, "start": start, "end": end, "words": words or [

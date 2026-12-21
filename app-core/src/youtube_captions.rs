@@ -18,6 +18,7 @@ use crate::{
 const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_CAPTION_BYTES: u64 = 2 * 1024 * 1024;
 
+#[derive(PartialEq)]
 pub(crate) struct TimedCaptionWord {
     pub word: String,
     pub start: f64,
@@ -512,21 +513,27 @@ fn parse_event_words(
 
 fn parse_json3_timed(value: &Value) -> Option<Vec<TimedCaptionLine>> {
     let mut lines: Vec<(String, u64, u64, Option<Vec<TimedCaptionWord>>)> = Vec::new();
+    let mut previous_single_window = None;
     for event in value.get("events")?.as_array()? {
         let Some(segments) = event.get("segs").and_then(Value::as_array) else { continue; };
         let Some(start) = event.get("tStartMs").and_then(Value::as_u64) else { continue; };
         let end = start.saturating_add(event.get("dDurationMs").and_then(Value::as_u64).unwrap_or(0));
+        let window = event.get("wWinId").and_then(Value::as_u64);
         let text: String = segments.iter().filter_map(|segment| segment.get("utf8").and_then(Value::as_str)).collect();
         let cleaned_lines: Vec<String> = text.lines().filter_map(clean_line).collect();
-        let mut event_words = if cleaned_lines.len() == 1 {
+        let single = cleaned_lines.len() == 1;
+        let mut event_words = if single {
             parse_event_words(segments, start, end, &cleaned_lines[0])
         } else {
             None
         };
-        for (line_idx, line) in cleaned_lines.into_iter().enumerate() {
-            if let Some((previous, last_start, last_end, last_words)) = lines.last_mut()
-                && start < *last_end
-                && start >= *last_start
+        for line in cleaned_lines {
+            let words = event_words.take();
+            // Rolling updates to one caption window are distinct from
+            // simultaneous lines (including translations) in separate cues.
+            if single && previous_single_window == Some(window)
+                && let Some((previous, last_start, last_end, last_words)) = lines.last_mut()
+                && start > *last_start && start < *last_end
             {
                 if previous.as_str() == line.as_str() || previous.starts_with(line.as_str()) {
                     *last_end = (*last_end).max(end);
@@ -540,27 +547,33 @@ fn parse_json3_timed(value: &Value) -> Option<Vec<TimedCaptionLine>> {
                     continue;
                 }
             }
-            let words = if line_idx == 0 { event_words.take() } else { None };
             lines.push((line, start, end, words));
         }
+        previous_single_window = single.then_some(window);
     }
+    lines.sort_by_key(|line| line.1);
     for i in 0..lines.len() {
         if lines[i].2 <= lines[i].1
-            && let Some((_, next_start, _, _)) = lines.get(i + 1)
-            && *next_start > lines[i].1
+            && let Some((_, next_start, _, _)) = lines[i + 1..].iter().find(|line| line.1 > lines[i].1)
         {
             lines[i].2 = *next_start;
         }
     }
-    let result: Vec<TimedCaptionLine> = lines
-        .into_iter()
-        .map(|(text, start, end, words)| TimedCaptionLine {
-            text,
-            start: start as f64 / 1000.0,
-            end: end as f64 / 1000.0,
-            words,
-        })
-        .collect();
+    // Identical cues carry no additional display information. Keep native
+    // word timing if a duplicate includes it; preserve every distinct text.
+    let mut result: Vec<TimedCaptionLine> = Vec::new();
+    for (text, start, end, words) in lines {
+        let start = start as f64 / 1000.0;
+        let end = end as f64 / 1000.0;
+        if let Some(existing) = result.iter_mut().rev().take_while(|line| line.start == start)
+            .find(|line| line.end == end && line.text == text
+                && (line.words.is_none() || words.is_none() || line.words == words))
+        {
+            if existing.words.is_none() { existing.words = words; }
+        } else {
+            result.push(TimedCaptionLine { text, start, end, words });
+        }
+    }
     // Sparse/empty CC frequently consists of an intro or a music label. Let
     // the next lyric source handle those rather than suppressing transcription.
     if result.len() < 2 || result.iter().map(|line| line.text.chars().count()).sum::<usize>() < 12 {
@@ -622,6 +635,24 @@ mod online_search_tests {
         assert!((timed[2].end - 9.5).abs() < 1e-6);
         assert!(timed[0].words.is_none());
         assert!(timed[1].words.is_none());
+    }
+
+    #[test]
+    fn concurrent_caption_lines_keep_their_own_text_and_interval() {
+        let captions = json!({"events":[
+            {"tStartMs":1000,"dDurationMs":5000,"wWinId":1,"segs":[{"utf8":"Original lyric\nOriginal"}]},
+            {"tStartMs":1000,"dDurationMs":2000,"wWinId":2,"segs":[{"utf8":"Original lyric"}]},
+            {"tStartMs":2000,"dDurationMs":3000,"wWinId":3,"segs":[{"utf8":"Original lyric extended"}]},
+            {"tStartMs":2000,"dDurationMs":3000,"wWinId":3,"segs":[{"utf8":"Original lyric extended"}]},
+            {"tStartMs":7500,"segs":[{"utf8":"Next line\nTranslation"}]},
+            {"tStartMs":9000,"dDurationMs":500,"segs":[{"utf8":"Final line"}]}
+        ]});
+        let cues = parse_json3_timed(&captions).unwrap();
+        assert_eq!(cues.iter().map(|cue| (cue.text.as_str(), cue.start, cue.end)).collect::<Vec<_>>(), vec![
+            ("Original lyric", 1.0, 6.0), ("Original", 1.0, 6.0),
+            ("Original lyric", 1.0, 3.0), ("Original lyric extended", 2.0, 5.0),
+            ("Next line", 7.5, 9.0), ("Translation", 7.5, 9.0), ("Final line", 9.0, 9.5),
+        ]);
     }
 
     #[test]

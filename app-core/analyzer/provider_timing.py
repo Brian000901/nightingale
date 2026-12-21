@@ -160,7 +160,7 @@ def _youtube_cc_words(data):
 
 
 def parse_timing(payload):
-    """Reject partial, overlapping, malformed or non-monotonic word timing."""
+    """Validate word timing within each cue, allowing concurrent cues."""
     if not isinstance(payload, dict):
         return None
     parser = {
@@ -175,14 +175,12 @@ def parse_timing(payload):
         segments = parser(payload["data"])
         if len(segments) < 2 or len(segments) > 1000:
             return None
-        previous_start, previous_end = -0.001, -0.001
+        previous_start = -0.001
         for seg in segments:
             if not seg["words"] or len(seg["words"]) > 2000:
                 return None
-            # Published word-sync records sometimes overlap neighboring
-            # lines slightly (backing vocals). Preserve that source timing
-            # rather than clamping it; reject large or backwards overlaps.
-            if seg["start"] < previous_start or seg["start"] < previous_end - 1.0:
+            # Distinct cues can overlap, but each cue must be internally ordered.
+            if seg["start"] < previous_start:
                 return None
             previous = -0.001
             for word in seg["words"]:
@@ -191,7 +189,7 @@ def parse_timing(payload):
                         and start >= previous - 0.03):
                     return None
                 previous = end
-            previous_start, previous_end = seg["start"], max(previous_end, seg["end"])
+            previous_start = seg["start"]
         return segments
     except Exception as error:
         print(f"[nightingale:LOG] Invalid provider word timing ({type(error).__name__}); realigning", flush=True)
@@ -231,6 +229,7 @@ def native_youtube_captions(payload, expected_lines, duration, language_override
                 _key(item["text"]) != _key(line) for item, line in zip(data, expected_lines))):
             return None
         segments = []
+        duplicates = {}
         previous = -1.0
         for item in data:
             text = item["text"]
@@ -255,19 +254,16 @@ def native_youtube_captions(payload, expected_lines, duration, language_override
                         words = native
                 except (KeyError, TypeError, ValueError):
                     pass  # Keep the actual line cue when word timing is malformed.
-            # A multiline CC event may have several lines with identical
-            # timestamps. Show both together without inventing separate cues.
-            if segments and segments[-1]["start"] == start:
-                segment = segments[-1]
-                segment["text"] += " " + text
-                segment["end"] = max(segment["end"], end)
-                if (not any(word.get("estimated") for word in segment["words"] + words)
-                        and segment["words"][-1]["end"] <= words[0]["start"]):
-                    segment["words"].extend(words)
-                else:
-                    segment["words"] = [{"word": segment["text"], "start": start, "end": segment["end"], "estimated": True}]
-            else:
-                segments.append({"text": text, "start": start, "end": end, "words": words})
+            key = (text, start, end)
+            existing = next((segments[index] for index in duplicates.get(key, [])
+                             if segments[index]["words"] == words
+                             or segments[index]["words"][0].get("estimated") or words[0].get("estimated")), None)
+            if existing is not None:
+                if existing["words"][0].get("estimated") and not words[0].get("estimated"):
+                    existing["words"] = words
+                continue
+            duplicates.setdefault(key, []).append(len(segments))
+            segments.append({"text": text, "start": start, "end": end, "words": words})
     except (KeyError, TypeError, ValueError):
         return None
 
@@ -418,7 +414,7 @@ def calibrate_line_windows(payload, vocals_path, device, language_override=None,
     duration = len(audio) / ALIGNMENT_SAMPLE_RATE
     try:
         recording = float(payload["duration"])
-        if not math.isfinite(recording) or abs(recording - duration) > 8.0 or segments[-1]["end"] > duration + 8.0:
+        if not math.isfinite(recording) or abs(recording - duration) > 8.0 or max(seg["end"] for seg in segments) > duration + 8.0:
             return None
         language = _language("".join(s["text"] for s in segments), payload.get("language_hint"), language_override)
         progress(75, "Checking lyric line timing...")
@@ -462,14 +458,14 @@ def try_timed_lyrics(payload, vocals_path, device, language_override=None, pre_a
         recording = float(payload["duration"])
         # An offset is not a tempo/arrangement correction. Only use trusted
         # word timing for essentially the same length and in-range timeline.
-        if not math.isfinite(recording) or abs(recording - duration) > 3.0 or segments[-1]["end"] > duration + 3.5:
+        if not math.isfinite(recording) or abs(recording - duration) > 3.0 or max(seg["end"] for seg in segments) > duration + 3.5:
             return None
         language = _language("".join(s["text"] for s in segments), payload.get("language_hint"), language_override)
         progress(75, "Checking first lyric line timing...")
         offset = _first_line_offset(segments[0], audio, language, device, pre_align_cleanup)
         if offset is None or segments[0]["start"] + offset < -0.05:
             return None
-        if segments[-1]["end"] + offset > duration + 0.05:
+        if max(seg["end"] for seg in segments) + offset > duration + 0.05:
             return None
         for segment in segments:
             for word in segment["words"]:
