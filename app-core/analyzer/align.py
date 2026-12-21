@@ -8,7 +8,7 @@ import statistics
 
 import cjk
 from diagnostics import event, timed, enabled, mixed_timing, word_timing_summary
-from audio import ALIGNMENT_SAMPLE_RATE, detect_vocal_region, silent_gaps, load_audio
+from audio import ALIGNMENT_SAMPLE_RATE, detect_vocal_region, silent_gaps, load_audio, recover_alignment_audio
 from analyzer_compat import progress, align_device_for, align_with_fallback, get_align_backend
 from wav2vec2_align import NoAlignmentError
 
@@ -22,6 +22,7 @@ def align_lyrics(
     pre_align_cleanup=None,
     windows_override=None,
     detected_language=None,
+    original_audio_path=None,
 ) -> dict:
     """Align pre-existing lyrics to vocals audio using wav2vec2.
 
@@ -51,6 +52,12 @@ def align_lyrics(
     line_windows: list[tuple[float, float]] | None = [] if windows is not None else None
     for index, line in enumerate(lines):
         text = line.strip() if isinstance(line, str) else str(line).strip()
+        # Legacy NetEase caches can contain an explicitly labeled production
+        # credit. It is metadata, not a vocal target; remove its paired window.
+        label = re.split(r"[:：]", text, maxsplit=1)
+        if lyrics_data.get("lyrics_provider") == "netease" and len(label) == 2 and label[0].strip() in ("制作人", "製作人"):
+            event("lyrics", "non_vocal_credit", "skipped", index=index)
+            continue
         text, spans = cjk.parse_reading_markup(text)
         if text:
             clean_lines.append(text)
@@ -81,6 +88,10 @@ def align_lyrics(
 
     progress(56, "Detecting vocal regions...")
     vocal_start, vocal_end = detect_vocal_region(audio)
+    event("alignment", "stem_vocal_region", "measured", start=vocal_start, end=vocal_end, audio_duration=duration_secs)
+    recovered = {}
+    if original_audio_path is not None and line_windows is not None and get_align_backend() in ("wav2vec2", "ctc", "whisperx"):
+        audio, recovered = recover_alignment_audio(audio, original_audio_path, line_windows)
 
     a_device = align_device_for(device)
 
@@ -145,9 +156,10 @@ def align_lyrics(
             [clean_lines[i] for i in isolated], [line_spans[i] for i in isolated],
             [line_windows[i] for i in isolated], audio, duration_secs, language,
             vocal_start, vocal_end, a_device, pre_align_cleanup, check_unverified_gaps,
+            {index: recovered[i] for index, i in enumerate(isolated) if i in recovered},
         ) if isolated else {"language": language, "segments": [], "source": "lyrics"}
         for i in sorted(overlapping):
-            start, end = line_windows[i]
+            start, end = recovered.get(i, line_windows[i])
             word = {"word": clean_lines[i], "start": start, "end": end, "estimated": True}
             if cjk.is_supported_lang(language):
                 cjk.attach_reading([word], language, line=clean_lines[i], spans=line_spans[i])
@@ -156,11 +168,12 @@ def align_lyrics(
         event("alignment", "overlapping_source_cues", "preserved", count=len(overlapping))
         return result
     return _align_prepared(clean_lines, line_spans, line_windows, audio, duration_secs,
-                           language, vocal_start, vocal_end, a_device, pre_align_cleanup, check_unverified_gaps)
+                           language, vocal_start, vocal_end, a_device, pre_align_cleanup, check_unverified_gaps, recovered)
 
 
 def _align_prepared(clean_lines, line_spans, line_windows, audio, duration_secs,
-                    language, vocal_start, vocal_end, a_device, pre_align_cleanup, check_unverified_gaps=False):
+                    language, vocal_start, vocal_end, a_device, pre_align_cleanup, check_unverified_gaps=False,
+                    recovered=None):
     progress(75, f"Preparing alignment from {vocal_start:.1f}s...")
 
     if get_align_backend() == "qwen":
@@ -240,10 +253,13 @@ def _align_prepared(clean_lines, line_spans, line_windows, audio, duration_secs,
             if line_windows is not None:
                 return _align_mixed_japanese_lines(
                     clean_lines, line_spans, line_windows, duration_secs,
-                    audio, a_device, pre_align_cleanup,
+                    audio, a_device, pre_align_cleanup, recovered=recovered,
                 )
             raw = [{"text": combined, "start": vocal_start, "end": vocal_end}]
             result = _align_mixed_japanese(raw, audio, a_device, pre_align_cleanup, preserve_reference=True)
+            gaps = _trim_words_to_vocals(result["segments"], audio)
+            if check_unverified_gaps and _suspicious_gap_alignment(result["segments"], gaps or []):
+                raise NoAlignmentError("Global mixed lyric alignment places words in sustained low-vocal gaps")
             result["source"] = "lyrics"
             return result
 
@@ -288,6 +304,7 @@ def _align_prepared(clean_lines, line_spans, line_windows, audio, duration_secs,
         print(f"[nightingale:LOG] {error}; retrying Japanese whole-song alignment", flush=True)
         event("alignment", "window_selection", "fallback", reason="Japanese CTC yielded no usable path in supplied windows", mode="whole_audio")
         line_windows = None
+        recovered = None
         align_result = align_with_fallback(
             [{"text": full_text, "start": 0.0, "end": duration_secs}],
             audio, "ja", a_device, pre_align_cleanup,
@@ -297,10 +314,12 @@ def _align_prepared(clean_lines, line_spans, line_windows, audio, duration_secs,
     if cjk.is_cjk(language):
         segments = _map_chars_to_lines_cjk(
             align_result, clean_lines, line_token_pairs, line_spans, language, line_windows,
+            recovered=recovered,
         )
     else:
         segments = _map_words_to_lines(
             align_result, clean_lines, line_spans, language, line_windows,
+            recovered=recovered,
         )
 
     gaps = _trim_words_to_vocals(segments, audio)
@@ -410,6 +429,41 @@ def _window_segments(
     return segments
 
 
+def _same_lyric_text(original, words):
+    import unicodedata
+    def key(text):
+        return "".join(ch for ch in unicodedata.normalize("NFKC", text).casefold() if ch.isalnum())
+    return key(original) == key("".join(word.get("word", "") for word in words))
+
+
+def _estimated_line_words(original, bounds, language, spans):
+    start, end = bounds
+    words = [{"word": original, "start": round(start, 3), "end": round(end, 3), "estimated": True}]
+    if cjk.is_supported_lang(language) or spans:
+        cjk.attach_reading(words, language, line=original, spans=spans)
+    return words
+
+
+def _recovered_line_words(index, original, words, bounds, language, spans):
+    # Original audio in a missing-stem region may contain only accompaniment.
+    # Use the existing provider anchor score requirement for precise recovery;
+    # weaker evidence retains the corroborated line cue, never invented words.
+    scores = [word["score"] for word in words if isinstance(word.get("score"), (int, float))]
+    complete = _same_lyric_text(original, words)
+    reliable = (bool(words) and complete and len(scores) >= 0.8 * len(words)
+                and all(math.isfinite(score) for score in scores) and statistics.median(scores) >= 0.35
+                and not any(word.get("estimated") or word["end"] <= word["start"] for word in words)
+                and words[0]["start"] >= bounds[0] - WINDOW_PAD_SECONDS
+                and words[-1]["end"] <= bounds[1] + WINDOW_PAD_SECONDS)
+    if reliable:
+        event("quality", "missing_stem_cue", "aligned", index=index, window=list(bounds), score_median=statistics.median(scores))
+        return words
+    event("quality", "missing_stem_cue", "estimated", index=index, window=list(bounds), complete_text=complete,
+          score_median=statistics.median(scores) if scores else None,
+          reason="Original audio did not establish reliable word timings; retaining corroborated line timing")
+    return _estimated_line_words(original, bounds, language, spans)
+
+
 def _align_mixed_japanese_lines(
     clean_lines: list[str],
     line_spans: list[list[tuple[int, int, str]]],
@@ -418,6 +472,7 @@ def _align_mixed_japanese_lines(
     audio,
     a_device: str,
     pre_align_cleanup=None,
+    *, recovered=None,
 ) -> dict:
     """Align line-windowed mixed Japanese/English lyrics while keeping exact line order.
 
@@ -644,7 +699,7 @@ def _align_mixed_japanese_lines(
             part["words"] = words
 
     segments: list[dict] = []
-    for entry in line_entries:
+    for index, entry in enumerate(line_entries):
         original = entry["original"]
         win_start = entry["win_start"]
         win_end = entry["win_end"]
@@ -654,10 +709,10 @@ def _align_mixed_japanese_lines(
             english = widened.get("words", [])
             if english:
                 english_index = entry["parts"].index(widened)
-                for index, part in enumerate(entry["parts"]):
+                for part_index, part in enumerate(entry["parts"]):
                     if part["lang"] != "ja" or not part.get("words"):
                         continue
-                    left, right = ((win_start, english[0]["start"]) if index < english_index
+                    left, right = ((win_start, english[0]["start"]) if part_index < english_index
                                    else (english[-1]["end"], win_end))
                     words = part["words"]
                     if right <= left:
@@ -668,9 +723,10 @@ def _align_mixed_japanese_lines(
             if not english:
                 # Neither model could place the mixed words reliably. Keep
                 # the entire verified line window instead of a flashing phrase.
-                words = [{"word": original, "start": win_start, "end": win_end, "estimated": True}]
-                cjk.attach_reading(words, "ja", line=original, spans=entry["spans"])
-                segments.append({"text": original, "start": win_start, "end": win_end, "words": words})
+                bounds = (recovered or {}).get(index, (win_start, win_end))
+                words = (_recovered_line_words(index, original, [], bounds, "ja", entry["spans"])
+                         if index in (recovered or {}) else _estimated_line_words(original, bounds, "ja", entry["spans"]))
+                segments.append({"text": original, "start": words[0]["start"], "end": words[0]["end"], "words": words})
                 continue
         for part in entry["parts"]:
             if part["lang"] == "ja":
@@ -697,13 +753,10 @@ def _align_mixed_japanese_lines(
                         item["word"] = f"{text} "
                     line_words.append(item)
 
-        if not line_words:
-            line_words = [{
-                "word": original,
-                "start": round(win_start, 3),
-                "end": round(win_end, 3),
-                "estimated": True,
-            }]
+        if index in (recovered or {}):
+            line_words = _recovered_line_words(index, original, line_words, recovered[index], "ja", entry["spans"])
+        elif not line_words or not _same_lyric_text(original, line_words):
+            line_words = _estimated_line_words(original, (win_start, win_end), "ja", entry["spans"])
         else:
             if win_end > win_start:
                 clamp_lo = max(0.0, win_start - 0.25)
@@ -890,7 +943,7 @@ def _map_chars_to_lines_cjk(
     line_spans: list[list[tuple[int, int, str]]],
     language: str,
     line_windows: list[tuple[float, float]] | None = None,
-    *, split_long: bool = True,
+    *, split_long: bool = True, recovered=None,
 ) -> list[dict]:
     """Map per-character wav2vec2 timestamps onto fugashi/jieba tokens.
 
@@ -959,6 +1012,8 @@ def _map_chars_to_lines_cjk(
             entries = cjk.merge_punct(entries)
 
         valid = [e for e in entries if e.get("start") is not None and e.get("end") is not None]
+        if index in (recovered or {}):
+            valid = _recovered_line_words(index, original, valid, recovered[index], language, spans)
         if not valid:
             continue
 
@@ -971,7 +1026,7 @@ def _map_chars_to_lines_cjk(
                 e["score"] = round(e["score"], 3)
 
         cjk.attach_reading(valid, language, line=original, spans=spans)
-        if line_windows is not None:
+        if line_windows is not None and index not in (recovered or {}):
             _hold_words_in_window(valid, line_windows[index][1])
 
         seg_start = valid[0]["start"]
@@ -1221,7 +1276,7 @@ def _map_words_to_lines(
     line_spans: list[list[tuple[int, int, str]]],
     language: str,
     line_windows: list[tuple[float, float]] | None = None,
-    *, split_long: bool = True,
+    *, split_long: bool = True, recovered=None,
 ) -> list[dict]:
     """Map aligned word timestamps back to original lyric lines.
 
@@ -1293,6 +1348,8 @@ def _map_words_to_lines(
         _interpolate_missing(word_entries)
 
         valid_words = [e for e in word_entries if e["start"] is not None]
+        if index in (recovered or {}):
+            valid_words = _recovered_line_words(index, line_text, valid_words, recovered[index], language, spans)
         if not valid_words and line_windows is not None:
             # Nothing in this line aligned: keep it as one token over its window.
             start, end = line_windows[index]
@@ -1301,7 +1358,7 @@ def _map_words_to_lines(
             continue
         if cjk.is_supported_lang(language) or spans:
             cjk.attach_reading(valid_words, language, line=line_text, spans=spans)
-        if line_windows is not None:
+        if line_windows is not None and index not in (recovered or {}):
             _hold_words_in_window(valid_words, line_windows[index][1])
 
         seg_start = valid_words[0]["start"]

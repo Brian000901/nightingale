@@ -276,6 +276,31 @@ lines:
         self.assertEqual(windows, [{"start": round(line["start"] - 0.2, 3),
                                    "end": round(line["end"] - 0.2, 3)} for line in data])
 
+    def test_rapid_repeated_phrases_retry_local_anchors_without_lowering_scores(self):
+        data = [{"text": text, "start": start, "end": start + 2.5}
+                for text, start in zip(("repeat repeat", "alternate singer", "another phrase", "repeat repeat", "last lyric"),
+                                       (2., 8., 15., 23., 30.))]
+        payload = {"format": "provider_line_windows", "duration": 34., "data": data}
+        def outputs(indices, score=.9):
+            return {"segments": [{"words": [{"word": line["text"], "start": line["start"] + .1,
+                       "end": line["end"] - .1, "score": score if i in indices else .05}]}
+                       for i, line in enumerate(data)]}
+        with patch.object(timing, "load_audio", return_value=np.zeros(34 * SR)), \
+             patch.object(timing, "align_with_fallback", side_effect=[outputs({1}), outputs({0, 1, 2, 4})]) as model:
+            windows = timing.calibrate_line_windows(payload, "vocals", "cpu")
+        self.assertEqual(model.call_count, 2)
+        self.assertEqual(model.call_args.args[0][0]["start"], 1.5)
+        self.assertEqual(windows[-1], {"start": 30.1, "end": 32.6})
+        with patch.object(timing, "load_audio", return_value=np.zeros(34 * SR)), \
+             patch.object(timing, "align_with_fallback", side_effect=[outputs({1}), outputs(set(range(5)), .2)]):
+            self.assertIsNone(timing.calibrate_line_windows(payload, "vocals", "cpu"))
+        # Repeating one phrase at several plausible offsets cannot verify the recording.
+        for line in data:
+            line["text"] = "repeat repeat"
+        with patch.object(timing, "load_audio", return_value=np.zeros(34 * SR)), \
+             patch.object(timing, "align_with_fallback", side_effect=[outputs({1}), outputs(set(range(5)))]):
+            self.assertIsNone(timing.calibrate_line_windows(payload, "vocals", "cpu"))
+
 
 if __name__ == "__main__":
     unittest.main()

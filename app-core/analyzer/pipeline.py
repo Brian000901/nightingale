@@ -254,6 +254,8 @@ def transcribe_or_align(
         }
         if windows_override is not None:
             align_kwargs["windows_override"] = windows_override
+            if provider in ("netease", "lrclib", "utaten"):
+                align_kwargs["original_audio_path"] = audio_path
         if vocals_language and vocals_language not in ("unknown", "und"):
             align_kwargs["detected_language"] = vocals_language
         automatic_provider = provider in ("youtube_manual", "netease", "lrclib", "utaten")

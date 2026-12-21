@@ -370,34 +370,60 @@ def _provider_line_offset(segments, audio, language, device, cleanup):
     if len(candidates) < 2:
         event("quality", "provider_anchor_consensus", "rejected", attempted=len(candidates), reason="Insufficient eligible anchor windows")
         return None
-    aligned = align_with_fallback([window for _, window in candidates], audio, cjk.align_lang_code(language),
-                                  align_device_for(device), cleanup, model_name=cjk.align_model_for(language))
-    outputs = aligned.get("segments", [])
-    if len(outputs) != len(candidates):
-        event("quality", "provider_anchor_consensus", "rejected", attempted=len(candidates), output_windows=len(outputs), reason="Anchor output count mismatch")
-        return None
-    observations = []
-    for (segment, _), output in zip(candidates, outputs):
-        offset = _offset_from_words(segment, output.get("words", []), True)
-        if offset is not None:
-            observations.append((segment["start"], offset))
-    if len(observations) < 2:
-        event("quality", "provider_anchor_consensus", "rejected", attempted=len(candidates), observations=observations, reason="Insufficient acoustic matches")
-        return None
-    consensus = max(([item for item in observations if abs(item[1] - offset) <= 0.75]
-                     for _, offset in observations),
-                    key=lambda group: (len(group), group[-1][0] - group[0][0]))
-    required = min(3, len(candidates))
-    spread = consensus[-1][0] - consensus[0][0]
-    if len(consensus) < required or spread < duration * 0.35:
-        event("quality", "provider_anchor_consensus", "rejected", attempted=len(candidates), matched=len(consensus),
-              required=required, spread_seconds=spread, observations=observations, reason="Insufficient distributed consensus")
-        return None
-    offset = statistics.median(item[1] for item in consensus)
-    event("quality", "provider_anchor_consensus", "accepted", matched=len(consensus), attempted=len(candidates), offset_seconds=offset, spread_seconds=spread, observations=observations, consensus=consensus)
-    print(f"[nightingale:LOG] Provider lyric timing corroborated by {len(consensus)}/{len(candidates)} "
-          f"acoustic anchors (offset={offset:+.2f}s)", flush=True)
-    return offset
+    def check(anchors, mode):
+        aligned = align_with_fallback([window for _, window in anchors], audio, cjk.align_lang_code(language),
+                                      align_device_for(device), cleanup, model_name=cjk.align_model_for(language))
+        outputs = aligned.get("segments", [])
+        if len(outputs) != len(anchors):
+            event("quality", "provider_anchor_consensus", "rejected", mode=mode, attempted=len(anchors),
+                  output_windows=len(outputs), reason="Anchor output count mismatch")
+            return None, []
+        observations = []
+        for (segment, window), output in zip(anchors, outputs):
+            words = output.get("words", [])
+            offset = _offset_from_words(segment, words, True)
+            if offset is not None:
+                # A narrow search must have genuine acoustic evidence rather
+                # than a forced token pinned to either edge of the window.
+                timed = [word for word in words if word.get("start") is not None and word.get("end") is not None]
+                if mode == "local" and (timed[0]["start"] <= window["start"] + 0.04
+                                        or timed[-1]["end"] >= window["end"] - 0.04):
+                    continue
+                observations.append((segment["start"], offset, _key(segment["text"])))
+        if len(observations) < 2:
+            event("quality", "provider_anchor_consensus", "rejected", mode=mode, attempted=len(anchors),
+                  observations=[item[:2] for item in observations], reason="Insufficient acoustic matches")
+            return None, observations
+        consensus = max(([item for item in observations if abs(item[1] - offset) <= 0.75]
+                         for _, offset, _ in observations),
+                        key=lambda group: (len(group), group[-1][0] - group[0][0]))
+        required = min(3, len(anchors))
+        spread = consensus[-1][0] - consensus[0][0]
+        if (len(consensus) < required or spread < duration * 0.35
+                or (mode == "local" and len({item[2] for item in consensus}) < required)):
+            event("quality", "provider_anchor_consensus", "rejected", mode=mode, attempted=len(anchors), matched=len(consensus),
+                  required=required, spread_seconds=spread, observations=[item[:2] for item in observations],
+                  reason="Insufficient distributed consensus")
+            return None, observations
+        offset = statistics.median(item[1] for item in consensus)
+        event("quality", "provider_anchor_consensus", "accepted", mode=mode, matched=len(consensus), attempted=len(anchors),
+              offset_seconds=offset, spread_seconds=spread, observations=[item[:2] for item in observations],
+              consensus=[item[:2] for item in consensus])
+        print(f"[nightingale:LOG] Provider lyric timing corroborated by {len(consensus)}/{len(anchors)} "
+              f"acoustic anchors (offset={offset:+.2f}s, {mode})", flush=True)
+        return offset, observations
+
+    offset, observations = check(candidates, "wide")
+    if offset is not None or not observations or len(candidates) < 3:
+        return offset
+    # Widely padded cues can include several identical rapid phrases. A
+    # second, local check can disambiguate them when at least one wide anchor
+    # already matched; the score, coverage and distributed consensus gates
+    # are identical and repeated text alone cannot establish a match.
+    local = [(segment, dict(window, start=max(0., segment["start"] - 0.5),
+                            end=min(duration, segment["end"] + 0.5)))
+             for segment, window in candidates]
+    return check(local, "local")[0]
 
 
 def independent_line_timing(payload, expected_lines):

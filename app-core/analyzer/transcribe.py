@@ -4,6 +4,7 @@ import re
 import json
 import os
 import tempfile
+import statistics
 import unicodedata
 from difflib import SequenceMatcher
 
@@ -526,6 +527,16 @@ def _redistribute_words_across_spans(words, spans):
     return out
 
 
+def _estimate_reference_gap(surface, audio, left, right, reference_runs=1):
+    """A failed global CTC run can only estimate one acoustically supported phrase."""
+    active = _trim_vocal_window(audio, left, right) if right > left else None
+    min_ctc_duration = 0.02 * len(_remix_text_key([surface]))
+    if (reference_runs > 1 or active is None or active[1] - active[0] < min_ctc_duration
+            or any(b[0] - a[1] >= 3.0 for a, b in zip(active[2], active[2][1:]))):
+        return None
+    return active[:2]
+
+
 def _align_mixed_japanese(raw_segments, audio, device, pre_align_cleanup, *, preserve_reference=False):
     """First place kana runs acoustically. Use gaps between their anchors
     as English CTC search windows; never attach an English sentence to a
@@ -545,8 +556,9 @@ def _align_mixed_japanese(raw_segments, audio, device, pre_align_cleanup, *, pre
                 if parts and lang == "en" and parts[-1]["lang"] == "en":
                     parts[-1]["text"] += " " + clean
                     parts[-1]["surface"] += " " + surface
+                    parts[-1]["reference_runs"] = parts[-1].get("reference_runs", 1) + 1
                 else:
-                    parts.append({"lang": lang, "surface": surface, "text": clean})
+                    parts.append({"lang": lang, "surface": surface, "text": clean, "reference_runs": 1})
         if not parts:
             continue
         chunk = {"start": seg["start"], "end": seg["end"], "parts": parts}
@@ -650,6 +662,11 @@ def _align_mixed_japanese(raw_segments, audio, device, pre_align_cleanup, *, pre
                 )
                 words = _redistribute_words_across_spans(words, active_spans)
                 corrected_reason = "Existing collapsed/early-burst recovery"
+        if words and preserve_reference and not part.get("active_spans"):
+            scores = [word["score"] for word in words if isinstance(word.get("score"), (int, float))]
+            if not scores or statistics.median(scores) < 0.35:
+                mixed_timing(window_index, raw, part, acoustic, [], "rejected", "Weak forced path without detected vocal activity")
+                continue
         mixed_timing(window_index, raw, part, acoustic, words, "accepted" if words else "rejected", corrected_reason)
         if words:
             part["display"] = _build_segments(words, is_cjk=False)
@@ -665,10 +682,18 @@ def _align_mixed_japanese(raw_segments, audio, device, pre_align_cleanup, *, pre
                 if _remix_text_key([display]) == _remix_text_key([part["surface"]]):
                     continue
                 left, right = part.get("gap", (chunk["start"], chunk["end"]))
-                if right > left:
-                    word = {"word": part["surface"], "start": left, "end": right, "estimated": True}
-                    part["display"] = [{"text": part["surface"], "start": left, "end": right, "words": [word]}]
-                    print("[nightingale:LOG] Preserved supplied English lyric with estimated line timing", flush=True)
+                # An unverified gap is not a line cue. Never stretch several
+                # failed lyric rows over one guessed interval.
+                active = (_estimate_reference_gap(part["surface"], audio, left, right, part["reference_runs"])
+                          if "gap" in part else None)
+                if active is None:
+                    event("quality", "mixed_reference_gap", "rejected", window=[left, right],
+                          reason="Missing or discontinuous acoustic support for unverified English lyrics")
+                    raise NoAlignmentError("Unverified mixed lyric gap lacks reliable acoustic coverage")
+                start, end = active
+                word = {"word": part["surface"], "start": start, "end": end, "estimated": True}
+                part["display"] = [{"text": part["surface"], "start": start, "end": end, "words": [word]}]
+                print("[nightingale:LOG] Preserved supplied English lyric within detected active span", flush=True)
     output = [seg for chunk in chunks for part in chunk["parts"] for seg in part.get("display", [])]
     output.sort(key=lambda seg: seg["start"])
     if not output:

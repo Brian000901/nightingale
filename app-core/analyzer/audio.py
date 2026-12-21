@@ -1,6 +1,7 @@
 """Audio analysis utilities: vocal region detection, silence splitting, normalization."""
 
 import os
+import math
 import subprocess
 import tempfile
 
@@ -158,6 +159,70 @@ def detect_vocal_region(audio, sr: int = ALIGNMENT_SAMPLE_RATE, win_secs: float 
     print(f"[nightingale:LOG] Vocal region (with {padding}s padding): {vocal_start:.1f}s - {vocal_end:.1f}s (song duration: {duration_secs:.1f}s)", flush=True)
 
     return vocal_start, vocal_end
+
+
+def recover_alignment_audio(vocals, original_path, windows, sr=ALIGNMENT_SAMPLE_RATE):
+    """Use the original recording only in verified cues with severe stem loss.
+
+    Energy is a screening signal, never proof of singing. Callers still need
+    acoustic token evidence for word timing; weak recovered cues can only use
+    the independently verified line timing. Audio is never shifted or resized.
+    """
+    from diagnostics import event
+    step = int(sr * 0.25)
+    vocal_rms = np.asarray(_windowed_rms(vocals, sr, 0.25))
+    if not len(vocal_rms) or not windows:
+        return vocals, {}
+    quiet = vocal_rms < max(0.001, max(vocal_rms) * get_vocal_threshold_pct())
+    candidates = []
+    for index, (start, end) in enumerate(windows):
+        bins = np.arange(max(0, int(start * sr) // step), min(len(quiet), math.ceil(end * sr / step)))
+        if len(bins) and np.mean(quiet[bins]) >= 0.65:
+            candidates.append((index, start, end, bins))
+    if not candidates:
+        return vocals, {}
+    try:
+        original = load_audio(original_path)
+    except (OSError, RuntimeError) as error:
+        event("alignment", "missing_stem_audio", "skipped", reason=str(error)[:300])
+        return vocals, {}
+    if abs(len(original) - len(vocals)) > sr * 0.1 or not len(original):
+        event("alignment", "missing_stem_audio", "skipped", reason="Original and stem lengths differ")
+        return vocals, {}
+    original_rms = np.asarray(_windowed_rms(original, sr, 0.25))
+    count = min(len(original_rms), len(vocal_rms))
+    active = original_rms[:count] > max(0.01, max(original_rms) * 0.10)
+    missing = quiet[:count] & active & (vocal_rms[:count] < original_rms[:count] * 0.15)
+    recovered = {}
+    use_original = np.zeros(count, dtype=bool)
+    for index, start, end, bins in candidates:
+        bins = bins[bins < count]
+        if not len(bins) or np.mean(missing[bins]) < 0.60:
+            continue
+        played = bins[active[bins]]
+        if not len(played):
+            continue
+        # Preserve confirmed source bounds, excluding actual silence at the
+        # edges. A short cue is never expanded merely because its text is long.
+        left = max(start, played[0] * step / sr)
+        right = min(end, (played[-1] + 1) * step / sr, len(vocals) / sr)
+        if right <= left:
+            continue
+        recovered[index] = (float(left), float(right))
+        use_original[bins[missing[bins]]] = True
+    if not recovered:
+        return vocals, {}
+    audio = vocals.copy()
+    # Avoid raising the global RMS threshold used later to trim the unchanged
+    # vocal passages. A common scalar preserves the original waveform timing.
+    gain = min(1.0, max(0.01, float(max(vocal_rms))) / float(max(original_rms)))
+    for index in np.flatnonzero(use_original):
+        start, end = index * step, min((index + 1) * step, len(audio), len(original))
+        audio[start:end] = original[start:end] * gain
+    event("alignment", "missing_stem_audio", "recovered", reason="Verified lyric windows with strongly attenuated stem and active original audio",
+          lines=len(recovered), original_audio_seconds=float(np.sum(use_original)) * step / sr,
+          samples=[{"index": i, "window": list(bounds)} for i, bounds in list(recovered.items())[:24]])
+    return audio, recovered
 
 
 def detect_pause_chunks(audio, vocal_start: float, vocal_end: float, sr: int = ALIGNMENT_SAMPLE_RATE,

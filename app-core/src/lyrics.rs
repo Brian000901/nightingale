@@ -2388,7 +2388,7 @@ fn netease_original_segments(value: &serde_json::Value) -> Option<Vec<lrc::LrcSe
             // Metadata credits are frequently timed at the beginning of an
             // otherwise empty or instrumental upload. Don't align those as vocals.
             let label = lower.split_once([':', '：']).map(|(key, _)| key.trim());
-            !label.is_some_and(|key| ["作词", "作詞", "作曲", "编曲", "編曲", "制作", "製作", "混音", "母带", "母帶",
+            !label.is_some_and(|key| ["作词", "作詞", "作曲", "编曲", "編曲", "制作", "製作", "制作人", "製作人", "混音", "母带", "母帶",
                 "演唱", "歌手", "lyricist", "composer", "arranger", "producer"].contains(&key))
                 && !["纯音乐", "純音樂", "instrumental"].iter().any(|prefix| lower.starts_with(*prefix))
         }).collect();
@@ -3790,9 +3790,9 @@ mod lrclib_search_tests {
 
     #[test]
     fn netease_yrc_preserves_independent_lrc_even_when_positions_disagree() {
-        let raw = "[0,1000](0,1000,0)作詞 : Credit\n[2000,1000](2000,1000,0)First lyric line\n[5000,1000](5000,1000,0)Second lyric line";
+        let raw = "[0,500](0,500,0)作詞 : Credit\n[500,500](500,500,0)制作人 : Credit\n[2000,1000](2000,1000,0)First lyric line\n[5000,1000](5000,1000,0)Second lyric line";
         let value = serde_json::json!({"code": 200, "yrc": {"lyric": raw}, "lrc": {"lyric":
-            "[00:00.00]作詞 : Credit\n[00:02.00]First lyric line\n[00:25.00]Second lyric line"}});
+            "[00:00.00]作詞 : Credit\n[00:00.50]制作人 : Credit\n[00:02.00]First lyric line\n[00:25.00]Second lyric line"}});
         let timing = netease_record_timing(&value).unwrap();
         assert_eq!(timing["format"], "yrc");
         assert_eq!(timing["data"], raw);
