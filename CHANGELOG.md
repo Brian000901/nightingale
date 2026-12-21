@@ -5,11 +5,25 @@ All notable changes to Nightingale are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Upstream releases use semantic versioning; this fork uses calendar versions (YY.M.D).
 
-The release pipeline (`.github/workflows/release.yml`) extracts the section
-matching the pushed tag (e.g. `v0.6.0` -> `## [0.6.0]`) and uses it as the
-GitHub Release body. If a section is missing the release is still created
-with a fallback body, but ideally every tagged version has its own entry
-below.
+The fork build workflow publishes date-based pre-releases with notes from the
+release commit. The upstream release workflow uses the matching changelog
+section as its release body.
+
+## [26.12.21] - 2026-12-21
+
+### Features and improvements
+
+- Add persistent structured Analysis Details to the admin library, including provider records, reference decisions, alignment windows, quality evidence and a shared performance timeline.
+- Improve queue status and library management, with simplified progress and final lyric-source labels, responsive admin actions and diagnostic copying.
+- Reuse model caches and overlap analyzer initialization, provider lookups and reference audio preparation. Retain full-version references across bounded background searches and avoid redundant provider requests.
+
+### Fixes
+
+- Preserve concurrent lyric cues and independently render their timing; deduplicate identical cues and preserve native word timing.
+- Recover contextual readings for unknown Japanese iteration-mark compounds and retain alignment-to-display mapping.
+- Preserve independent NetEase LRC alongside YRC, reject conflicting timing, and acoustically verify line windows before falling back. Constrain inferred line ends at instrumental gaps and reject suspicious global CTC placement through existing ASR fallback.
+- Enrich compatible legacy NetEase YRC caches using the stored recording ID. Keep previous caches usable if the lookup fails.
+- Improve provider rejection diagnostics, bounded reference cancellation, partial publication, and short-edit verification without changing model selection or acoustic thresholds.
 
 ## [26.12.19] - 2026-12-19
 

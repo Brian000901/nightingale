@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "Nightingale"
-version = "26.12.19"
+version = "26.12.21"
 dependencies = [
  "app-api",
  "app-core",
@@ -172,7 +172,7 @@ checksum = "7f202df86484c868dbad7eaa557ef785d5c66295e41b460ef922eca0723b842c"
 
 [[package]]
 name = "app-api"
-version = "26.12.19"
+version = "26.12.21"
 dependencies = [
  "app-core",
  "serde",
@@ -182,7 +182,7 @@ dependencies = [
 
 [[package]]
 name = "app-core"
-version = "26.12.19"
+version = "26.12.21"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -4777,7 +4777,7 @@ dependencies = [
 
 [[package]]
 name = "server"
-version = "26.12.19"
+version = "26.12.21"
 dependencies = [
  "app-api",
  "app-core",

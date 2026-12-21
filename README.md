@@ -3,161 +3,182 @@
 </p>
 
 <p align="center">
-  Karaoke from any song in your music library, powered by neural networks.
+  Local AI-powered karaoke with a shared song queue, online video imports, and multilingual lyrics.
 </p>
 
 <p align="center">
-  <a href="https://github.com/rzru/nightingale/actions/workflows/release.yml"><img alt="Build" src="https://img.shields.io/github/actions/workflow/status/rzru/nightingale/release.yml?style=flat-square&label=build"></a>
-  <a href="https://hub.docker.com/r/razzaru/nightingale"><img alt="Docker Pulls" src="https://img.shields.io/docker/pulls/razzaru/nightingale?style=flat-square&logo=docker&logoColor=white&label=docker%20pulls"></a>
-  <a href="https://github.com/rzru/nightingale/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/rzru/nightingale?style=flat-square"></a>
+  <a href="https://github.com/Brian000901/nightingale/actions/workflows/fork-build.yml"><img alt="Build" src="https://img.shields.io/github/actions/workflow/status/Brian000901/nightingale/fork-build.yml?branch=master&style=flat-square"></a>
+  <a href="https://github.com/Brian000901/nightingale/releases"><img alt="Pre-releases" src="https://img.shields.io/github/v/release/Brian000901/nightingale?include_prereleases&style=flat-square"></a>
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=flat-square"></a>
-  <a href="https://www.patreon.com/cw/nightingalekaraoke"><img alt="Patreon" src="https://img.shields.io/badge/Patreon-Support-FF424D?style=flat-square&logo=patreon&logoColor=white"></a>
-  <a href="https://ko-fi.com/nightingalekaraoke"><img alt="Ko-fi" src="https://img.shields.io/badge/Ko--fi-Buy_a_coffee-FF5E5B?style=flat-square&logo=ko-fi&logoColor=white"></a>
 </p>
 
 <p align="center">
-  <a href="https://nightingale.cafe/">Website</a> ·
-  <a href="https://github.com/rzru/nightingale/releases/latest">Downloads</a> ·
-  <a href="https://nightingale.cafe/docs/">Documentation</a> ·
+  <a href="https://github.com/Brian000901/nightingale/releases">Downloads</a> ·
   <a href="CHANGELOG.md">Changelog</a> ·
-  <a href="https://discord.gg/68Vgng9vYp">Discord</a>
+  <a href="docs/KTV.md#admin-setup">Admin setup</a> ·
+  <a href="https://github.com/rzru/nightingale">Upstream project</a>
 </p>
 
----
+Nightingale turns your music collection into a karaoke library. This fork of [Nightingale by rzru](https://github.com/rzru/nightingale) extends the desktop and self-hosted experience with online song requests, role-based remote controls, improved lyric resolution and alignment, and detailed analysis diagnostics. Audio separation and recognition run on the host. Phones and browsers can browse songs and join the queue while the host prepares tracks and plays karaoke.
 
-Nightingale turns music you already have into karaoke. It can separate lead vocals, find or produce word-timed lyrics, and play tracks with synchronized highlighting, pitch scoring, key and tempo controls, multiplayer, and dynamic backgrounds. Use the native desktop app on Linux, macOS, or Windows, or run the same experience as a self-hosted web app.
+## Features
 
-## Highlights
-
-- **Bring your library** — scan local audio, video, and UltraStar files, or connect Plex, Jellyfin, or Navidrome. Existing provider and folder playlists appear as read-only navigation.
-- **Prepare tracks locally** — separate vocals with UVR Karaoke or Demucs, then use LRCLIB, local or pasted LRC, or automatic transcription and alignment for lyrics.
-- **Sing your way** — follow synchronized lyrics, score microphone pitch, adjust key and tempo, mix guide vocals, monitor the microphone, and compensate for room latency.
-- **Run a karaoke night** — build a playback queue, keep managing it during Session mode, switch profiles, compare scoreboards, or assign separate microphones to two to four local players.
-- **Set the stage** — use source video, GPU shaders, Pixabay loops, or custom image, video, and shader backgrounds; reposition and scale lyrics and the pitch graph.
-- **Use the screen you have** — desktop and self-hosted modes share the same karaoke core, with keyboard, gamepad, touch, and layouts ranging from phones to 4K displays.
-
-Detailed behavior, supported media formats, controls, analyzer options, and current limitations live in the [user guide](https://nightingale.cafe/docs/).
-
-## Get Nightingale
-
-**This fork:** [Beta releases](https://github.com/Brian000901/nightingale/releases) provide Windows x64 standalone and installer builds, plus a Linux x64 web server archive. [Actions builds](https://github.com/Brian000901/nightingale/actions/workflows/fork-build.yml) provide the same downloads without an extra ZIP wrapper. GitHub displays the SHA-256 digest of each release asset. Fork versions follow the calendar (YY.M.D), with beta tags such as `v26.12.19-beta.1`.
-
-Upstream distribution options:
-
-| Mode | Start here |
+| Feature | What you can do |
 | --- | --- |
-| Desktop | [Download the latest release](https://github.com/rzru/nightingale/releases/latest) |
-| Self-hosted Linux | [Installation guide](https://nightingale.cafe/docs/self-hosted.html) |
-| Docker | [CPU and CUDA images](https://nightingale.cafe/docs/docker.html) |
+| Music library | Scan local audio, video and UltraStar files, or connect Plex, Jellyfin and Navidrome. Search and filter the library, and reuse cached songs. |
+| Online songs | Search YouTube or Bilibili, paste video links, import tracks into the library, or request them for playback. The host handles downloads and preparation. |
+| Karaoke playback | Sing with synchronized line or word highlighting, source video, guide vocals, key and tempo controls, microphone pitch scoring, and local multiplayer. |
+| Multilingual lyrics | Display Japanese romanization, Chinese pronunciation and Simplified/Traditional conversion, Korean readings, and mixed-language lyrics. Romanization preferences are configurable by language. |
+| Remote queue | Share a QR code for guests to add songs and manage their own requests. See preparation status and the selected lyric source. |
+| Admin management | Manage queue, playback, backgrounds, library and host settings. Edit lyrics, realign, refetch lyrics, force transcription, cancel analysis, refresh metadata, and delete analysis caches. |
+| Analysis Details | Inspect the selected lyric provider and recording, model and alignment paths, timestamps, fallbacks, errors, cache use and measured performance. Copy diagnostics for troubleshooting. |
 
-Desktop releases support Linux x86_64/aarch64, macOS Apple Silicon/Intel, and Windows x86_64. Self-hosted release binaries support Linux x86_64/aarch64.
+Playback supports desktop, touch, keyboard and gamepad input. Lyrics and pitch graph placement, backgrounds, and audio controls can be adjusted for the display and karaoke setup.
 
-First launch prepares an isolated copy of ffmpeg, Python, the analyzer packages, and required ML models. No system Python setup is needed, but the initial download is several gigabytes. GPU acceleration is optional; analysis falls back to CPU when CUDA or Apple Silicon acceleration is unavailable.
+## Downloads and setup
 
-See [Getting Started](https://nightingale.cafe/docs/getting-started.html) for setup, platform-specific notes, updates, and adding music. For failures, check [Troubleshooting](https://nightingale.cafe/docs/troubleshooting.html).
+Download the fork's [calendar-versioned beta releases](https://github.com/Brian000901/nightingale/releases) or the corresponding [GitHub Actions builds](https://github.com/Brian000901/nightingale/actions/workflows/fork-build.yml).
 
-## Documentation
+| Distribution | Files |
+| --- | --- |
+| Windows x64 desktop | Standalone EXE, NSIS setup EXE, or MSI installer |
+| Linux x64 self-hosted | `nightingale-server-linux-x64.tar.gz` |
 
-- [Library sources](https://nightingale.cafe/docs/library-sources.html)
-- [Lyrics and transcription](https://nightingale.cafe/docs/lyrics.html)
-- [Controls](https://nightingale.cafe/docs/controls.html)
-- [Scoring](https://nightingale.cafe/docs/scoring.html) and [multiplayer](https://nightingale.cafe/docs/multiplayer.html)
-- [Backgrounds](https://nightingale.cafe/docs/backgrounds.html)
-- [Self-hosted web mode](https://nightingale.cafe/docs/self-hosted.html) and [Docker](https://nightingale.cafe/docs/docker.html)
-- [Building from source](https://nightingale.cafe/docs/building.html)
+Windows installers are unsigned. Updates to the fork are installed manually. The shared codebase also retains upstream desktop platform support; the fork's automated release artifacts currently target the platforms listed above.
+
+First launch prepares managed FFmpeg, Python, analyzer dependencies and selected AI models. An internet connection and several gigabytes of available storage may be required on first use. NVIDIA CUDA is supported, and the analyzer also has CPU and platform-dependent acceleration paths. Actual performance depends on the song, models, available RAM/VRAM and competing workloads. Model downloads and provider network requests can increase preparation time.
+
+### Desktop
+
+Launch Nightingale, complete setup, add a local library or import a video, and select a song to analyze or queue. Previously prepared tracks can be played from cache. If an online service requires authentication, configure it in the host's settings. YouTube supports browser cookies and exported cookie files; available Bilibili login options are shown in the platform settings. Sessions can expire and may require renewed authentication.
+
+### Self-hosted server
+
+Extract the Linux archive and run the server with an admin password supplied through the host environment.
+
+```bash
+export NIGHTINGALE_ADMIN_PASSWORD='replace-with-your-own-strong-password'
+./nightingale
+```
+
+Open `http://localhost:8080` on the host. For deployment options run `./nightingale --help`. Set `NIGHTINGALE_REMOTE_URL` to the public HTTPS origin when using a reverse proxy. See the [deployment notes](docs/KTV.md#deployment) for WebSocket forwarding and LAN security.
+
+### Remote karaoke sessions
+
+The desktop LAN server uses port **64449** by default. The Linux server uses **8080**.
+
+- **Admin** — open `/admin` and sign in with the host password. Multiple signed-in browsers may manage the session independently. The admin library includes per-song Analysis Details.
+- **Guest** — scan the shared queue QR code to pair the browser and open `/q`. Each browser has its own paired session and may add songs or remove its own requests.
+- **Host** — keep the playback view open on the karaoke display. The host prepares media and controls playback.
+
+On desktop, the first-run admin setup lets you choose a password. The server accepts `NIGHTINGALE_ADMIN_PASSWORD` or a pre-provisioned local password file. See [Admin setup](docs/KTV.md#admin-setup) and [User pairing](docs/KTV.md#user-pairing). Guest sessions use browser cookies. The queue is session-local, while imported library tracks and their analysis caches persist.
+
+Online queue requests are prepared asynchronously. A successful request clears the input and starts a 10-second request cooldown. Queue-only downloads are disposable after pending requests, queue entries and playback references are released. Importing a song into the library retains it permanently.
+
+## How analysis works
+
+### Audio and models
+
+| Stage | Implementation |
+| --- | --- |
+| Stem separation | Mel-Band RoFormer karaoke model (default) or Demucs |
+| Speech recognition | Qwen3-ASR 1.7B |
+| Forced alignment | Language-specific wav2vec2 CTC models (default), with Qwen3-ForcedAligner and supported alternative alignment modes |
+| Text and readings | Script-aware language routing, contextual Japanese readings, multilingual lyric handling and Chinese script conversion |
+
+The Rust host orchestrates the local Python analyzer. Analyzer startup overlaps lyric lookup when possible. Models are reused within the existing GPU and host-memory budget, and cached stems and transcripts are reused on later analyses.
+
+### Lyrics resolution
+
+The analysis pipeline respects supplied lyrics and compatible cached lyrics. For YouTube it tries manually authored captions and checks their language against the vocals. Caption cue times from the same video are retained, with word alignment attempted within suitable cues. Automatic YouTube captions are excluded from lyric resolution.
+
+External lyric providers are queried concurrently with ordered preference for **NetEase Cloud Music, LRCLIB and Utaten**. Search accounts for multilingual titles, artist ordering, featured artists, video labels, covers, remixes and short versions. Candidate eligibility considers recording identity, duration and textual evidence.
+
+- Provider word timing is validated before reuse. For NetEase, independent LRC is retained alongside YRC; conflicting or invalid word timing can fall back to acoustically corroborated line timing. Long instrumental breaks can constrain inferred line windows.
+- Overlapping cues retain independent text and time windows. Native word timing is preserved; ambiguous overlaps can remain line-timed.
+- A longer recording can supply reference lyrics for a short edit. Recording-excerpt verification checks waveform consistency before reusing its timebase. Otherwise, existing ASR text verification can establish the applicable excerpt or remix lyrics.
+- If supplied lyrics cannot be verified or aligned, the analyzer can transcribe the vocals using Qwen3-ASR. Pure instrumental recordings and tracks whose lyric processing fails have playable outcomes, with the original media available without lyrics. Complete analysis errors are reported separately.
+
+Word highlighting depends on the acoustic evidence. Some lines use estimated or line-level timing, particularly when vocals overlap or the available reference differs from the recording. Lyrics providers and online video services can fail or change their content or access requirements.
+
+### Analysis status and diagnostics
+
+The queue shows the active preparation stage, lyric source and playable result. Administrators can open **Analysis Details** from the library to inspect recent attempts, including provider matching and rejection reasons, references, cache hits, performed stages, backend/model selection, alignment windows, available quality metrics, errors and measured real-time factor (RTF).
+
+Analysis histories are bounded, with sample limits to avoid recording full lyrics or audio. The performance view uses a shared wall-clock timeline for background work and waiting. RTF is elapsed analysis time divided by audio duration; overlapping stage durations are inclusive measurements. Older cached songs without diagnostics remain playable.
+
+### Cache and reanalysis
+
+Analysis artifacts are keyed by the source hash. Existing stems can be reused for lyric editing, realignment and retranscription. Providing timed lyrics, forcing transcription, fetching a new lyric source and reanalyzing serve different workflows; the Admin library exposes the applicable operations per song. A legacy NetEase YRC cache that retains a provider record ID can retrieve the matching LRC during reanalysis, subject to validation.
 
 ## Architecture
 
-Desktop and self-hosted delivery share one Rust application core and one React frontend. Transport adapters stay thin so karaoke behavior does not diverge between Tauri and the web server.
-
 ```mermaid
 flowchart LR
-    UI["React UI"] --> Bridge["Typed bridge / client"]
-    Bridge --> Tauri["Tauri IPC adapter"]
-    Bridge --> Web["HTTP + WebSocket adapter"]
-    Tauri --> API["app-api command contract"]
-    Web --> API
-    API --> Core["app-core"]
-    Core --> Sources["Folder / Plex / Jellyfin / Navidrome"]
-    Core --> Storage["SQLite library + cache"]
-    Core --> Analyzer["Local Python analyzer"]
+    UI[React interface] --> API[Shared app-api contract]
+    UI --> Remote[LAN and web sessions]
+    Remote --> API
+    API --> Core[Rust app-core]
+    Core --> Sources[Local and online media sources]
+    Core --> DB[SQLite library and analysis cache]
+    Core --> Providers[Lyrics and reference lookup]
+    Core --> Python[Persistent local Python analyzer]
+    Providers --> Python
+    Python --> DB
 ```
 
-The analyzer runs as a persistent local process over token-authenticated loopback IPC, avoiding model startup cost for every song. Analysis artifacts are cached by BLAKE3 source hash, so unchanged tracks reuse stems, transcripts, lyrics, and shifted playback variants.
+Both the Tauri desktop app and Axum web server share the same core and frontend. The analyzer communicates with the host over authenticated loopback IPC. Remote sessions use the host's authorization checks for library operations and diagnostics.
 
-### Repository layout
-
-| Path | Responsibility |
+| Path | Purpose |
 | --- | --- |
-| `app-core/` | Shared application behavior, source adapters, persistence, media serving, analyzer orchestration, and analyzer scripts |
-| `app-api/` | Shared command contract, dispatch, state, events, and error classification |
-| `client/src/` | React interface, feature modules, typed runtime bridge, playback, and microphone processing |
-| `client/src-tauri/` | Tauri desktop adapter and native capabilities |
-| `client/src-server/` | Axum HTTP/WebSocket adapter and embedded web bundle |
-| `site/` | Astro website and mdBook user guide |
-| `docker/`, `scripts/` | Container and bare-metal self-hosted distribution |
+| `app-core/` | Media sources, library/cache, lyrics search, analysis orchestration and Python analyzer |
+| `app-api/` | Shared API contracts, state, events and dispatch |
+| `client/src/` | React UI, playback, remote control, library and administration |
+| `client/src-tauri/` | Native desktop adapter |
+| `client/src-server/` | Self-hosted HTTP/WebSocket server |
+| `site/` | Upstream-derived website and user guide |
+| `docker/`, `scripts/` | Self-hosted distribution tooling |
 
 ## Development
 
-### Prerequisites
-
-| Tool | Version |
-| --- | --- |
-| Rust | 1.94.1, pinned by `rust-toolchain.toml` |
-| Node.js | 22.12 or newer |
-| pnpm | 11.2.2 |
-
-Platform build packages, including Windows ASIO and Linux WebKit requirements, are listed in the [building guide](https://nightingale.cafe/docs/building.html).
-
-### Run the desktop app
+Prerequisites are Rust 1.94.1 (pinned in `rust-toolchain.toml`), Node.js 22.12 or newer, and pnpm 11.2.2. Platform-specific packages, including WebKit on Linux and the ASIO SDK for Windows audio builds, are covered in the upstream [build guide](https://nightingale.cafe/docs/building.html) and this fork's [build workflow](.github/workflows/fork-build.yml).
 
 ```bash
-git clone https://github.com/rzru/nightingale.git
+git clone https://github.com/Brian000901/nightingale.git
 cd nightingale
 pnpm --dir client install --frozen-lockfile
 cargo desktop dev
 ```
 
-Create a production bundle for the current platform with:
+Build the desktop app or Linux server:
 
 ```bash
 cargo desktop build
+pnpm --dir client build
+cargo build --release --locked -p server
 ```
 
-Before submitting application changes, run the repository checks:
+### Regression checks
 
 ```bash
-pnpm --dir client format
-pnpm --dir client quality
+cargo test -p app-core -p app-api -p server --lib
+python -m pip install numpy pyyaml scipy "fugashi[unidic-lite]>=1.3" "pykakasi>=2.3"
+python -m unittest discover -s app-core/analyzer/tests
+node --experimental-strip-types --test client/tests/*.test.mjs
+pnpm --dir client typecheck
+pnpm --dir client build
 ```
 
-Website and guide tooling runs separately from `site/`; use `pnpm --dir site build` to validate those changes.
-
-## Contributing
-
-Nightingale follows a discussion-first workflow. Before implementing a feature or behavior change, open a [GitHub Discussion](https://github.com/rzru/nightingale/discussions) and wait for it to be approved. Small documentation corrections and obvious bug fixes can go directly to a pull request. Read [CONTRIBUTING.md](CONTRIBUTING.md) before starting.
+The Python unit tests run without model downloads. Real-song precision and RTF checks require the corresponding media, downloaded models and a suitable GPU. See [CONTRIBUTING.md](CONTRIBUTING.md) for repository conventions.
 
 ## Releasing
 
-Tags matching `v*` trigger [the release workflow](.github/workflows/release.yml). It verifies the tag against the desktop manifests, extracts release notes from [CHANGELOG.md](CHANGELOG.md), and creates a draft containing desktop installers, updater artifacts, and self-hosted server archives. Smoke-test the draft artifacts, then publish the release through GitHub.
+This fork uses calendar versions `YY.M.D` with numbered beta tags such as `v26.12.21-beta.1`. [Fork build](.github/workflows/fork-build.yml) builds the Windows desktop and Linux server artifacts. A deliberately named `release(beta): vYY.M.D-beta.N` commit on `master` or a manual workflow dispatch with `beta_tag` set publishes a GitHub pre-release after both build jobs succeed and the versions and artifacts are verified. GitHub displays the SHA-256 digest for each release asset. See [CHANGELOG.md](CHANGELOG.md) for release history.
 
-```bash
-git tag v<version>
-git push origin v<version>
-```
+## Credits and license
 
-The workflow and its helper scripts are the canonical source for artifact and signing details.
+Nightingale is based on the open-source [upstream Nightingale project](https://github.com/rzru/nightingale). Its [website](https://nightingale.cafe/), [user guide](https://nightingale.cafe/docs/) and community resources remain useful for the shared karaoke features. Support upstream development through [Patreon](https://www.patreon.com/cw/nightingalekaraoke) or [Ko-fi](https://ko-fi.com/nightingalekaraoke).
 
-## Support the project
+Licensed under GPL-3.0-or-later. See [LICENSE](LICENSE).
 
-Nightingale is free, open source, and maintained in spare time. Support ongoing development through [Patreon](https://www.patreon.com/cw/nightingalekaraoke) or [Ko-fi](https://ko-fi.com/nightingalekaraoke).
-
-## License
-
-GPL-3.0-or-later — see [LICENSE](LICENSE).
-
-### Third-party data
-
-Chinese title normalization incorporates character-mapping data derived from [OpenCC](https://github.com/BYVoid/OpenCC), licensed under Apache-2.0. See [OpenCC's license](app-core/data/OPENCC-LICENSE.txt). The license is embedded in the application and written alongside the analyzer resources; the Linux server archive also includes a copy.
-
-Automatic lyric matching also queries [Kara.moe / Karaoke Mugen](https://kara.moe/) through its public API, without an account. Database metadata is attributed to the Kara.moe database contributors (ODbL); karaoke synchronization contributions have their own license and the underlying lyrics remain the property of their respective rights holders. See the [Kara.moe database license](https://github.com/karamoe/karaokebase/blob/master/LICENSE.md). Nightingale does not bundle the karaoke database or reuse its original timing for remixes.
+Chinese title normalization incorporates character-mapping data derived from [OpenCC](https://github.com/BYVoid/OpenCC), licensed under Apache-2.0. See the [included OpenCC license](app-core/data/OPENCC-LICENSE.txt). Model checkpoints and provider content are subject to their respective licenses and terms. Lyrics and imported media remain the property of their respective rights holders.

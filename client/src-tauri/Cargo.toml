@@ -1,6 +1,6 @@
 [package]
 name = "Nightingale"
-version = "26.12.19"
+version = "26.12.21"
 description = "Nightingale — Karaoke from your music library."
 authors = ["rzru <rzzzzru@gmail.com>"]
 license = "GPL-3.0"
