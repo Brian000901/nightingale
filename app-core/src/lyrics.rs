@@ -116,6 +116,7 @@ struct LyricsSearchHints {
     // not borrow the uploader or the artist inferred from the other split.
     primary_pair: Option<(String, String)>,
     reverse_pair: Option<(String, String)>,
+    parallel_recording_credits: Vec<(String, String)>,
     uploader: String,
     vocal_credits: Vec<String>,
     album: String,
@@ -625,7 +626,7 @@ fn title_script(text: &str) -> Option<&'static str> {
 // A spaced artist separator is structural; keep the rest of the title byte
 // for byte, including further hyphens. For legacy Chinese titles only accept
 // an unspaced hyphen when both adjacent characters are Han.
-fn split_artist_title(title: &str) -> Option<(&str, &str)> {
+fn split_top_level<'a>(title: &'a str, separators: &[&str]) -> Option<(&'a str, &'a str)> {
     let mut closing = Vec::new();
     for (index, character) in title.char_indices() {
         if closing.last() == Some(&character) {
@@ -633,7 +634,7 @@ fn split_artist_title(title: &str) -> Option<(&str, &str)> {
             continue;
         }
         if closing.is_empty() {
-            if let Some(sep) = [" - ", " – ", " — ", " − ", " | ", "｜"].iter()
+            if let Some(sep) = separators.iter()
                 .find(|sep| title[index..].starts_with(**sep))
             {
                 let left = title[..index].trim();
@@ -649,6 +650,11 @@ fn split_artist_title(title: &str) -> Option<(&str, &str)> {
             closing.push(close);
         }
     }
+    None
+}
+
+fn split_artist_title(title: &str) -> Option<(&str, &str)> {
+    if let Some(pair) = split_top_level(title, &[" - ", " – ", " — ", " − ", " | ", "｜"]) { return Some(pair); }
     if title.contains(['「', '『', '《', '"', '(', '（', '[', '【', '［', '“']) { return None; }
     for (index, _) in title.match_indices('-') {
         let left = &title[..index];
@@ -742,6 +748,41 @@ fn push_song_title(titles: &mut Vec<String>, translated_titles: &mut Vec<String>
     }
 }
 
+// A bilingual upload can repeat the recording credit in two scripts. Treat
+// these as two explicit artist/track pairs only when both halves are complete
+// and the uploader independently matches one of the billed artists.
+fn parallel_recording_credits(title: &str, uploader: &str) -> Vec<(String, String)> {
+    fn credit(side: &str) -> Option<(&str, &str)> {
+        for (open, close) in [('「', '」'), ('『', '』'), ('《', '》'), ('“', '”'), ('"', '"')] {
+            if let Some((artist, rest)) = side.split_once(open)
+                && let Some(song) = rest.strip_suffix(close)
+                && !artist.trim().is_empty() && !song.trim().is_empty()
+                && split_artist_title(artist.trim()).is_none()
+            {
+                return Some((song.trim(), artist.trim()));
+            }
+        }
+        let (artist, song) = split_artist_title(side)?;
+        if split_artist_title(song).is_some() || artist.contains(['/', '／']) || song.contains(['/', '／']) {
+            return None;
+        }
+        Some((unquote_title(song), artist))
+    }
+
+    if version_label(title) || short_edit_context(title) { return Vec::new(); }
+    let Some((left, right)) = split_top_level(title, &["/", "／"]) else { return Vec::new(); };
+    let (Some((song_a, artist_a)), Some((song_b, artist_b))) = (credit(left), credit(right)) else { return Vec::new(); };
+    let different_scripts = |a: &str, b: &str| title_script(a).zip(title_script(b)).is_some_and(|(a, b)| a != b);
+    let uploader = match_key(clean_channel_name(uploader));
+    if !different_scripts(artist_a, artist_b) || !different_scripts(song_a, song_b)
+        || uploader.chars().count() < 2
+        || ![artist_a, artist_b].iter().any(|artist| match_key(artist) == uploader)
+    {
+        return Vec::new();
+    }
+    [(song_a.to_owned(), artist_a.to_owned()), (song_b.to_owned(), artist_b.to_owned())].into()
+}
+
 fn clean_channel_name(artist: &str) -> &str {
     let artist = artist.trim();
     let lower = artist.to_ascii_lowercase();
@@ -817,8 +858,10 @@ impl LyricsSearchHints {
         let mut artists = artist_parts(artist);
         let mut primary_pair = None;
         let mut reverse_pair = None;
+        let mut parallel_credits = Vec::new();
         if online {
             let cleaned = clean_video_title(title);
+            let allow_parallel_credits = !version_label(&cleaned) && !short_edit_context(&cleaned);
             let featured = feature_credit(&cleaned).map(|(_, credit)| artist_parts(credit)).unwrap_or_default();
             let cleaned = strip_feature_credit(&cleaned).to_owned();
             if let Some((song, artist)) = media_credit_pair(&cleaned) {
@@ -934,6 +977,20 @@ impl LyricsSearchHints {
                 push_title(&mut titles, untagged);
             }
             push_title(&mut titles, &cleaned);
+            if allow_parallel_credits { parallel_credits = parallel_recording_credits(&cleaned, artist); }
+            if !parallel_credits.is_empty() {
+                // The explicit pairs are more reliable than treating the
+                // entire prefix before a later hyphen as the artist.
+                let mut ordered = Vec::new();
+                for (song, _) in &parallel_credits {
+                    push_title(&mut ordered, song);
+                    push_title(&mut translated_titles, song);
+                }
+                for old in &titles { push_title(&mut ordered, old); }
+                titles = ordered;
+                primary_pair = None;
+                reverse_pair = None;
+            }
             for artist in featured {
                 if !artists.iter().any(|old| match_key(old) == match_key(&artist)) {
                     artists.push(artist);
@@ -941,7 +998,7 @@ impl LyricsSearchHints {
             }
         }
         push_title(&mut titles, title);
-        Self { titles, translated_titles, artists, primary_pair, reverse_pair, uploader: artist.to_owned(),
+        Self { titles, translated_titles, artists, primary_pair, reverse_pair, parallel_recording_credits: parallel_credits, uploader: artist.to_owned(),
             vocal_credits: Vec::new(), album: album.to_owned(), duration, online, remix_fallback: false, short_edit_fallback: false, short_recording: false, version_reference: false }
     }
 
@@ -957,6 +1014,9 @@ impl LyricsSearchHints {
         // explicit cover, remix, live, or short-version qualifier.
         if artists.is_empty() || version_label(raw_title) || short_edit_context(raw_title) {
             return self;
+        }
+        if !self.parallel_recording_credits.iter().any(|(song, _)| track_key(song) == track_key(track)) {
+            self.parallel_recording_credits.clear();
         }
         let mut titles = Vec::new();
         push_song_title(&mut titles, &mut self.translated_titles, track);
@@ -1172,9 +1232,26 @@ impl LyricsSearchHints {
             .any(|pair| self.pair_matches(result, pair))
     }
 
+    // A vocalist can be credited separately from the recording artist (e.g.
+    // a project or band). Keep the alternative restricted to explicit title
+    // and performer pairs on a corroborated upload, never to other variants.
+    fn parallel_artist_matches(&self, result: &LrclibCandidate) -> bool {
+        if self.remix_fallback || self.short_recording || self.short_edit_fallback || self.version_reference
+            || result.instrumental { return false; }
+        let parts = artist_parts(&result.artist_name);
+        let uploader = match_key(clean_channel_name(&self.uploader));
+        let key = track_key(&result.track_name);
+        self.parallel_recording_credits.iter().any(|(title, artist)| {
+            track_key(title) == key && parts.iter().any(|part| {
+                let performer = match_key(part);
+                performer == match_key(artist) || performer == uploader
+            })
+        })
+    }
+
     fn candidate_artist_matches(&self, result: &LrclibCandidate) -> bool {
         (self.primary_title_matches(&result.track_name) && self.artist_matches(&result.artist_name))
-            || self.paired_artist_matches(result)
+            || self.paired_artist_matches(result) || self.parallel_artist_matches(result)
     }
 
     fn title_similarity(&self, title: &str) -> u32 {
@@ -1209,7 +1286,7 @@ impl LyricsSearchHints {
         if self.paired_artist_matches(result) { return true; }
         if !self.primary_title_matches(&result.track_name) { return false; }
         let delta = (self.duration - result.duration_secs).abs();
-        let artist = self.artist_matches(&result.artist_name);
+        let artist = self.artist_matches(&result.artist_name) || self.parallel_artist_matches(result);
         if self.version_reference {
             let title = &result.track_name;
             let distinctive = track_key(title).chars().count() >= if contains_cjk(title) { 3 } else { 5 };
@@ -1278,7 +1355,7 @@ impl LyricsSearchHints {
             return "Invalid recording duration";
         }
         if !self.primary_title_matches(&candidate.track_name) { return "Title does not match the permitted recording spelling"; }
-        let artist = self.artist_matches(&candidate.artist_name);
+        let artist = self.artist_matches(&candidate.artist_name) || self.parallel_artist_matches(candidate);
         if self.short_edit_fallback {
             if candidate.instrumental { return "Instrumental cannot be a vocal reference"; }
             if !candidate.duration_unknown && (candidate.duration_secs < self.duration + 15.0 || candidate.duration_secs < self.duration * 1.15) {
@@ -1337,6 +1414,10 @@ impl LyricsSearchHints {
         let known = !raw_artist.trim().is_empty() && !raw_artist.eq_ignore_ascii_case("Unknown Artist");
         if let Some(title) = self.titles.first() {
             add(SearchQuery::Keyword(title.clone()));
+            for (song, artist) in &self.parallel_recording_credits {
+                add(SearchQuery::Keyword(song.clone()));
+                add(SearchQuery::Track(song.clone(), Some(artist.clone())));
+            }
             if let Some((reverse_title, reverse_artist)) = &self.reverse_pair {
                 add(SearchQuery::Keyword(reverse_title.clone()));
                 add(SearchQuery::Track(reverse_title.clone(), Some(reverse_artist.clone())));
@@ -2156,6 +2237,11 @@ pub(crate) fn fetch_automatic_lyrics(song: &Song, cache: &CacheDir, vocals_langu
         trace.event("lyrics", "provider_lookup", "no_usable_caption", serde_json::json!({"provider": "youtube_manual", "seconds": caption_started.elapsed().as_secs_f64(), "requested_language": caption_language}));
     }
     let queries = hints.search_queries(&song.title, &song.artist);
+    trace.event("lyrics", "search_hints", "prepared", serde_json::json!({
+        "titles": hints.titles.iter().take(8).collect::<Vec<_>>(),
+        "vocal_credits": hints.vocal_credits.iter().take(8).collect::<Vec<_>>(),
+        "parallel_recording_credits": hints.parallel_recording_credits,
+    }));
     let memo = Arc::new(LookupMemo { job_cancel: Some(job_cancel.clone()), ..LookupMemo::default() });
     let (direct, mut prepared) = parallel_lyrics(&hints, &queries, trace, &memo);
     if job_cancel.load(Ordering::Relaxed) { return None; }
@@ -3444,6 +3530,56 @@ mod lrclib_search_tests {
         assert!(hints.acceptable(&candidate("Song (Live)", "Artist", 210.0)));
         let local = LyricsSearchHints::new("Song [OP]", "Artist", "", 210.0, false);
         assert_eq!(local.titles, ["Song [OP]"]);
+    }
+
+    #[test]
+    fn bilingual_project_credit_survives_separate_vocalist_credit() {
+        let raw = "ロクデナシ「ただ声一つ」/ Rokudenashi - One Voice【Official Music Video】";
+        let credits = ["にんじん".into()];
+        let hints = LyricsSearchHints::new(raw, "Rokudenashi", "YouTube", 162.0, true)
+            .with_vocal_credits(&credits);
+        assert_eq!(hints.titles[0], "ただ声一つ");
+        assert_eq!(hints.titles[1], "One Voice");
+        assert_eq!(hints.parallel_recording_credits, [
+            ("ただ声一つ".into(), "ロクデナシ".into()),
+            ("One Voice".into(), "Rokudenashi".into()),
+        ]);
+        assert!(hints.confident(&candidate("ただ声一つ", "ロクデナシ + MIMI", 161.561)));
+        assert!(hints.confident(&candidate("ただ声一つ", "ロクデナシ", 162.0)));
+        assert!(hints.confident(&candidate("ただ声一つ", "Rokudenashi", 162.0)));
+        assert!(hints.confident(&candidate("One Voice", "Rokudenashi", 162.0)));
+        assert!(hints.confident(&candidate("ただ声一つ", "にんじん", 162.0)));
+        assert!(!hints.acceptable(&candidate("ただ声一つ", "Other Artist", 162.0)));
+        assert!(!hints.acceptable(&candidate("ただ声一つ (Live)", "ロクデナシ", 162.0)));
+        assert!(!hints.acceptable(&candidate("ただ声一つ", "ロクデナシ", 220.0)));
+        let mut instrumental = candidate("ただ声一つ", "ロクデナシ", 162.0);
+        instrumental.instrumental = true;
+        assert!(!hints.acceptable(&instrumental));
+        let queries = hints.search_queries(raw, "Rokudenashi");
+        assert!(queries.contains(&SearchQuery::Track("ただ声一つ".into(), Some("ロクデナシ".into()))));
+        assert!(queries.contains(&SearchQuery::Track("One Voice".into(), Some("Rokudenashi".into()))));
+        assert!(queries.len() <= 8);
+        for (title, uploader) in [
+            (raw, "Other Channel"),
+            ("ロクデナシ「ただ声一つ」/ Rokudenashi - One Voice (Cover)", "Rokudenashi"),
+            ("ロクデナシ「ただ声一つ」/ Rokudenashi - One Voice (Remix)", "Rokudenashi"),
+            ("ロクデナシ「ただ声一つ」/ Rokudenashi - One Voice (TV Size)", "Rokudenashi"),
+            ("ロクデナシ - ただ声一つ / One Voice", "ロクデナシ"),
+        ] {
+            let other = LyricsSearchHints::new(title, uploader, "YouTube", 162.0, true)
+                .with_vocal_credits(&["Different Vocalist".into()]);
+            assert!(other.parallel_recording_credits.is_empty(), "{title}");
+            assert!(!other.acceptable(&candidate("ただ声一つ", "ロクデナシ", 162.0)), "{title}");
+        }
+    }
+
+    #[test]
+    fn parallel_quoted_credits_allow_slashes_inside_song_names() {
+        let raw = "ユニット「夜/朝」 ／ Unit Name - Night and Morning";
+        let hints = LyricsSearchHints::new(raw, "Unit Name - Topic", "", 200.0, true)
+            .with_vocal_credits(&["Solo Singer".into()]);
+        assert!(hints.confident(&candidate("夜/朝", "ユニット", 200.0)));
+        assert!(hints.confident(&candidate("Night and Morning", "Unit Name", 200.0)));
     }
 
     #[test]

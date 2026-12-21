@@ -141,6 +141,12 @@ fn extract_vocal_credits(description: &str) -> Vec<String> {
         }
         let value = value.trim().split("https://").next().unwrap_or_default();
         let value = value.trim().trim_end_matches('/').trim();
+        // A linked social handle appended to a credited name is metadata, not
+        // part of the vocalist's name.
+        let value = value.rsplit_once(char::is_whitespace)
+            .filter(|(name, handle)| !name.trim().is_empty() && handle.starts_with('@')
+                && handle.len() > 1 && handle[1..].chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '-')))
+            .map_or(value, |(name, _)| name.trim_end());
         // Character songs often credit both the character and the actual singer.
         let mut names = vec![value];
         for (open, close) in [("(CV:", ')'), ("(CV：", ')'), ("（CV:", '）'), ("（CV：", '）')] {
@@ -740,6 +746,7 @@ mod online_search_tests {
         assert_eq!(extract_track_title(&metadata).as_deref(), Some("Example Song"));
         assert!(extract_music_artists(&json!({"artist":"Video Uploader"})).is_empty());
         assert_eq!(extract_vocal_credits("Vocal: Singer A / Singer B\nMusic: Composer"), ["Singer A / Singer B"]);
+        assert_eq!(extract_vocal_credits("Vocal：にんじん @ninzin_official "), ["にんじん"]);
     }
 
     #[test]
