@@ -248,6 +248,12 @@ const songOriginSchema: z.ZodType<SongOrigin> = z.discriminatedUnion('kind', [
     video_id: z.string(),
     source_url: z.string(),
     page: z.number().int().nullable().optional(),
+    recording_metadata: z.object({
+      video_title: nullableString,
+      track_title: nullableString,
+      artists: z.array(z.string()),
+      uploader: nullableString,
+    }).nullable().optional(),
     temporary: z.boolean().default(false),
   }),
 ]);

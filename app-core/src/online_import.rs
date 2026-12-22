@@ -104,6 +104,16 @@ impl ParsedOnlineUrl {
     }
 }
 
+/// Original video and structured music metadata, kept alongside display fields.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[ts(export)]
+pub struct VideoRecordingMetadata {
+    pub video_title: Option<String>,
+    pub track_title: Option<String>,
+    pub artists: Vec<String>,
+    pub uploader: Option<String>,
+}
+
 /// Metadata extracted from a video prior to downloading.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
 #[ts(export)]
@@ -113,6 +123,8 @@ pub struct OnlineVideoMetadata {
     pub canonical_url: String,
     pub title: String,
     pub artist: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recording_metadata: Option<VideoRecordingMetadata>,
     pub duration_secs: f64,
     pub thumbnail_url: Option<String>,
     pub page: Option<u32>,
@@ -240,6 +252,13 @@ mod online_search_tests {
         let meta = parse_yt_dlp_metadata_json(&parsed, tags).unwrap();
         assert_eq!(meta.title, "Real song");
         assert_eq!(meta.artist, "Singer + Guest");
+        let metadata = meta.recording_metadata.unwrap();
+        assert_eq!(metadata.video_title.as_deref(), Some("Long video title (Official MV)"));
+        assert_eq!(metadata.track_title.as_deref(), Some("Real song"));
+        assert_eq!(metadata.artists, ["Singer", "Guest"]);
+        assert_eq!(metadata.uploader.as_deref(), Some("Channel"));
+        let version = parse_yt_dlp_metadata_json(&parsed, r#"{"title":"Singer - Real song (Live)","track":"Real song","artist":"Original Singer","uploader":"Singer","duration":235}"#).unwrap();
+        assert_eq!(version.recording_metadata.unwrap().video_title.as_deref(), Some("Singer - Real song (Live)"));
     }
 
     use super::*;
@@ -1838,6 +1857,22 @@ pub fn parse_yt_dlp_metadata_json(
             .find_map(text).map(str::to_owned))
         .unwrap_or_else(|| "Unknown Artist".to_owned());
 
+    let mut music_artists = Vec::new();
+    for name in value.get("artists").and_then(serde_json::Value::as_array).into_iter().flatten()
+        .filter_map(serde_json::Value::as_str).map(str::trim)
+        .chain([text("artist"), text("track_artist")].into_iter().flatten())
+    {
+        if !name.is_empty() && !music_artists.iter().any(|old| old == name) {
+            music_artists.push(name.to_owned());
+        }
+    }
+    let recording_metadata = Some(VideoRecordingMetadata {
+        video_title: text("title").map(str::to_owned),
+        track_title: text("track").map(str::to_owned),
+        artists: music_artists,
+        uploader: text("uploader").or_else(|| text("channel")).map(str::to_owned),
+    });
+
     let duration_secs = value
         .get("duration")
         .and_then(serde_json::Value::as_f64)
@@ -1906,6 +1941,7 @@ pub fn parse_yt_dlp_metadata_json(
         canonical_url: parsed.canonical_url.clone(),
         title,
         artist,
+        recording_metadata,
         duration_secs,
         thumbnail_url,
         page,
@@ -3189,6 +3225,7 @@ mod tests {
             canonical_url: parsed.canonical_url.clone(),
             title: "Test Track".to_string(),
             artist: "Test Artist".to_string(),
+            recording_metadata: None,
             duration_secs,
             thumbnail_url: None,
             page: None,

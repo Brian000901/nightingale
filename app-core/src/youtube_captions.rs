@@ -39,6 +39,7 @@ pub(crate) struct YoutubeCaptions {
     pub(crate) vocal_credits: Vec<String>,
     pub(crate) track_title: Option<String>,
     pub(crate) music_artists: Vec<String>,
+    pub(crate) recording_metadata: Option<crate::online_import::VideoRecordingMetadata>,
 }
 
 fn command(video: &ParsedOnlineUrl) -> Option<Command> {
@@ -245,7 +246,7 @@ impl YoutubeCaptions {
         let vocal_credits = metadata.get("description").and_then(Value::as_str).map(extract_vocal_credits).unwrap_or_default();
         let track_title = extract_track_title(&metadata);
         let music_artists = extract_music_artists(&metadata);
-        Some(Self { video, duration: checked.duration_secs, manual, vocal_credits, track_title, music_artists })
+        Some(Self { video, duration: checked.duration_secs, manual, vocal_credits, track_title, music_artists, recording_metadata: checked.recording_metadata })
     }
 
     pub(crate) fn download_payload(&self, cache: &CacheDir) -> Option<Value> {
