@@ -347,7 +347,7 @@ def _first_line_offset(first, audio, language, device, cleanup):
     return _offset_from_words(first, words, False)
 
 
-def _provider_line_offset(segments, audio, language, device, cleanup):
+def _provider_line_offset(segments, audio, language, device, cleanup, *, short_excerpt=False):
     """Use a consensus of independent acoustic anchors for database LRC.
 
     The first line can have low acoustic confidence in sung vocals. Do not
@@ -397,9 +397,17 @@ def _provider_line_offset(segments, audio, language, device, cleanup):
         consensus = max(([item for item in observations if abs(item[1] - offset) <= 0.75]
                          for _, offset, _ in observations),
                         key=lambda group: (len(group), group[-1][0] - group[0][0]))
-        required = min(3, len(anchors))
+        required = max(5, math.ceil(len(anchors) * 0.25)) if short_excerpt else min(3, len(anchors))
         spread = consensus[-1][0] - consensus[0][0]
-        if (len(consensus) < required or spread < duration * 0.35
+        # A longer recording is only a hypothesis about this prefix. Require
+        # more distinct, tightly agreeing anchors across the clip than for
+        # an already duration-compatible provider record.
+        excerpt_uncertain = short_excerpt and (
+            consensus[0][0] > duration * 0.35 or consensus[-1][0] < duration * 0.75
+            or spread < duration * 0.45 or len({item[2] for item in consensus}) < required
+            or any(b[0] - a[0] > duration * 0.35 for a, b in zip(consensus, consensus[1:]))
+            or max(item[1] for item in consensus) - min(item[1] for item in consensus) > 0.30)
+        if (excerpt_uncertain or len(consensus) < required or spread < duration * 0.35
                 or (mode == "local" and len({item[2] for item in consensus}) < required)):
             event("quality", "provider_anchor_consensus", "rejected", mode=mode, attempted=len(anchors), matched=len(consensus),
                   required=required, spread_seconds=spread, observations=[item[:2] for item in observations],

@@ -12,6 +12,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import short_edit
 from test_remix_lyrics import transcribe
+from test_provider_timing import timing
 
 
 class ShortEditTests(unittest.TestCase):
@@ -55,6 +56,54 @@ class ShortEditTests(unittest.TestCase):
         raw = [{"text": "しんごうをかくにんする せんさーのでーたをよみとる つぎのてんけんをはじめる",
                 "start": 0., "end": 20.}]
         self.assertEqual(short_edit.match_reference(lines, raw, "ja")[0], lines)
+
+    def test_timed_prefix_requires_acoustic_verification_and_retains_only_clip(self):
+        modules = patch.dict(sys.modules, {"provider_timing": timing})
+        modules.start()
+        self.addCleanup(modules.stop)
+        cues = [{"text": line, "start": start, "end": start + 3.}
+                for line, start in zip(self.lines, (3., 12., 24., 35., 48., 58., 95.))]
+        ref = {"provider": "netease", "variant": "short_edit", "same_recording": True,
+               "lines": self.lines, "timing": {"format": "provider_line_windows", "duration": 120., "data": cues}}
+        audio = np.zeros(60 * 16000)
+        with patch("provider_timing._provider_line_offset", return_value=.2) as anchor:
+            result = short_edit.verify_timed_prefix([ref], audio, 60., "cpu")
+            self.assertEqual(result["lyrics_variant"], "verified_timed_prefix")
+            self.assertEqual([s["text"] for s in result["segments"]], self.lines[:-1])
+            self.assertEqual(result["segments"][-1]["end"], 60.)
+            self.assertTrue(all(s["words"][0]["estimated"] for s in result["segments"]))
+            self.assertTrue(anchor.call_args.kwargs["short_excerpt"])
+        with patch("provider_timing._provider_line_offset", return_value=None):
+            self.assertIsNone(short_edit.verify_timed_prefix([ref], audio, 60., "cpu"))
+        with patch("provider_timing._provider_line_offset") as anchor:
+            self.assertIsNone(short_edit.verify_timed_prefix([dict(ref, reference_audio="existing.wav")], audio, 60., "cpu"))
+            self.assertIsNone(short_edit.verify_timed_prefix([dict(ref, variant="remix_original")], audio, 60., "cpu"))
+            self.assertIsNone(short_edit.verify_timed_prefix([dict(ref, lines=self.lines[::-1])], audio, 60., "cpu"))
+            anchor.assert_not_called()
+
+    def test_completed_prefix_verification_avoids_asr_and_does_not_retry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            refs, output = Path(tmp) / "refs.json", Path(tmp) / "lyrics.json"
+            refs.write_text(json.dumps([{"provider": "netease", "lines": self.lines}]))
+            audio = np.ones(60 * 16000, dtype=np.float32)
+            asr = Mock(return_value=(self.raw, "en"))
+            verified = {"language": "en", "source": "lyrics", "lyrics_provider": "netease", "lyrics_variant": "verified_timed_prefix", "segments": []}
+            for prefix_result in (verified, None):
+                asr.reset_mock()
+                with patch.dict(sys.modules, {"qwen_asr": types.SimpleNamespace(transcribe=asr)}), \
+                     patch.multiple(transcribe, load_audio=Mock(return_value=audio), detect_vocal_region=Mock(return_value=(0., 60.)),
+                                    normalize_rms=lambda a: a, highpass_filter=lambda a: a,
+                                    _try_short_edit_lyrics=Mock(return_value=None), _build_result_from_raw_segments=Mock(return_value={"segments": []})), \
+                     patch.object(short_edit, "verify_recording_excerpt", return_value=None), \
+                     patch.object(short_edit, "verify_timed_prefix", return_value=prefix_result) as check, \
+                     patch.object(short_edit, "refine_recording_excerpt", return_value=verified), \
+                     patch.object(short_edit, "cache_recording_excerpt"):
+                    result = transcribe.transcribe_vocals("vocals", "original", "cpu", detect_instrumental=False,
+                                                          short_edit_references=refs, short_edit_lyrics_output=output)
+                check.assert_called_once()
+                self.assertEqual(asr.call_count, 0 if prefix_result else 1)
+                if prefix_result:
+                    self.assertEqual(result, verified)
 
     def test_waveform_excerpt_rejects_unrelated_and_internally_cut_audio(self):
         from scipy import signal

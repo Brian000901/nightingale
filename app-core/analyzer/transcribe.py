@@ -70,6 +70,13 @@ def transcribe_vocals(
             verified = short_edit.refine_recording_excerpt(verified, full_audio, device, pre_align_cleanup)
             short_edit.cache_recording_excerpt(short_edit_lyrics_output, verified)
             return verified
+        if references_complete:
+            verified = short_edit.verify_timed_prefix(references, full_audio, duration_secs, device,
+                                                     language_override, pre_align_cleanup)
+            if verified is not None:
+                verified = short_edit.refine_recording_excerpt(verified, full_audio, device, pre_align_cleanup)
+                short_edit.cache_recording_excerpt(short_edit_lyrics_output, verified)
+                return verified
         event("lyrics", "short_edit_asr", "started", reason="No verified excerpt available before transcription",
               references_available=len(references), lookup_complete=references_complete)
     vocal_start, vocal_end = detect_vocal_region(full_audio)
@@ -108,6 +115,13 @@ def transcribe_vocals(
                                              pre_align_cleanup, references=references)
             if checked is not None:
                 return checked
+        if not references_complete:
+            verified = short_edit.verify_timed_prefix(references, full_audio, duration_secs, device,
+                                                     language_override, pre_align_cleanup)
+            if verified is not None:
+                verified = short_edit.refine_recording_excerpt(verified, full_audio, device, pre_align_cleanup)
+                short_edit.cache_recording_excerpt(short_edit_lyrics_output, verified)
+                return verified
         event("lyrics", "short_edit_asr", "fallback", reason="No independently verified reference yielded usable lyrics",
               references_available=len(references or []), recognized_segments=len(raw_segments))
     if weak_vocals and sum(ch.isalnum() for seg in raw_segments

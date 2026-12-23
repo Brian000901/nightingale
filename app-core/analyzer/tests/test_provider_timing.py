@@ -301,6 +301,26 @@ lines:
              patch.object(timing, "align_with_fallback", side_effect=[outputs({1}), outputs(set(range(5)))]):
             self.assertIsNone(timing.calibrate_line_windows(payload, "vocals", "cpu"))
 
+    def test_short_prefix_requires_tighter_distributed_distinct_anchors(self):
+        data = [{"text": f"Distinct lyric phrase {i}", "start": s, "end": s + 2.}
+                for i, s in enumerate((5., 12., 22., 35., 47., 57.))]
+        audio = np.zeros(65 * SR)
+
+        def outputs(indices, drift=False):
+            return {"segments": [{"words": [{"word": line["text"], "start": line["start"] + (.5 if drift and i == 5 else .1),
+                       "end": line["end"] - .1, "score": .9 if i in indices else .05}]}
+                       for i, line in enumerate(data)]}
+
+        with patch.object(timing, "align_with_fallback", return_value=outputs(set(range(6)))):
+            self.assertAlmostEqual(timing._provider_line_offset(data, audio, "en", "cpu", None, short_excerpt=True), .1)
+        for result in (outputs({0, 2, 4}), outputs({0, 1, 2, 3, 4}), outputs(set(range(6)), drift=True)):
+            with patch.object(timing, "align_with_fallback", return_value=result):
+                self.assertIsNone(timing._provider_line_offset(data, audio, "en", "cpu", None, short_excerpt=True))
+        for line in data:
+            line["text"] = "Repeated lyric phrase"
+        with patch.object(timing, "align_with_fallback", return_value=outputs(set(range(6)))):
+            self.assertIsNone(timing._provider_line_offset(data, audio, "en", "cpu", None, short_excerpt=True))
+
 
 if __name__ == "__main__":
     unittest.main()

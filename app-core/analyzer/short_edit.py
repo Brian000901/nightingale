@@ -420,6 +420,62 @@ def verify_recording_excerpt(references, original_audio_path, duration, language
     return None
 
 
+def verify_timed_prefix(references, audio, duration, device, language_override=None, cleanup=None):
+    """Corroborate a timed prefix acoustically when reference audio is unavailable."""
+    for reference in references:
+        if (not isinstance(reference, dict) or not reference.get("same_recording")
+                or reference.get("variant") != "short_edit" or reference.get("reference_audio")):
+            continue
+        timing = reference.get("timing")
+        if not isinstance(timing, dict) or timing.get("format") != "provider_line_windows":
+            continue
+        from provider_timing import _language, _youtube_cc, _provider_line_offset, _restrict_inferred_line_ends
+        fields = {"provider": reference.get("provider"), "record_id": reference.get("record_id"), "record": reference.get("record")}
+        try:
+            recording = float(timing["duration"])
+            timed = _youtube_cc(timing["data"])
+            lines = reference.get("lines")
+            if (not math.isfinite(recording) or recording < max(duration + 15., duration * 1.15)
+                    or not isinstance(lines, list) or len(timed) != len(lines)
+                    or any(_key(cue["text"], "") != _key(line, "") for cue, line in zip(timed, lines))
+                    or any(b["start"] < a["start"] for a, b in zip(timed, timed[1:]))
+                    or not timed or max(cue["end"] for cue in timed) > recording + 8.):
+                continue
+            prefix = [dict(cue, end=min(duration, cue["end"])) for cue in timed if cue["start"] < duration]
+            if len(prefix) < 5 or prefix[0]["start"] > duration * 0.35 or prefix[-1]["start"] < duration * 0.75:
+                continue
+            language = _language("".join(cue["text"] for cue in prefix), timing.get("language_hint"), language_override)
+            event("lyrics", "timed_prefix", "started", **fields, reason="Reference audio unavailable; checking shorter recording against provider line timing", candidate_lines=len(prefix))
+            offset = _provider_line_offset(prefix, audio, language, device, cleanup, short_excerpt=True)
+            if offset is None or prefix[0]["start"] + offset < -0.05:
+                event("lyrics", "timed_prefix", "rejected", **fields, reason="No distributed acoustic consensus for the shorter recording")
+                return None
+            segments = []
+            for cue in timed:
+                start = round(max(0., cue["start"] + offset), 3)
+                end = round(min(duration, cue["end"] + offset), 3)
+                if start < end:
+                    segments.append({"text": cue["text"], "start": start, "end": end})
+            if not segments:
+                return None
+            if timing.get("ends_inferred") is True:
+                windows = _restrict_inferred_line_ends([{"start": cue["start"], "end": cue["end"]} for cue in segments], audio)
+                for cue, window in zip(segments, windows):
+                    cue.update(window)
+            for cue in segments:
+                cue["words"] = [{"word": cue["text"], "start": cue["start"], "end": cue["end"], "estimated": True}]
+            result = {"language": language, "segments": segments, "source": "lyrics",
+                      "lyrics_provider": reference.get("provider"), "lyrics_variant": "verified_timed_prefix",
+                      "lyrics_record": reference.get("record")}
+            cjk.fill_recording_excerpt_readings(result)
+            event("lyrics", "timed_prefix", "accepted", **fields, offset_seconds=offset, output_lines=len(segments))
+            return result
+        except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
+            event("lyrics", "timed_prefix", "rejected", **fields, reason=str(error)[:300])
+            return None
+    return None
+
+
 def complete_display(lines, result, language):
     """Do not publish a corrected cache if alignment silently lost lines."""
     expected = _key("".join(lines), language)

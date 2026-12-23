@@ -25,7 +25,7 @@ export const LoadingScreen = memo(function LoadingScreen({ song }: LoadingScreen
   let label = lyricsProvider && Object.prototype.hasOwnProperty.call(providers, lyricsProvider) ? providers[lyricsProvider] : undefined;
   if (isReady && segments.length === 0) {
     label = t('playback.lyrics.sourceNone');
-  } else if (label && lyricsVariant === 'short_edit') {
+  } else if (label && (lyricsVariant === 'short_edit' || lyricsVariant === 'verified_timed_prefix')) {
     label = t('playback.lyrics.sourceShortEdit', { source: label });
   } else if (label && lyricsVariant === 'remix_original') {
     label = t('playback.lyrics.sourceRemix', { source: label });
