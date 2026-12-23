@@ -81,7 +81,7 @@ Online queue requests are prepared asynchronously. A successful request clears t
 
 | Stage | Implementation |
 | --- | --- |
-| Stem separation | Mel-Band RoFormer karaoke model (default) or Demucs |
+| Stem separation | Demucs `htdemucs` (default) or Mel-Band RoFormer Karaoke |
 | Speech recognition | Qwen3-ASR 1.7B |
 | Forced alignment | Language-specific wav2vec2 CTC models (default), with Qwen3-ForcedAligner and supported alternative alignment modes |
 | Text and readings | Script-aware language routing, contextual Japanese readings, multilingual lyric handling and Chinese script conversion |

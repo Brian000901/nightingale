@@ -25,14 +25,14 @@ export const SETTINGS_TABS: { value: SettingsTab; label: TranslationKey }[] = [
 
 export const SEPARATORS: SettingsOption[] = [
   {
-    value: 'karaoke',
-    label: 'settings.constants.uvrKaraoke',
-    description: 'settings.constants.usuallySeparatesMoreCleanlyButDescription',
-  },
-  {
     value: 'demucs',
     label: 'settings.constants.demucs',
     description: 'settings.constants.smootherAndMoreConsistentWithDescription',
+  },
+  {
+    value: 'karaoke',
+    label: 'settings.constants.uvrKaraoke',
+    description: 'settings.constants.usuallySeparatesMoreCleanlyButDescription',
   },
 ];
 
@@ -71,7 +71,7 @@ export const LYRICS_HORIZONTAL_POSITIONS: SettingsOption[] = [
 ];
 
 export const DEFAULTS = {
-  separator: 'karaoke',
+  separator: 'demucs',
   align_backend: 'wav2vec2',
   vocal_detection_threshold_pct: 0.15,
   mic_monitor_gain: 0.65,

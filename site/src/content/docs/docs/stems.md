@@ -6,13 +6,13 @@ Nightingale separates lead vocals from instrumentals so you can sing along to th
 
 ## Models
 
-### UVR Karaoke (Default)
+### Demucs (Default)
+
+[Demucs](https://github.com/facebookresearch/demucs) by Facebook Research is the default separator, using the `htdemucs` model. It offers faster separation. You can switch to UVR Karaoke in the settings.
+
+### UVR Karaoke
 
 The UVR (Ultimate Vocal Remover) Karaoke model is optimized specifically for karaoke use. It preserves backing vocals in the instrumental track, giving a more natural karaoke experience. Uses ONNX Runtime for inference, with automatic CUDA (NVIDIA) or CoreML (Apple Silicon) acceleration.
-
-### Demucs
-
-[Demucs](https://github.com/facebookresearch/demucs) by Facebook Research provides an alternative separation model. You can switch between models in the settings.
 
 ## Video Files
 

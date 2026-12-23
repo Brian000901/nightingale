@@ -42,7 +42,7 @@ from gpu import end_of_song_cleanup, hard_free_gpu, log_vram, reset_peak_stats, 
 from analyzer_compat import detect_device, is_oom, set_progress_sink, set_align_backend
 from audio import set_vocal_threshold_pct
 from model_download import set_download_sink
-from pipeline import run_pipeline
+from pipeline import DEFAULT_SEPARATOR, run_pipeline
 from diagnostics import set_sink, event
 
 
@@ -50,7 +50,7 @@ def process_song(cmd, device, caption_fallback=None):
     audio_path = os.path.abspath(cmd["audio_path"])
     output_dir = os.path.abspath(cmd["cache_path"])
     file_hash = cmd["hash"]
-    separator = cmd.get("separator", "karaoke")
+    separator = cmd.get("separator", DEFAULT_SEPARATOR)
     lyrics_path = cmd.get("lyrics")
     language_override = cmd.get("language")
     skip_transcription = bool(cmd.get("skip_transcription", False))

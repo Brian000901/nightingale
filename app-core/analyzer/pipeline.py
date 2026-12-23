@@ -16,6 +16,9 @@ from transcribe import transcribe_vocals
 from align import align_lyrics
 
 
+DEFAULT_SEPARATOR = "demucs"
+
+
 @timed("stem_encoding")
 def convert_to_mp3(src, dest_mp3):
     encode_mp3_atomic(src, dest_mp3)
@@ -360,7 +363,7 @@ def _write_transcript(path, transcript):
 
 def run_pipeline(
     audio_path, output_dir, file_hash, device, *,
-    separator="karaoke",
+    separator=DEFAULT_SEPARATOR,
     lyrics_path=None, language_override=None,
     song_title=None,
     short_edit_references=None, short_edit_lyrics_output=None,

@@ -663,7 +663,7 @@ impl AppConfig {
     }
 
     pub fn separator(&self) -> &str {
-        self.separator.as_deref().unwrap_or("karaoke")
+        self.separator.as_deref().unwrap_or("demucs")
     }
 
     pub fn asr_engine(&self) -> &str {
@@ -735,6 +735,16 @@ fn has_plaintext_secret(src: &LibrarySource) -> bool {
 #[cfg(test)]
 mod qwen_asr_migration_tests {
     use super::*;
+
+    #[test]
+    fn demucs_is_default_and_explicit_uvr_is_preserved() {
+        let mut config = AppConfig::default();
+        assert_eq!(config.separator(), "demucs");
+        config.separator = Some("karaoke".to_owned());
+        assert_eq!(config.separator(), "karaoke");
+        config.separator = Some("demucs".to_owned());
+        assert_eq!(config.separator(), "demucs");
+    }
 
     #[test]
     fn alignment_selection_survives_config_normalization() {

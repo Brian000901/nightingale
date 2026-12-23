@@ -23,7 +23,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from analyzer_compat import progress, detect_device, set_align_backend, ALIGN_BACKENDS
 from audio import set_vocal_threshold_pct
-from pipeline import run_pipeline
+from pipeline import DEFAULT_SEPARATOR, run_pipeline
 
 
 def compute_hash(path: str) -> str:
@@ -39,8 +39,8 @@ def main():
     parser.add_argument("audio_path", help="Path to the audio file")
     parser.add_argument("output_dir", help="Directory to write output files")
     parser.add_argument("--hash", dest="file_hash", help="Pre-computed file hash")
-    parser.add_argument("--separator", default="karaoke", choices=["karaoke", "demucs"],
-                        help="Stem separation method: karaoke (UVR, cleaner) or demucs (faster)")
+    parser.add_argument("--separator", default=DEFAULT_SEPARATOR, choices=["demucs", "karaoke"],
+                        help="Stem separation method: demucs (default) or karaoke (UVR)")
     parser.add_argument("--vocal-threshold", dest="vocal_threshold", type=float, default=None,
                         help="RMS threshold (fraction of peak, 0-1) for start/end vocal "
                              "detection. Lower keeps more edge audio; default 0.15")
