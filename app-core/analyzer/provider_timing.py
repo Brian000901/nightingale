@@ -347,6 +347,93 @@ def _first_line_offset(first, audio, language, device, cleanup):
     return _offset_from_words(first, words, False)
 
 
+# The existing provider sample budget and strict excerpt minimum are also
+# the evidence requirements for adjudicating native captions.
+PROVIDER_ANCHOR_LIMIT = 24
+DISTRIBUTED_ANCHOR_MIN = 5
+
+
+def _anchor_consensus(anchors, outputs, duration, mode, short_excerpt):
+    """Score existing CTC windows without requesting inference or applying an offset."""
+    from diagnostics import bounded_indices
+
+    def samples(items):
+        return [items[i][:2] for i in bounded_indices(len(items))]
+
+    if len(outputs) != len(anchors):
+        event("quality", "provider_anchor_consensus", "rejected", mode=mode, attempted=len(anchors),
+              output_windows=len(outputs), reason="Anchor output count mismatch")
+        return None, []
+    observations = []
+    for (segment, window), output in zip(anchors, outputs):
+        words = output.get("words", [])
+        offset = _offset_from_words(segment, words, True)
+        if offset is not None:
+            # A narrow search must have genuine acoustic evidence rather
+            # than a forced token pinned to either edge of the window.
+            timed = [word for word in words if word.get("start") is not None and word.get("end") is not None]
+            if mode in ("local", "caption") and (
+                    timed[0]["start"] <= window["start"] + 0.04 or timed[-1]["end"] >= window["end"] - 0.04):
+                continue
+            observations.append((segment["start"], offset, _key(segment["text"])))
+    if len(observations) < 2:
+        event("quality", "provider_anchor_consensus", "rejected", mode=mode, attempted=len(anchors),
+              observations=samples(observations), reason="Insufficient acoustic matches")
+        return None, observations
+    consensus = max(([item for item in observations if abs(item[1] - offset) <= 0.75]
+                     for _, offset, _ in observations),
+                    key=lambda group: (len(group), group[-1][0] - group[0][0]))
+    required = max(DISTRIBUTED_ANCHOR_MIN, math.ceil(len(anchors) * 0.25)) if short_excerpt else min(3, len(anchors))
+    spread = consensus[-1][0] - consensus[0][0]
+    # A hypothesized excerpt or an override of the language probe needs
+    # tighter, distinct evidence distributed across the recording.
+    excerpt_uncertain = short_excerpt and (
+        consensus[0][0] > duration * 0.35 or consensus[-1][0] < duration * 0.75
+        or spread < duration * 0.45 or len({item[2] for item in consensus}) < required
+        or any(b[0] - a[0] > duration * 0.35 for a, b in zip(consensus, consensus[1:]))
+        or max(item[1] for item in consensus) - min(item[1] for item in consensus) > 0.30)
+    if (excerpt_uncertain or len(consensus) < required or spread < duration * 0.35
+            or (mode in ("local", "caption") and len({item[2] for item in consensus}) < required)):
+        event("quality", "provider_anchor_consensus", "rejected", mode=mode, attempted=len(anchors), matched=len(consensus),
+              required=required, spread_seconds=spread, observations=samples(observations),
+              reason="Insufficient distributed consensus")
+        return None, observations
+    offset = statistics.median(item[1] for item in consensus)
+    event("quality", "provider_anchor_consensus", "accepted", mode=mode, matched=len(consensus), attempted=len(anchors),
+          offset_seconds=offset, spread_seconds=spread, observations=samples(observations),
+          consensus=samples(consensus))
+    print(f"[nightingale:LOG] Lyric timing corroborated by {len(consensus)}/{len(anchors)} "
+          f"acoustic anchors (offset={offset:+.2f}s, {mode})", flush=True)
+    return offset, observations
+
+
+def caption_anchor_check(cues, windows, outputs, duration, *, conflict):
+    """Check primary vocal CTC evidence, never change native cue boundaries.
+
+    A probe conflict needs affirmative, distinct evidence across the recording.
+    On a language match, weak singing can be inconclusive. Only veto a full,
+    distributed batch with no corroboration; sparse cues retain line timing.
+    """
+    if len(outputs) != len(cues) or len(windows) != len(cues):
+        return None
+    eligible = [((cue, window), output) for cue, window, output in zip(cues, windows, outputs)
+                if len(_key(window["text"])) >= 4]
+    if len(eligible) < DISTRIBUTED_ANCHOR_MIN:
+        return None
+    anchors, aligned = zip(*eligible)
+    if not conflict:
+        # Sparse evidence or missing backend scores cannot veto a language
+        # match. Require scored windows distributed over a full anchor batch.
+        scored = [cue for (cue, _), output in eligible
+                  if any(w.get("score") is not None for w in output.get("words", []))]
+        if (len(scored) < PROVIDER_ANCHOR_LIMIT or len({_key(cue["text"]) for cue in scored}) < 3
+                or scored[-1]["start"] - scored[0]["start"] < duration * 0.35):
+            return None
+    offset, _ = _anchor_consensus(anchors, aligned, duration, "caption", short_excerpt=conflict)
+    # Match the existing local search radius. Never calibrate YouTube time.
+    return offset is not None and (not conflict or abs(float(offset)) <= 0.5)
+
+
 def _provider_line_offset(segments, audio, language, device, cleanup, *, short_excerpt=False):
     """Use a consensus of independent acoustic anchors for database LRC.
 
@@ -365,8 +452,9 @@ def _provider_line_offset(segments, audio, language, device, cleanup, *, short_e
         anchor = _anchor_window(segment, language, duration)
         if anchor is not None and anchor[0] == language:
             candidates.append((segment, anchor[1]))
-    if len(candidates) > 24:
-        candidates = [candidates[round(i * (len(candidates) - 1) / 23)] for i in range(24)]
+    if len(candidates) > PROVIDER_ANCHOR_LIMIT:
+        from diagnostics import bounded_indices
+        candidates = [candidates[i] for i in bounded_indices(len(candidates), PROVIDER_ANCHOR_LIMIT)]
     if len(candidates) < 2:
         event("quality", "provider_anchor_consensus", "rejected", attempted=len(candidates), reason="Insufficient eligible anchor windows")
         return None
@@ -374,52 +462,7 @@ def _provider_line_offset(segments, audio, language, device, cleanup, *, short_e
         aligned = align_with_fallback([window for _, window in anchors], audio, cjk.align_lang_code(language),
                                       align_device_for(device), cleanup, model_name=cjk.align_model_for(language))
         outputs = aligned.get("segments", [])
-        if len(outputs) != len(anchors):
-            event("quality", "provider_anchor_consensus", "rejected", mode=mode, attempted=len(anchors),
-                  output_windows=len(outputs), reason="Anchor output count mismatch")
-            return None, []
-        observations = []
-        for (segment, window), output in zip(anchors, outputs):
-            words = output.get("words", [])
-            offset = _offset_from_words(segment, words, True)
-            if offset is not None:
-                # A narrow search must have genuine acoustic evidence rather
-                # than a forced token pinned to either edge of the window.
-                timed = [word for word in words if word.get("start") is not None and word.get("end") is not None]
-                if mode == "local" and (timed[0]["start"] <= window["start"] + 0.04
-                                        or timed[-1]["end"] >= window["end"] - 0.04):
-                    continue
-                observations.append((segment["start"], offset, _key(segment["text"])))
-        if len(observations) < 2:
-            event("quality", "provider_anchor_consensus", "rejected", mode=mode, attempted=len(anchors),
-                  observations=[item[:2] for item in observations], reason="Insufficient acoustic matches")
-            return None, observations
-        consensus = max(([item for item in observations if abs(item[1] - offset) <= 0.75]
-                         for _, offset, _ in observations),
-                        key=lambda group: (len(group), group[-1][0] - group[0][0]))
-        required = max(5, math.ceil(len(anchors) * 0.25)) if short_excerpt else min(3, len(anchors))
-        spread = consensus[-1][0] - consensus[0][0]
-        # A longer recording is only a hypothesis about this prefix. Require
-        # more distinct, tightly agreeing anchors across the clip than for
-        # an already duration-compatible provider record.
-        excerpt_uncertain = short_excerpt and (
-            consensus[0][0] > duration * 0.35 or consensus[-1][0] < duration * 0.75
-            or spread < duration * 0.45 or len({item[2] for item in consensus}) < required
-            or any(b[0] - a[0] > duration * 0.35 for a, b in zip(consensus, consensus[1:]))
-            or max(item[1] for item in consensus) - min(item[1] for item in consensus) > 0.30)
-        if (excerpt_uncertain or len(consensus) < required or spread < duration * 0.35
-                or (mode == "local" and len({item[2] for item in consensus}) < required)):
-            event("quality", "provider_anchor_consensus", "rejected", mode=mode, attempted=len(anchors), matched=len(consensus),
-                  required=required, spread_seconds=spread, observations=[item[:2] for item in observations],
-                  reason="Insufficient distributed consensus")
-            return None, observations
-        offset = statistics.median(item[1] for item in consensus)
-        event("quality", "provider_anchor_consensus", "accepted", mode=mode, matched=len(consensus), attempted=len(anchors),
-              offset_seconds=offset, spread_seconds=spread, observations=[item[:2] for item in observations],
-              consensus=[item[:2] for item in consensus])
-        print(f"[nightingale:LOG] Provider lyric timing corroborated by {len(consensus)}/{len(anchors)} "
-              f"acoustic anchors (offset={offset:+.2f}s, {mode})", flush=True)
-        return offset, observations
+        return _anchor_consensus(anchors, outputs, duration, mode, short_excerpt)
 
     offset, observations = check(candidates, "wide")
     if offset is not None or not observations or len(candidates) < 3:

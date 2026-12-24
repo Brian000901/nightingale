@@ -211,9 +211,11 @@ def transcribe_or_align(
             import qwen_asr
 
             audio = load_audio(vocals_path)
+            automatic_probe = False
             if vocals_language is None:
                 vocals_language = qwen_asr.language_code(language_override)
                 if vocals_language is None:
+                    automatic_probe = True
                     progress(58, "Checking vocal language before using YouTube captions...")
                     try:
                         vocals_language = qwen_asr.detect_language(audio, device)
@@ -223,17 +225,32 @@ def transcribe_or_align(
             # and user override, which would otherwise mask translated CC.
             result = native_youtube_captions(timing, lyrics_data.get("lines"),
                                              len(audio) / ALIGNMENT_SAMPLE_RATE)
-            if result is not None and _caption_matches_vocals(result, timing, vocals_language):
-                event("lyrics", "caption_language", "accepted", provider=provider, vocals_language=vocals_language, caption_language=result["language"])
-                print(f"[nightingale:LOG] Confirmed YouTube caption language: vocals={vocals_language}, captions={result['language']}", flush=True)
-                result = refine_timed_lines(result, audio, device, pre_align_cleanup, caption=True,
-                                            original_audio_path=audio_path)
-                result["lyrics_provider"] = lyrics_data.get("lyrics_provider")
-                progress(90, "YouTube caption timing retained")
-                return result
             caption_language = result["language"] if result else None
-            event("lyrics", "candidate", "rejected", provider=provider, reason="Vocal and caption languages do not match or caption is invalid", vocals_language=vocals_language, caption_language=caption_language)
-            print(f"[nightingale:LOG] Rejecting YouTube captions: vocals={vocals_language}, captions={caption_language}; seeking alternate lyrics", flush=True)
+            matches = result is not None and _caption_matches_vocals(result, timing, vocals_language)
+            # Only an automatic probe can be contradicted. Respect explicit
+            # overrides, the provider's track tag and any prior rejection.
+            conflict = False
+            if (automatic_probe and not matches and vocals_language not in (None, "", "unknown", "und")
+                    and caption_language not in (None, "mul", vocals_language)
+                    and _caption_matches_vocals(result, timing, caption_language)):
+                from provider_timing import DISTRIBUTED_ANCHOR_MIN
+                conflict = len(result["segments"]) >= DISTRIBUTED_ANCHOR_MIN
+            reason = "Vocal and caption languages do not match or caption is invalid"
+            if matches or conflict:
+                result = refine_timed_lines(result, audio, device, pre_align_cleanup, caption=True,
+                                            original_audio_path=audio_path, require_caption_evidence=conflict)
+                if result is not None:
+                    event("lyrics", "caption_language", "accepted", provider=provider, vocals_language=vocals_language,
+                          caption_language=caption_language, reason="Distributed CTC evidence overrides probe"
+                          if conflict else "Compatible vocal and caption languages")
+                    result["lyrics_provider"] = provider
+                    progress(90, "YouTube caption timing retained")
+                    return result
+                reason = ("Insufficient acoustic evidence for conflicting language" if conflict
+                          else "Caption content failed acoustic verification")
+            event("lyrics", "candidate", "rejected", provider=provider, reason=reason,
+                  vocals_language=vocals_language, caption_language=caption_language)
+            print(f"[nightingale:LOG] Rejecting YouTube captions: {reason}; seeking alternate lyrics", flush=True)
             if caption_fallback is not None:
                 fallback = caption_fallback(vocals_language)
                 if fallback.get("instrumental"):

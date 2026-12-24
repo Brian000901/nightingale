@@ -259,6 +259,40 @@ lines:
         payload["data"] = payload["data"].replace("(3000,1000,0)", "(2500,1000,0)")
         self.assertIsNone(timing.parse_timing(payload))
 
+    def test_native_caption_ctc_conflict_needs_distinct_distributed_evidence(self):
+        cues = [dict(text=f"Sample number {i}", start=x, end=x + 2) for i, x in enumerate((1, 9, 17, 25, 33, 41))]
+        windows = [dict(c, start=c["start"] - .3, end=c["end"] + .3) for c in cues]
+        def check(hits, repeats=False, pinned=False, drift=False):
+            outputs = [{"words": [{"word": c["text"], "start": w["start"] if pinned else c["start"] + .08,
+                                    "end": c["end"] - .2, "score": .72 if i in hits else .01}]}
+                       for i, (c, w) in enumerate(zip(cues, windows))]
+            if drift:
+                outputs[3]["words"][0]["start"] += .4
+            native = [dict(c, text="same phrase") for c in cues] if repeats else cues
+            return timing.caption_anchor_check(native, windows, outputs, 45., conflict=True)
+        self.assertTrue(check(range(6)))
+        self.assertFalse(check(range(3)))
+        self.assertFalse(check(range(6), repeats=True))
+        self.assertFalse(check(range(6), pinned=True))
+        self.assertFalse(check(range(6), drift=True))
+        self.assertFalse(check([]))
+        self.assertIsNone(timing.caption_anchor_check(cues, windows, [], 45., conflict=True))
+
+    def test_native_caption_language_match_needs_contrary_content_to_veto(self):
+        cues = [dict(text=f"Diagnostic data {i}", start=i * 4, end=i * 4 + 3) for i in range(24)]
+        outputs = [{"words": [{"word": c["text"], "start": c["start"] + .1,
+                               "end": c["end"] - .1, "score": .01}]} for c in cues]
+        def check(n):
+            return timing.caption_anchor_check(cues[:n], cues[:n], outputs[:n], 96., conflict=False)
+        self.assertIsNone(check(6))
+        self.assertFalse(check(24))
+        for i in (1, 10, 22):
+            outputs[i]["words"][0]["score"] = .8
+        self.assertTrue(check(24))
+        for output in outputs:
+            output["words"][0].pop("score")
+        self.assertIsNone(check(24))
+
     def test_provider_line_timing_uses_distributed_anchors_when_intro_is_noisy(self):
         data = [{"text": f"Test lyric line {index}", "start": start, "end": start + 2.5}
                 for index, start in enumerate((1.0, 5.0, 9.0, 13.0, 17.0))]

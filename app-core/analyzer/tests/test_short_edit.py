@@ -248,6 +248,39 @@ class ShortEditTests(unittest.TestCase):
                          [("Long lyric", 1., 8.), ("Translated text", 1., 4.), ("Echo", 6., 7.)])
         self.assertTrue(all(s["words"][0]["estimated"] for s in segments))
 
+    def test_disputed_captions_use_primary_ctc_once_and_preserve_native_windows(self):
+        starts = (1., 8., 16., 23., 31., 39.)
+        lines = [f"Speech sample number {i}" for i in range(len(starts))]
+        cues = [{"text": line, "start": start, "end": start + 4.,
+                 "words": [{"estimated": True, "word": line, "start": start, "end": start + 4.}]}
+                for line, start in zip(lines, starts)]
+        audio = np.zeros(45 * 16000, dtype=np.float32)
+
+        def aligned(score):
+            return {"segments": [{"words": [{"start": start + .1, "end": start + 3.6, "score": score}]}
+                                 for start in starts]}
+
+        model = Mock(return_value=aligned(.9))
+        # The same per-window outputs are used for verification and refinement.
+        # A low-quality word mapping can still preserve a supported native line.
+        with patch.dict(sys.modules, {
+            "analyzer_compat": types.SimpleNamespace(align_device_for=lambda d: d,
+                align_with_fallback=model, progress=Mock(), get_align_backend=lambda: "wav2vec2"),
+            "align": types.SimpleNamespace(_map_chars_to_lines_cjk=Mock(), _trim_words_to_vocals=Mock(),
+                _window_segments=Mock(), _map_words_to_lines=Mock(return_value=[dict(s, words=[]) for s in cues])),
+        }):
+            def check():
+                return short_edit.refine_timed_lines({"language": "en", "segments": cues}, audio, "cpu",
+                                                    caption=True, require_caption_evidence=True)
+            self.assertEqual([seg["start"] for seg in check()["segments"]], list(starts))
+            model.assert_called_once()
+            model.return_value = aligned(.02)
+            self.assertIsNone(check())
+            self.assertEqual(model.call_count, 2)
+            model.side_effect = RuntimeError("alignment unavailable")
+            self.assertIsNone(check())
+            self.assertEqual(model.call_count, 3)
+
     def test_japanese_caption_lines_use_ctc_independently_and_retry_original_audio(self):
         def cue(text, start, end, words=None):
             return {"text": text, "start": start, "end": end, "words": words or [

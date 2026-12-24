@@ -142,6 +142,7 @@ def _run(audio, chunks, device, language_override, *, language_only=False, song_
     import torch
     from transformers import AutoModelForMultimodalLM, AutoProcessor
     from gpu import cached_model
+    from diagnostics import event
     from analyzer_compat import progress
 
     hint = language_code(language_override)
@@ -170,6 +171,7 @@ def _run(audio, chunks, device, language_override, *, language_only=False, song_
         non_japanese_chunks = []
         for index, (start, end) in enumerate(chunks):
             text, code = _recognize(processor, model, audio[start:end], hint)
+            marker = code
             if text and not hint:
                 script = _language_from_text(text, None)
                 if script == "ja":
@@ -178,6 +180,12 @@ def _run(audio, chunks, device, language_override, *, language_only=False, song_
                 if corrected != code:
                     print(f"[nightingale:LOG] Qwen language marker {code!r} corrected to {corrected!r} by kana evidence", flush=True)
                 code = corrected
+            if language_only:
+                event("asr", "language_probe_chunk", "voted" if text and code else "abstained",
+                      index=index, start_seconds=start / ALIGNMENT_SAMPLE_RATE,
+                      end_seconds=end / ALIGNMENT_SAMPLE_RATE, marker=marker, language=code,
+                      reason="empty transcription" if not text else "unrecognized marker" if not code
+                      else "kana evidence" if code != marker else "model marker")
             if text and code:
                 # Sample counts represent audio duration at the fixed sample rate,
                 # unlike text lengths, which vary by writing system.
@@ -203,6 +211,11 @@ def _run(audio, chunks, device, language_override, *, language_only=False, song_
                                for code, count in votes.most_common())
             print(f"[nightingale:LOG] Qwen3-ASR language votes: {totals}", flush=True)
             language = _choose_song_language(votes, kana_chunks, chunks)
+            if language_only:
+                event("asr", "language_vote", "selected", language=language,
+                      votes_seconds={key: value / ALIGNMENT_SAMPLE_RATE for key, value in votes.items()},
+                      reason="distributed kana evidence" if language != votes.most_common(1)[0][0]
+                      else "duration-weighted vote")
             title_suggests_ja = _japanese_title(song_title)
             check_conflict = title_suggests_ja and language in ("en", "zh", "yue", "ko")
             retry_chunks = non_japanese_chunks if check_conflict else english_chunks
@@ -326,9 +339,15 @@ def detect_language(audio, device):
     event("asr", "language_probe", "started", model=MODEL_ID, device=device)
     chunks = _language_probe_chunks(audio, vocal_chunks(audio))
     if not chunks:
+        event("asr", "language_probe", "inconclusive", chunks=0, reason="No vocal windows")
         raise NoRecognizedLanguageError("No vocals found to detect language; set the song language manually.")
     started = time.perf_counter()
-    language = _with_cpu_retry(audio, chunks, device, None, language_only=True)[1]
+    try:
+        language = _with_cpu_retry(audio, chunks, device, None, language_only=True)[1]
+    except NoRecognizedLanguageError:
+        event("asr", "language_probe", "inconclusive", chunks=len(chunks),
+              seconds=time.perf_counter() - started, reason="No recognized language votes")
+        raise
     elapsed = time.perf_counter() - started
     seconds = sum(end - start for start, end in chunks) / ALIGNMENT_SAMPLE_RATE
     event("asr", "language_probe", "completed", model=MODEL_ID, seconds=elapsed, audio_seconds=seconds, language=language, chunks=len(chunks))

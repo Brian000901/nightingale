@@ -556,13 +556,14 @@ def refine_recording_excerpt(result, audio, device, cleanup=None):
     return refine_timed_lines(result, audio, device, cleanup)
 
 
-def refine_timed_lines(result, audio, device, cleanup=None, caption=False, original_audio_path=None):
-    """Refine line-only cues without moving their original start or end."""
+def refine_timed_lines(result, audio, device, cleanup=None, caption=False, original_audio_path=None,
+                       require_caption_evidence=False):
+    """Keep native cue boundaries. Return None if caption verification fails."""
     segments = result["segments"]
     indices = [index for index, segment in enumerate(segments)
                if len(segment.get("words", [])) == 1 and segment["words"][0].get("estimated")]
     if not indices:
-        return result
+        return None if require_caption_evidence else result
     from cue_windows import overlapping_indices
     overlapping = overlapping_indices([(segment["start"], segment["end"]) for segment in segments])
     source_indices = indices
@@ -580,9 +581,17 @@ def refine_timed_lines(result, audio, device, cleanup=None, caption=False, origi
     progress(75, f"Aligning words within {label.lower()} lines...")
     failures = {index: "overlapping source cues" for index in source_indices if index in overlapping}
 
+    # Only the initial vocal pass may corroborate a disputed language.
+    # Never count the original-mix retry as independent evidence.
+    support = None
+
     def align_group(group, use_ctc, source_audio):
         if not group:
             return 0
+        if require_caption_evidence and source_audio is audio:
+            from provider_timing import DISTRIBUTED_ANCHOR_MIN
+            if not use_ctc or len(group) < DISTRIBUTED_ANCHOR_MIN:
+                return 0
         lines = [segments[index]["text"] for index in group]
         windows = [(segments[index]["start"], segments[index]["end"]) for index in group]
         duration = len(source_audio) / ALIGNMENT_SAMPLE_RATE
@@ -618,6 +627,7 @@ def refine_timed_lines(result, audio, device, cleanup=None, caption=False, origi
         return count
 
     def group_candidates(lines, windows, duration, use_ctc, source_audio):
+        nonlocal support
         if use_ctc:
             pairs = [cjk.tokenize_for_alignment(line, language) for line in lines] if cjk.is_cjk(language) else None
             texts = ["".join(reading for _, reading in tokens) for tokens in pairs] if pairs is not None else lines
@@ -632,6 +642,11 @@ def refine_timed_lines(result, audio, device, cleanup=None, caption=False, origi
                 raw = _window_segments(texts, windows, duration)
             aligned = align_with_fallback(raw, source_audio, cjk.align_lang_code(language), align_device_for(device), cleanup,
                                           model_name=cjk.align_model_for(language))
+            if caption and source_audio is audio:
+                from provider_timing import caption_anchor_check
+                cues = [dict(text=line, start=start, end=end) for line, (start, end) in zip(lines, windows)]
+                support = caption_anchor_check(cues, raw, aligned.get("segments", []), duration,
+                                               conflict=require_caption_evidence)
             if pairs is not None:
                 return _map_chars_to_lines_cjk(aligned, lines, pairs, [[] for _ in lines],
                                                language, windows, split_long=False)
@@ -646,6 +661,13 @@ def refine_timed_lines(result, audio, device, cleanup=None, caption=False, origi
         return not cjk._has_hangul(line) and not needs_multilingual([line]) and not any(
             ch.isascii() and ch.isalpha() for ch in line)
 
+    def reject_caption():
+        if not caption:
+            return False
+        if require_caption_evidence:
+            return support is not True
+        return support is False
+
     if caption and language == "ja":
         # A single English title/credit or code-switching cue must not
         # change the acoustic aligner for every other Japanese lyric line.
@@ -654,6 +676,8 @@ def refine_timed_lines(result, audio, device, cleanup=None, caption=False, origi
         ctc_started = time.perf_counter()
         refined = align_group(japanese, True, audio)
         ctc_elapsed = time.perf_counter() - ctc_started
+        if reject_caption():
+            return None
         # A first cue with explicit featured-artist credits is a title card,
         # often over instrumental intro audio. Retain its line-level display.
         if mixed and mixed[0] == 0 and segments[0]["start"] <= 3.0 and any(marker in segments[0]["text"].lower()
@@ -683,6 +707,8 @@ def refine_timed_lines(result, audio, device, cleanup=None, caption=False, origi
             from analyzer_compat import get_align_backend
             use_ctc = get_align_backend() != "qwen"
         refined = align_group(indices, use_ctc, audio)
+        if reject_caption():
+            return None
     if refined and not caption:
         result["excerpt_word_alignment"] = True
     if failures:

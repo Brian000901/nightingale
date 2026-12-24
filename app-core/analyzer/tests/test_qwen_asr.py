@@ -179,6 +179,28 @@ class QwenChunkTests(unittest.TestCase):
                 with patch.object(qwen_asr, "_recognize", side_effect=recognized):
                     self.assertEqual(qwen_asr._run(audio, chunks, "cpu", "en", language_only=language_only)[1], "en")
 
+    def test_probe_records_marker_script_vote_and_abstention_without_text(self):
+        chunks = [(0, 3*SR), (8*SR, 17*SR), (21*SR, 23*SR)]
+        stubs = {
+            "torch": types.SimpleNamespace(float32="float32"),
+            "transformers": types.SimpleNamespace(AutoProcessor=Mock(), AutoModelForMultimodalLM=Mock()),
+            "gpu": types.SimpleNamespace(cached_model=uncached_test_model),
+            "analyzer_compat": types.SimpleNamespace(progress=Mock()),
+            "model_download": types.SimpleNamespace(report_hf_downloads=lambda _: contextlib.nullcontext()),
+        }
+        replies = [("English phrase", "en"), ("これは確認用の文章です", "en"), ("", "en")]
+        with patch.dict(sys.modules, stubs), patch("diagnostics.event") as emit, \
+             patch.object(qwen_asr, "_recognize", side_effect=replies) as recognize:
+            _, language = qwen_asr._run(np.zeros(23*SR), chunks, "cpu", None, language_only=True)
+        self.assertEqual((language, recognize.call_count), ("ja", 3))
+        samples = [call for call in emit.call_args_list if call.args[1] == "language_probe_chunk"]
+        self.assertEqual([(c.kwargs["start_seconds"], c.kwargs["end_seconds"]) for c in samples],
+                         [(0, 3), (8, 17), (21, 23)])
+        self.assertEqual((samples[1].kwargs["marker"], samples[1].kwargs["language"]), ("en", "ja"))
+        self.assertEqual(samples[-1].args[2], "abstained")
+        self.assertEqual(emit.call_args.kwargs["votes_seconds"], {"en": 3., "ja": 9.})
+        self.assertNotIn("English phrase", str(emit.call_args_list))
+
     def test_language_only_votes_all_chunks_and_respects_manual_override(self):
         chunks = [(0, 6*SR), (8*SR, 18*SR), (20*SR, 32*SR)]
         audio = np.zeros(32*SR, dtype=np.float32)
@@ -571,7 +593,7 @@ class IntegrationTests(unittest.TestCase):
             "stems": types.SimpleNamespace(separate_stems=Mock(), separate_stems_anvuew=Mock(), ANVUEW_CACHE_ID="anvuew"),
             "transcribe": types.SimpleNamespace(transcribe_vocals=transcribe),
             "align": types.SimpleNamespace(align_lyrics=Mock()),
-            "provider_timing": types.SimpleNamespace(native_youtube_captions=native),
+            "provider_timing": types.SimpleNamespace(native_youtube_captions=native, DISTRIBUTED_ANCHOR_MIN=5),
             "short_edit": types.SimpleNamespace(refine_timed_lines=refine),
         }
         with patch.dict(sys.modules, stubs), tempfile.TemporaryDirectory() as tmp, \
@@ -607,6 +629,60 @@ class IntegrationTests(unittest.TestCase):
                 transcribe.assert_called_once()
                 detect.assert_called_once()
                 refine.assert_called_once()
+
+                transcribe.reset_mock()
+                # A distributed match can contradict the automatic probe.
+                # Failed verification must keep the original fallback language.
+                track = {"language": "ja", "segments": [
+                    {"text": f"確認用の字幕{i}", "start": 2. + i * 6, "end": 5. + i * 6,
+                     "words": [{"estimated": True}]} for i in range(6)]}
+                native.side_effect = None
+                native.return_value = track
+                refine.side_effect = lambda result, *args, **kwargs: result
+                detect.return_value = "en"
+                refine.reset_mock()
+                fallback.reset_mock()
+                recovered = pipeline.transcribe_or_align("vocals", "original", "cpu",
+                                                         lyrics_path=str(paths[1]), caption_fallback=fallback)
+                self.assertEqual(recovered["lyrics_provider"], "youtube_manual")
+                self.assertTrue(refine.call_args.kwargs["require_caption_evidence"])
+                fallback.assert_not_called()
+                refine.side_effect = None
+                refine.return_value = None
+                fallback.return_value = {}
+                pipeline.transcribe_or_align("vocals", "original", "cpu",
+                                             lyrics_path=str(paths[1]), caption_fallback=fallback)
+                fallback.assert_called_once_with("en")
+                self.assertEqual(detect.call_count, 3)
+                detect.reset_mock()
+                refine.reset_mock()
+                # Cached rejection and manual overrides cannot be reversed by CTC.
+                pipeline.transcribe_or_align("vocals", "original", "cpu", lyrics_path=str(paths[1]),
+                                             vocals_language="en", caption_fallback=fallback)
+                pipeline.transcribe_or_align("vocals", "original", "cpu", lyrics_path=str(paths[1]),
+                                             language_override="en", caption_fallback=fallback)
+                refine.assert_not_called()
+                detect.assert_not_called()
+                transcribe.reset_mock()
+
+                # A translated English track cannot bypass the probe.
+                translated = dict(track, language="en")
+                native.return_value = translated
+                pipeline.transcribe_or_align("vocals", "original", "cpu", lyrics_path=str(paths[0]),
+                                             vocals_language="ja", caption_fallback=fallback)
+                refine.assert_not_called()
+                fallback.assert_called_with("ja")
+                transcribe.reset_mock()
+
+                # Genuine mixed tracks retain the script-based route. No
+                # override is possible for a disputed, unscored mixed track.
+                mixed = {"language": "mul", "segments": [{"text": "日本語の確認文章 English sample"}]}
+                native.return_value = mixed
+                refine.side_effect = lambda result, *args, **kwargs: result
+                accepted = pipeline.transcribe_or_align("vocals", "original", "cpu", lyrics_path=str(paths[1]),
+                                                        vocals_language="ja", caption_fallback=fallback)
+                self.assertIs(accepted, mixed)
+                self.assertFalse(refine.call_args.kwargs["require_caption_evidence"])
             finally:
                 sys.modules.pop("pipeline", None)
 
