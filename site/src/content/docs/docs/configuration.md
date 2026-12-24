@@ -27,7 +27,7 @@ Typical selected data folder layout:
 └── models/
     ├── torch/           # Demucs model cache
     ├── huggingface/     # WhisperX model cache
-    └── audio_separator/ # UVR Karaoke model cache
+    └── audio_separator/ # Anvuew model cache
 ```
 
 ## Video Backgrounds
@@ -52,7 +52,7 @@ Toggle between dark and light themes from the sidebar. The theme preference is s
 |---|---|
 | `asr_engine` | Selects the transcription engine. `whisper` (default) or `parakeet`. See [Lyrics & Transcription](/docs/lyrics/#choosing-the-asr-engine). |
 | `align_backend` | Forced-alignment backend. `whisperx` (default, Python Viterbi), `ctc` (torchaudio `forced_align` C++/CUDA kernel; faster), `qwen` (Qwen3-ForcedAligner-0.6B; 11 languages incl. CJK, runs on CUDA/MPS/CPU), or `wav2vec2_bert_2pass` (two-pass alignment that splits songs at natural pauses). All non-default backends fall back to WhisperX on error or unsupported input. See [Lyrics & Transcription](/docs/lyrics/#choosing-the-forced-alignment-backend). |
-| `separator` | Stem separation model: `demucs` (default) or `karaoke` (UVR). |
+| `separator` | Stem separation model: `demucs` (default) or `anvuew` (Anvuew Karaoke BS-RoFormer). The old `karaoke` setting migrates to `anvuew`. |
 | `vocal_detection_threshold_pct` | RMS threshold (fraction of the loudest window, `0.0`–`1.0`, default `0.15`) that marks where vocals start and end. Lower values keep more quiet intros/outros and soft singing; higher values trim more silence. Shown in Settings as **Vocal detection sensitivity** (0–60%). |
 | `whisper_model` | Whisper model size: `large-v3` (default), `large-v3-turbo`, `medium`, `small`, `base`, `tiny`. Ignored when `asr_engine` is `parakeet`. |
 | `beam_size` / `batch_size` | Decoder beam width and batch size for Whisper. Higher values are more accurate but slower and use more VRAM. |

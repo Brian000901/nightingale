@@ -59,7 +59,7 @@ The installer can install `caddy` and `avahi-daemon` with `apt`, `dnf`, `pacman`
 1. Open `http://<hostname>.local` from any device on your LAN.
 2. Follow setup in the browser.
 3. Choose a data folder with enough space for models, cache, videos, and analysis files.
-4. Wait while Nightingale downloads `ffmpeg`, Python, PyTorch, WhisperX, Demucs, UVR models, and other dependencies.
+4. Wait while Nightingale downloads `ffmpeg`, Python, PyTorch, WhisperX, Demucs, Audio Separator, and other dependencies.
 5. Open the library menu, choose a music folder, and scan your songs.
 
 If your songs are on the server at `/srv/music/karaoke`, enter that full path in the app.

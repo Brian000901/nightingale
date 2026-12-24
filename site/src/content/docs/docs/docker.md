@@ -9,7 +9,7 @@ Two image flavors are built from the same [`docker/Dockerfile`](https://github.c
 - **CPU** — `debian:bookworm-slim` base. Works everywhere.
 - **CUDA / GPU** — `nvidia/cuda` base. Needs the NVIDIA Container Toolkit on the host for faster analysis.
 
-The heavy ML stack (ffmpeg, `uv`, Python 3.10, PyTorch, WhisperX, Demucs, UVR models, ...) is **not** baked into the image. It downloads on first launch into the mounted data volume, exactly like a bare-metal install.
+The heavy ML stack (ffmpeg, `uv`, Python 3.10, PyTorch, WhisperX, Demucs, Audio Separator, ...) is **not** baked into the image. It downloads on first launch into the mounted data volume, exactly like a bare-metal install.
 
 ## Prebuilt images
 
@@ -78,7 +78,7 @@ docker run -d \
 
 1. Open `http://<host>:64448`.
 2. Continue through the setup wizard. The data folder is fixed to the `/data` volume (the container sets `NIGHTINGALE_DATA_PATH=/data`), so the wizard skips the data-folder step entirely.
-3. Wait while Nightingale downloads ffmpeg, Python, PyTorch, WhisperX, Demucs, and the UVR models into `/data/vendor`. This is several GB and only happens once — as long as you keep the volume.
+3. Wait while Nightingale downloads ffmpeg, Python, PyTorch, WhisperX, Demucs, and the separation dependencies into `/data/vendor`. This is several GB and only happens once — as long as you keep the volume.
 4. Your library is already configured: the image pins it to `/songs`, so the folder you mounted is scanned on startup. Add or change songs on the host, then hit **Rescan** in the sidebar.
 
 ## Configuring the music library

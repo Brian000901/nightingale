@@ -3,6 +3,7 @@
 import importlib
 import os
 import time
+from importlib.metadata import version
 
 import numpy as np
 import soundfile as sf
@@ -14,8 +15,10 @@ from diagnostics import event
 from model_download import report_separator_download, report_torch_downloads
 from analyzer_compat import progress
 
-KARAOKE_MODEL = "mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt"
-_karaoke_amp_disabled = False
+ANVUEW_MODEL = "bs_roformer_karaoke_anvuew.ckpt"
+ANVUEW_OVERLAP = 2
+ANVUEW_NAME = "Anvuew Karaoke BS-RoFormer"
+ANVUEW_CACHE_ID = f"{ANVUEW_MODEL}:overlap={ANVUEW_OVERLAP}"
 
 
 def _ensure_wav(audio_path: str, work_dir: str) -> str:
@@ -118,33 +121,37 @@ def _resolve_separator_output(output_files: list[str], work_dir: str, stem_tag: 
     return None
 
 
-def separate_stems_uvr(audio_path: str, work_dir: str, models_dir: str) -> tuple[str, str]:
-    """Separate lead vocals from everything else using the UVR karaoke model.
-
-    The karaoke model isolates lead vocals, leaving backing vocals in the
-    instrumental stem — ideal for karaoke playback and cleaner alignment.
-
-    Returns (vocals_path, instrumental_path).
-    """
-    global _karaoke_amp_disabled
+def separate_stems_anvuew(audio_path: str, work_dir: str, models_dir: str) -> tuple[str, str]:
+    """Separate vocals with the benchmarked Anvuew BS-RoFormer preset."""
+    installed = version("audio-separator")
+    if installed != "0.49.1":
+        raise RuntimeError(f"Anvuew requires audio-separator 0.49.1, found {installed}. "
+                           "Run analyzer setup on a supported platform (Intel Macs require legacy PyTorch).")
     from audio_separator.separator import Separator
 
     separator_module = importlib.import_module(Separator.__module__)
     started = time.perf_counter()
+    use_amp = torch.cuda.is_available()
 
     class ReportingSeparator(Separator):
         def download_file_if_not_exists(self, url, output_path, *args, **kwargs):
-            with report_separator_download(separator_module, "MelBand Roformer (Karaoke)", output_path):
+            with report_separator_download(separator_module, ANVUEW_NAME, output_path):
                 return super().download_file_if_not_exists(url, output_path, *args, **kwargs)
 
-    def load(use_amp):
-        progress(15, "Loading karaoke separation model...")
+    def load():
+        progress(15, f"Loading {ANVUEW_NAME}...")
         separator = ReportingSeparator(
             model_file_dir=models_dir,
             output_dir=work_dir,
-            **({"use_autocast": True} if use_amp else {}),
+            use_autocast=use_amp,
+            # RoFormer takes segment and batch settings from the supplied YAML.
+            mdxc_params={"overlap": ANVUEW_OVERLAP},
         )
-        separator.load_model(KARAOKE_MODEL)
+        event("separation", "anvuew", "loading", model=ANVUEW_MODEL,
+              audio_separator=installed, num_overlap=ANVUEW_OVERLAP)
+        separator.load_model(ANVUEW_MODEL)
+        if separator.model_instance.overlap != ANVUEW_OVERLAP:
+            raise RuntimeError("Anvuew overlap override was not applied. Refresh analyzer dependencies.")
         return separator
 
     progress(5, "Preparing audio for stem separation...")
@@ -168,33 +175,26 @@ def separate_stems_uvr(audio_path: str, work_dir: str, models_dir: str) -> tuple
             raise RuntimeError(f"Expected Vocals and Instrumental stems, got: {files}")
         return files, vocals, instrumental
 
-    if torch.cuda.is_available():
-        def run(use_amp):
-            with cached_model(("uvr-karaoke", os.path.abspath(models_dir), use_amp), "cuda", lambda: load(use_amp),
-                              lambda separator: getattr(getattr(separator, "model_instance", None), "model_run", None),
-                              loading_bytes=1024 ** 3) as separator:
-                return separate(separator)
-
-        use_amp = not _karaoke_amp_disabled
-        try:
-            output_files, vocals, instrumental = run(use_amp)
-        except Exception as error:
-            if not use_amp:
-                raise
-            event("separation", "karaoke", "fallback", reason=str(error)[:1000], precision="float32")
-            print(f"[nightingale:LOG] Mixed-precision karaoke separation unavailable ({error}); retrying in float32", flush=True)
-            _karaoke_amp_disabled = True
-            output_files, vocals, instrumental = run(False)
+    if use_amp:
+        with cached_model((ANVUEW_CACHE_ID, os.path.abspath(models_dir), use_amp), "cuda", load,
+                          lambda separator: separator.model_instance.model_run,
+                          loading_bytes=1024 ** 3) as separator:
+            output_files, vocals, instrumental = separate(separator)
     else:
-        with gpu_model("uvr-karaoke") as held:
-            separator = load(False)
+        with gpu_model(ANVUEW_CACHE_ID) as held:
+            separator = load()
             held.append(separator)
             output_files, vocals, instrumental = separate(separator)
 
     print(f"[nightingale:LOG] Separator outputs: {output_files}", flush=True)
     progress(50, "Stem separation complete")
     elapsed = time.perf_counter() - started
+    event("separation", "anvuew", "completed", model=ANVUEW_MODEL,
+          num_overlap=ANVUEW_OVERLAP, device=str(separator.model_instance.torch_device),
+          seconds=elapsed, audio_seconds=audio_seconds,
+          precision=separator.model_instance.effective_precision,
+          batch_size=separator.model_instance.batch_size,
+          autocast_requested=use_amp)
     if audio_seconds > 0:
-        event("separation", "karaoke", "completed", model=KARAOKE_MODEL, device="cuda" if torch.cuda.is_available() else "auto", seconds=elapsed, audio_seconds=audio_seconds, mixed_precision=torch.cuda.is_available() and not _karaoke_amp_disabled)
-        print(f"[nightingale:LOG] Karaoke separation: {elapsed:.2f}s for {audio_seconds:.2f}s audio (RTF={elapsed / audio_seconds:.3f})", flush=True)
+        print(f"[nightingale:LOG] Anvuew separation: {elapsed:.2f}s for {audio_seconds:.2f}s audio (RTF={elapsed / audio_seconds:.3f})", flush=True)
     return vocals, instrumental

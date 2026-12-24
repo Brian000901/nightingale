@@ -228,7 +228,7 @@ impl LibrarySource {
     }
 }
 
-pub(crate) const ANALYZER_SETUP_REFRESH_VERSION: u32 = 2;
+pub(crate) const ANALYZER_SETUP_REFRESH_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, TS, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -439,6 +439,14 @@ impl AppConfig {
         self.analyzer_setup_version.unwrap_or(0) < ANALYZER_SETUP_REFRESH_VERSION
     }
 
+    fn migrate_separator(&mut self) -> bool {
+        if self.separator.as_deref() == Some("karaoke") {
+            self.separator = Some("anvuew".to_owned());
+            return true;
+        }
+        false
+    }
+
     fn normalize_asr(&mut self) -> bool {
         let changed = self.asr_engine.as_deref() != Some("qwen")
             || self.whisper_model.is_some()
@@ -620,6 +628,9 @@ impl AppConfig {
             None => (Self::default().with_defaults(), true, false),
         };
 
+        if config.migrate_separator() {
+            should_save = true;
+        }
         if config.normalize_asr() {
             should_save = true;
         }
@@ -641,6 +652,7 @@ impl AppConfig {
             let _ = std::fs::create_dir_all(parent);
         }
         let mut for_disk = self.clone();
+        for_disk.migrate_separator();
         for_disk.normalize_asr();
         for_disk.normalize_library_sources();
         for entry in &mut for_disk.library_sources {
@@ -663,7 +675,11 @@ impl AppConfig {
     }
 
     pub fn separator(&self) -> &str {
-        self.separator.as_deref().unwrap_or("demucs")
+        match self.separator.as_deref() {
+            Some("karaoke") => "anvuew",
+            Some(separator) => separator,
+            None => "demucs",
+        }
     }
 
     pub fn asr_engine(&self) -> &str {
@@ -737,12 +753,16 @@ mod qwen_asr_migration_tests {
     use super::*;
 
     #[test]
-    fn demucs_is_default_and_explicit_uvr_is_preserved() {
+    fn demucs_is_default_and_legacy_karaoke_migrates_once() {
         let mut config = AppConfig::default();
         assert_eq!(config.separator(), "demucs");
         config.separator = Some("karaoke".to_owned());
-        assert_eq!(config.separator(), "karaoke");
+        assert_eq!(config.separator(), "anvuew");
+        assert!(config.migrate_separator());
+        assert_eq!(config.separator.as_deref(), Some("anvuew"));
+        assert!(!config.migrate_separator());
         config.separator = Some("demucs".to_owned());
+        assert!(!config.migrate_separator());
         assert_eq!(config.separator(), "demucs");
     }
 

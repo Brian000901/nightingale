@@ -51,6 +51,7 @@ fn is_song_artifact(name: &str, hash: &str) -> bool {
     };
     matches!(suffix, "transcript.json" | "lyrics.json" | "analysis.json" | "instrumental.mp3" | "vocals.mp3" | "instrumental.ogg" | "vocals.ogg" | "cover.jpg" | "cover.png" | "cover.webp")
         || (suffix.starts_with("transcript_") && suffix.ends_with(".json"))
+        || (suffix.starts_with("vocals_") && suffix.ends_with(".mp3.model"))
         || ((suffix.starts_with("instrumental_") || suffix.starts_with("vocals_")) && suffix.ends_with(".mp3"))
 }
 
@@ -132,6 +133,7 @@ mod tests {
         let hash = "0123456789abcdef0123456789abcdef";
         assert!(is_song_artifact(&format!("{hash}_instrumental.mp3"), hash));
         assert!(is_song_artifact(&format!("{hash}_vocals_C_1.0.mp3"), hash));
+        assert!(is_song_artifact(&format!("{hash}_vocals_C_1.0.mp3.model"), hash));
         assert!(!is_song_artifact(&format!("{hash}other_vocals.mp3"), hash));
         assert!(!is_song_artifact(&format!("{hash}_original.mp4"), hash));
     }

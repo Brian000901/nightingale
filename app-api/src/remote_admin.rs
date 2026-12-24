@@ -40,7 +40,7 @@ fn valid(key: &str, value: &Value) -> bool {
         "vocal_detection_threshold_pct" => number(value, 0.0, 0.6),
         "auto_analyze" | "auto_continue_queue" => value.is_boolean(),
         "auto_continue_delay_secs" => value.as_u64().is_some_and(|seconds| (1..=60).contains(&seconds)),
-        "separator" => choice(value, &["karaoke", "demucs"]),
+        "separator" => choice(value, &["anvuew", "demucs"]),
         "align_backend" => choice(value, &["wav2vec2", "ctc", "whisperx", "qwen", "wav2vec2_bert_2pass"]),
         "background_fit" => choice(value, &["contain", "cover", "fill"]),
         "lyrics_vertical_position" => choice(value, &["bottom", "center", "top"]),
@@ -88,6 +88,10 @@ mod tests {
     use super::*;
     #[test]
     fn settings_allowlist_rejects_host_paths_and_invalid_values() {
+        assert!(valid("separator", &json!("demucs")));
+        assert!(valid("separator", &json!("anvuew")));
+        assert!(!valid("separator", &json!("karaoke")));
+        assert!(!valid("overlap", &json!(2)));
         assert!(valid("master_volume", &json!(0.5)));
         assert_eq!(settings(&AppConfig::default())["asr_engine"], json!("qwen"));
         for key in ["asr_engine", "whisper_model", "beam_size", "batch_size"] {

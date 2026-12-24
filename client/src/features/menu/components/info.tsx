@@ -36,7 +36,8 @@ const attributions = [
   { name: 'settings.chineseLyricsScript', value: 'OpenCC / opencc-js (MIT, Apache-2.0)' },
   {
     name: 'menu.info.attributions.stemSeparation',
-    value: 'UVR — MIT / Demucs by Meta Research — MIT',
+    value:
+      'HTDemucs by Meta Research — MIT / Audio Separator — MIT / Anvuew Karaoke BS-RoFormer — GPL-3.0',
   },
   {
     name: 'menu.info.attributions.speechRecognition',
@@ -137,4 +138,3 @@ export const InfoDialog = () => {
     </Dialog>
   );
 };
-

@@ -8,7 +8,7 @@ Nightingale's pipeline transforms any audio or video file into a karaoke experie
 
 ### Audio and video files
 
-1. **Separate the audio** with UVR Karaoke or Demucs to produce vocal and instrumental stems.
+1. **Separate the audio** with HTDemucs or Anvuew Karaoke BS-RoFormer to produce vocal and instrumental stems.
 2. **Find or transcribe lyrics** with LRCLIB, WhisperX, or experimental Parakeet v3.
 3. **Align every word**, including optional readings for CJK lyrics.
 4. **Play the song** with synchronized lyrics, pitch scoring, key and tempo controls, mic monitoring, and audio-reactive backgrounds.
@@ -37,6 +37,6 @@ The Python analyzer uses PyTorch and auto-detects the best backend:
 
 <br />
 
-The UVR Karaoke model uses ONNX Runtime and enables CUDA acceleration automatically on NVIDIA GPUs, or CoreML on Apple Silicon.
+Anvuew Karaoke BS-RoFormer uses PyTorch through Audio Separator. Its weights download on first use.
 
 A song typically takes 2–5 minutes on GPU, 10–20 minutes on CPU.

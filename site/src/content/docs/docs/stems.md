@@ -8,11 +8,15 @@ Nightingale separates lead vocals from instrumentals so you can sing along to th
 
 ### Demucs (Default)
 
-[Demucs](https://github.com/facebookresearch/demucs) by Facebook Research is the default separator, using the `htdemucs` model. It offers faster separation. You can switch to UVR Karaoke in the settings.
+[Demucs](https://github.com/facebookresearch/demucs) by Facebook Research is the default separator, using the `htdemucs` model. It offers faster separation. You can switch to Anvuew in Settings.
 
-### UVR Karaoke
+### Anvuew Karaoke BS-RoFormer
 
-The UVR (Ultimate Vocal Remover) Karaoke model is optimized specifically for karaoke use. It preserves backing vocals in the instrumental track, giving a more natural karaoke experience. Uses ONNX Runtime for inference, with automatic CUDA (NVIDIA) or CoreML (Apple Silicon) acceleration.
+[Anvuew Karaoke BS-RoFormer](https://huggingface.co/anvuew/karaoke_bs_roformer) separates lead vocals and can leave backing vocals in the accompaniment. Audio Separator downloads the checkpoint and configuration on first use. Nightingale uses a fixed 50% overlap for regular windows. On Intel Macs, the legacy PyTorch environment does not support this preset.
+
+The [weights and configuration by anvuew](https://huggingface.co/anvuew/karaoke_bs_roformer/blob/main/README.md) are licensed under [GPL-3.0](https://www.gnu.org/licenses/gpl-3.0.html). Nightingale downloads them separately and applies the inference override in memory. The app uses [Audio Separator](https://github.com/nomadkaraoke/python-audio-separator) for inference.
+
+Existing Karaoke settings migrate to Anvuew. Previously analyzed songs keep their playable stems. Use full reanalysis to replace them with the selected model.
 
 ## Video Files
 

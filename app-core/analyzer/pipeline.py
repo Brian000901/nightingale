@@ -11,7 +11,7 @@ from audio import encode_mp3_atomic
 from gpu import hard_free_gpu, log_vram
 from analyzer_compat import progress
 from key_detect import detect_key
-from stems import separate_stems, separate_stems_uvr
+from stems import ANVUEW_CACHE_ID, separate_stems, separate_stems_anvuew
 from transcribe import transcribe_vocals
 from align import align_lyrics
 
@@ -60,24 +60,30 @@ def copy_stem(src, dest):
         os.replace(candidate, dest)
 
 
-@timed("stems")
-def separate_and_cache(audio_path, output_dir, file_hash, separator, device, key, tempo, free_gpu_fn=None):
-    """Run stem separation or reuse cached stems. Returns the vocals path."""
-    key_safe = sanitize_key(key)
-    tempo_safe = format_tempo(tempo)
-    final_vocals = os.path.join(output_dir, f"{file_hash}_vocals_{key_safe}_{tempo_safe}.mp3")
-    final_instrumental = os.path.join(output_dir, f"{file_hash}_instrumental_{key_safe}_{tempo_safe}.mp3")
+def _stem_model(marker):
+    try:
+        with open(marker, encoding="ascii", errors="replace") as source:
+            return source.read(128)
+    except FileNotFoundError:
+        return "legacy"
+    except OSError:
+        return "unreadable"
 
+
+def _cached_stems(output_dir, file_hash, final_vocals, final_instrumental, cached):
     if all(os.path.isfile(path) and os.path.getsize(path) > 0
            for path in (final_vocals, final_instrumental)):
-        event("cache", "stems", "hit")
+        event("cache", "stems", "hit", model=cached)
         progress(50, "Stems already cached, skipping separation")
         return final_vocals
+
+    if cached != "legacy":
+        return None
 
     legacy_mp3_v = os.path.join(output_dir, f"{file_hash}_vocals.mp3")
     legacy_mp3_i = os.path.join(output_dir, f"{file_hash}_instrumental.mp3")
     if all(os.path.isfile(path) and os.path.getsize(path) > 0 for path in (legacy_mp3_v, legacy_mp3_i)):
-        event("cache", "stems", "legacy_hit", format="mp3")
+        event("cache", "stems", "legacy_hit", model=cached, format="mp3")
         progress(50, "Copying legacy mp3 stems to key/tempo variant...")
         copy_stem(legacy_mp3_v, final_vocals)
         copy_stem(legacy_mp3_i, final_instrumental)
@@ -87,7 +93,7 @@ def separate_and_cache(audio_path, output_dir, file_hash, separator, device, key
         legacy_v = os.path.join(output_dir, f"{file_hash}_vocals{ext}")
         legacy_i = os.path.join(output_dir, f"{file_hash}_instrumental{ext}")
         if all(os.path.isfile(path) and os.path.getsize(path) > 0 for path in (legacy_v, legacy_i)):
-            event("cache", "stems", "legacy_hit", format=ext)
+            event("cache", "stems", "legacy_hit", model=cached, format=ext)
             progress(50, f"Converting legacy {ext} stems to MP3...")
             # Both conversions must finish before deleting either original.
             encode_mp3_atomic(legacy_v, final_vocals)
@@ -95,20 +101,54 @@ def separate_and_cache(audio_path, output_dir, file_hash, separator, device, key
             os.remove(legacy_v)
             os.remove(legacy_i)
             return final_vocals
+    return None
 
-    event("cache", "stems", "miss")
+
+@timed("stems")
+def separate_and_cache(audio_path, output_dir, file_hash, separator, device, key, tempo, free_gpu_fn=None):
+    """Run stem separation or reuse cached stems. Returns the vocals path."""
+    key_safe = sanitize_key(key)
+    tempo_safe = format_tempo(tempo)
+    final_vocals = os.path.join(output_dir, f"{file_hash}_vocals_{key_safe}_{tempo_safe}.mp3")
+    final_instrumental = os.path.join(output_dir, f"{file_hash}_instrumental_{key_safe}_{tempo_safe}.mp3")
+
+    # Playback keeps the canonical paths. Complete songs can still be reused
+    # by run_pipeline without scheduling a new separation.
+    if separator not in ("anvuew", "demucs"):
+        raise ValueError(f"Unsupported separator: {separator}")
+    model = ANVUEW_CACHE_ID if separator == "anvuew" else "demucs"
+    marker = final_vocals + ".model"
+    cached = _stem_model(marker)
+
+    if cached == model or (cached == "legacy" and separator == DEFAULT_SEPARATOR):
+        path = _cached_stems(output_dir, file_hash, final_vocals, final_instrumental, cached)
+        if path:
+            return path
+
+    event("cache", "stems", "miss", requested=model, previous=cached)
     with tempfile.TemporaryDirectory(prefix="nightingale_") as work_dir:
-        if separator == "karaoke":
+        if separator == "anvuew":
             torch_home = os.environ.get("TORCH_HOME", "")
             models_base = os.path.dirname(torch_home) if torch_home else output_dir
-            uvr_models_dir = os.path.join(models_base, "audio_separator")
-            os.makedirs(uvr_models_dir, exist_ok=True)
-            vp, ip = separate_stems_uvr(audio_path, work_dir, uvr_models_dir)
+            models_dir = os.path.join(models_base, "audio_separator")
+            os.makedirs(models_dir, exist_ok=True)
+            vp, ip = separate_stems_anvuew(audio_path, work_dir, models_dir)
         else:
             vp, ip = separate_stems(audio_path, work_dir, device)
         progress(51, "Saving stems to cache...")
-        convert_to_mp3(vp, final_vocals)
-        convert_to_mp3(ip, final_instrumental)
+        # Finish both encodes before replacing either stem. Never reuse a
+        # half-published pair after an interrupted model change.
+        with tempfile.TemporaryDirectory(prefix=".stems-", dir=output_dir) as staging:
+            vocals = os.path.join(staging, "vocals.mp3")
+            instrumental = os.path.join(staging, "instrumental.mp3")
+            convert_to_mp3(vp, vocals)
+            convert_to_mp3(ip, instrumental)
+            with open(marker, "w", encoding="ascii") as target:
+                target.write("pending")
+            os.replace(vocals, final_vocals)
+            os.replace(instrumental, final_instrumental)
+            with open(marker, "w", encoding="ascii") as target:
+                target.write(model)
 
     if free_gpu_fn:
         free_gpu_fn()
@@ -397,6 +437,9 @@ def run_pipeline(
         if existing.get("no_stems") or any(all(os.path.isfile(os.path.join(output_dir, file)) and
                 os.path.getsize(os.path.join(output_dir, file)) > 0 for file in pair) for pair in stem_pairs):
             event("cache", "transcript", "hit")
+            if not existing.get("no_stems"):
+                marker = os.path.join(output_dir, stem_pairs[0][0] + ".model")
+                event("cache", "stems", "reused", model=_stem_model(marker))
             transcript_quality(existing)
             progress(100, "Already analyzed, skipping")
             return

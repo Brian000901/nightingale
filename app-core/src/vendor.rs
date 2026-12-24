@@ -685,12 +685,14 @@ pub fn step_install_packages() -> Result<(), String> {
     let py_str = py.to_string_lossy().to_string();
     let index = gpu.torch_index;
 
+    // Pin the RoFormer window semantics and model registry used by Anvuew.
+    // Intel macOS requires the legacy torch stack and supports only HTDemucs.
     let audio_sep_pkg = if gpu.legacy_torch {
         "audio-separator>=0.24,<0.25"
     } else if gpu.device == "cuda" {
-        "audio-separator[gpu]>=0.25"
+        "audio-separator[gpu]==0.49.1"
     } else {
-        "audio-separator>=0.25"
+        "audio-separator==0.49.1"
     };
 
     let cython_out = silent_command(&uv)

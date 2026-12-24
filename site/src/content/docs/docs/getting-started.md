@@ -41,7 +41,7 @@ On first launch, Nightingale will guide you through setup:
 2. **Downloads ffmpeg** — needed for audio/video processing
 3. **Downloads uv** — Python package manager
 4. **Installs Python 3.10** — via uv, isolated from your system Python
-5. **Creates virtual environment** — with PyTorch, WhisperX, Demucs, and UVR models
+5. **Creates virtual environment** — with PyTorch, WhisperX, Demucs, and Audio Separator
 6. **Downloads ML models** — stem separation and transcription models
 7. **Pre-downloads video backgrounds** — Pixabay videos for the first session
 

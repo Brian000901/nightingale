@@ -30,9 +30,9 @@ export const SEPARATORS: SettingsOption[] = [
     description: 'settings.constants.smootherAndMoreConsistentWithDescription',
   },
   {
-    value: 'karaoke',
-    label: 'settings.constants.uvrKaraoke',
-    description: 'settings.constants.usuallySeparatesMoreCleanlyButDescription',
+    value: 'anvuew',
+    label: 'settings.constants.anvuewKaraoke',
+    description: 'settings.constants.anvuewDescription',
   },
 ];
 
